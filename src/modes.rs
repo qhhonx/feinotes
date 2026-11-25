@@ -200,8 +200,11 @@ impl Workspace {
                 }
             }))
             .child(item("mode-edit", "pen-line", crate::settings::text("编辑"), crate::settings::text("可编辑文档"), !reading, false))
-            .child(item("mode-read", "eye-open", crate::settings::text("阅读"), crate::settings::tr("仅查看文档", "View this document"), reading, true));
-        Some(deferred(anchored().position(point(at.left(), at.bottom() + px(4.))).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(2).into_any_element())
+            .child(item("mode-read", "eye-open", crate::settings::text("阅读"),
+                if crate::FEI_NOTES { crate::settings::tr("仅查看文档", "View this document") }
+                else { crate::settings::tr("仅查看或评论文档", "View or comment on this document") }, reading, true));
+        let (pos, corner) = crate::design::hang(at, crate::design::Align::Start, None);
+        Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(crate::design::menu::EDGE)).child(menu.fit(crate::design::room(pos, corner)))).with_priority(2).into_any_element())
     }
 
     /// The 快捷键 drawer to the right of the page, below the top bar: shadcn's `Sheet` (side

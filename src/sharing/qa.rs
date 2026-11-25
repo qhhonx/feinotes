@@ -353,7 +353,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
         })??,
         "unread-menu-open" | "unread-menu-closed" => primary.update(cx, |ws, _, _| -> Result<()> {
             let entry = ws.entries.iter().find(|entry| entry.title == "Personal fixture").context("Missing original document")?;
-            let anchored = ws.row_menu.as_ref().is_some_and(|menu| menu.id == format!("shared:{}", entry.id) && menu.pos.x < px(0.));
+            let anchored = ws.row_menu.as_ref().is_some_and(|menu| menu.id == format!("shared:{}", entry.id) && menu.from.as_deref().is_some_and(|from| from.starts_with("sidebar:")));
             ensure!(anchored == (name == "unread-menu-open"), "Shared row menu did not follow the ellipsis action");
             Ok(())
         })??,

@@ -416,7 +416,7 @@ impl Workspace {
             .when(self.batch.is_none(), |d| d
                 .on_click(cx.listener(move |w, _, window, cx| { w.home_click(&open_id, window, cx); }))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
-                    w.row_menu = Some(RowMenu { id: menu_id.clone(), pos: ev.position, corner: Anchor::TopLeft, sub: false, batch: false });
+                    w.row_menu = Some(RowMenu { id: menu_id.clone(), pos: ev.position, corner: Anchor::TopLeft, sub: false, batch: false, from: None });
                     cx.notify();
                 })))
             .child(self.record_home_card(&id)).child(back).children(title).child(front_glass).child(label)
@@ -757,6 +757,13 @@ impl Workspace {
 
     pub(crate) fn file_drop_paths(&mut self, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.view, crate::app::View::Home | crate::app::View::Folder) { return; }
+        // The first listing still running: Markdown files and folders open where they are, as from the Finder.
+        if self.store.loading() {
+            self.home.folders.file_drop = None;
+            let open: Vec<_> = paths.into_iter().filter(|p| p.fs_is_dir() || crate::local_files::is_markdown_path(p)).collect();
+            if open.is_empty() { self.still_loading(cx); } else { self.open_paths(&open, window, cx); }
+            return;
+        }
         if self.home.folders.file_drop.is_none() { self.home.folders.file_drop = Some(FileDrop::new(paths)); }
         let page = if self.view == crate::app::View::Folder { self.folder_current.clone() } else { None };
         let Some(d) = self.home.folders.file_drop.as_mut() else { return };

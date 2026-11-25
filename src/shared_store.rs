@@ -19,6 +19,13 @@ struct Shared {
     trash: Vec<(String, Vec<TrashEntry>)>,
     /// `Store::set_place_by_hand` for every top-level folder, also those opened later.
     place_by_hand: bool,
+    /// The first listing is still running off the main thread (`loading`):
+    /// listing here reads no document, and whether anything was listed
+    /// (after a write) meanwhile.
+    loading: bool,
+    listed_meanwhile: bool,
+    /// `begin_relist` until `end_relist`.
+    relisting: bool,
 }
 
 #[derive(Clone)]
@@ -70,7 +77,7 @@ impl SharedStore {
     fn new(ws: Home, session: bool, shared: bool) -> Self {
         let root = ws.first().map_or_else(Store::root_dir, |r| r.path.clone());
         let s = Self {
-            state: Rc::new(RefCell::new(Shared { ws, active: None, entries: vec![], trash: vec![], place_by_hand: true })),
+            state: Rc::new(RefCell::new(Shared { ws, active: None, entries: vec![], trash: vec![], place_by_hand: true, loading: false, listed_meanwhile: false, relisting: false })),
             file_task: Arc::new(AtomicBool::new(false)), initial_root: root, shared, session,
         };
         if !session {
@@ -208,16 +215,59 @@ impl SharedStore {
         if self.is_session() { return self.on("", Store::list).unwrap_or_default(); }
         let all = {
             let mut sh = self.state.borrow_mut();
-            let all = sh.ws.list();
+            let parse = !sh.loading;
+            sh.listed_meanwhile |= !parse;
+            let all = sh.ws.list_with(parse);
             let keys: Vec<String> = sh.ws.folders.iter().map(|r| r.key.clone()).collect();
             sh.entries = keys.into_iter().map(|k| { let v: Vec<Entry> = all.iter().filter(|e| e.top == k).cloned().collect(); (k, v) }).collect();
             all
         };
         self.with_top_rows(all)
     }
-    /// Whether roots show as rows of the tree (two or more of them).
+    /// The first listing goes off the main thread: until `end_loading`,
+    /// `list` reads no document (one opened from the Finder still works).
+    pub fn begin_loading(&self) { let mut sh = self.state.borrow_mut(); sh.loading = true; sh.listed_meanwhile = false; }
+    /// Takes over each top-level folder's `tree_writer` that listed it; true
+    /// when something was written (and listed) meanwhile, so a `list` is due.
+    pub fn end_loading(&self, done: Vec<(String, Store)>) -> bool {
+        let mut sh = self.state.borrow_mut();
+        for (key, w) in done { if let Some(s) = sh.ws.store(&key) { s.adopt(w); } }
+        sh.loading = false;
+        std::mem::take(&mut sh.listed_meanwhile)
+    }
+    pub fn loading(&self) -> bool { self.state.borrow().loading }
+    /// Writers to list top-level folders `keys` again off the main thread, each with
+    /// its library's `Store::writes` now; `None` while another listing runs.
+    pub fn begin_relist(&self, keys: &[String]) -> Option<Vec<(String, u64, Store)>> {
+        let mut sh = self.state.borrow_mut();
+        if self.is_session() || sh.relisting || sh.loading { return None }
+        sh.relisting = true;
+        Some(keys.iter().filter_map(|k| { let s = sh.ws.store(k)?; Some((k.clone(), s.writes(), s.tree_writer())) }).collect())
+    }
+    /// What the writers listed: taken over where nothing was written meanwhile, else
+    /// that top-level folder is listed here. The window's rows.
+    pub fn end_relist(&self, done: Vec<(String, u64, Store, Vec<Entry>)>) -> Vec<Entry> {
+        self.state.borrow_mut().relisting = false;
+        let mut out = None;
+        for (key, n, w, entries) in done {
+            let fresh = {
+                let mut sh = self.state.borrow_mut();
+                match sh.ws.store(&key) { Some(s) if s.writes() == n => { s.adopt(w); Some(entries) } Some(s) => Some(s.list()), None => None }
+            };
+            if let Some(e) = fresh { out = Some(self.replace_listed_entries(&key, e)); }
+        }
+        out.unwrap_or_else(|| { let all: Vec<Entry> = self.state.borrow().entries.iter().flat_map(|(_, v)| v.iter().cloned()).collect(); self.with_top_rows(all) })
+    }
+    /// A writer of top-level folder `key` done writing and listing (an import): its library
+    /// takes over what it read and wrote, and every top-level folder's entries with `entries` for `key`.
+    pub fn adopt_listed(&self, key: &str, writer: Store, entries: Vec<Entry>) -> Vec<Entry> {
+        if self.is_session() { return self.clone().list(); }
+        if let Some(s) = self.state.borrow_mut().ws.store(key) { s.adopt(writer); }
+        self.replace_listed_entries(key, entries)
+    }
+    /// Whether top-level folders show as rows of the tree (two or more of them).
     pub fn top_rows(&self) -> bool { self.state.borrow().ws.folders.len() > 1 }
-    /// `entries` as the window shows them: with two or more roots, a row
+    /// `entries` as the window shows them: with two or more top-level folders, a row
     /// for each, holding what is at its top level.
     fn with_top_rows(&self, mut entries: Vec<Entry>) -> Vec<Entry> {
         if !self.top_rows() { return entries; }
@@ -245,11 +295,15 @@ impl SharedStore {
     pub fn real_parent<'a>(&self, parent: Option<&'a str>) -> Option<&'a str> { parent.filter(|p| top_of_row(p).is_none()) }
     /// Every top-level folder's entries, top-level folder `key`'s replaced by `fresh` (a background
     /// writer's list of that top-level folder).
-    pub fn merge_entries(&self, key: &str, mut fresh: Vec<Entry>) -> Vec<Entry> {
+    pub fn merge_entries(&self, key: &str, fresh: Vec<Entry>) -> Vec<Entry> {
         if self.is_session() { return fresh; }
+        if let Some(store) = self.state.borrow_mut().ws.store(key) { store.adopt_listing(&fresh); }
+        self.replace_listed_entries(key, fresh)
+    }
+
+    pub(crate) fn replace_listed_entries(&self, key: &str, mut fresh: Vec<Entry>) -> Vec<Entry> {
         for e in &mut fresh { e.top = key.to_string(); }
         let mut sh = self.state.borrow_mut();
-        if let Some(store) = sh.ws.store(key) { store.adopt_listing(&fresh); }
         let order: Vec<String> = sh.ws.folders.iter().map(|r| r.key.clone()).collect();
         match sh.entries.iter_mut().find(|(k, _)| k == key) { Some((_, v)) => *v = fresh, None => sh.entries.push((key.to_string(), fresh)) }
         let mut out = vec![];
@@ -321,12 +375,11 @@ impl SharedStore {
     pub fn touch(&mut self, id: &str) -> Option<Meta> { self.on(id, |s| s.touch(id)).flatten().map(|m| self.as_row(id, m)) }
     pub fn create_folder(&mut self, title: &str, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_folder(title, parent)) }
     pub fn accept_file_title(&self, id: &str, title: &str) -> Result<()> { self.on_res(id, |s| s.accept_file_title(id, title)) }
-    pub fn initialize_manual_order(&mut self) -> Result<()> {
-        // SQLite hand order is already durable; shared ranks belong to the collaboration catalogue.
-        // FORMAT 6 initialization only applies to file-backed top-level folders.
-        if self.is_session() { return Ok(()); }
-        let mut r = Ok(());
-        self.each(|s| if let Err(e) = s.initialize_manual_order() { r = Err(e) });
+    /// True when some top-level folder numbered something.
+    pub fn initialize_manual_order(&mut self) -> Result<bool> {
+        if self.is_session() { return Ok(false); }
+        let mut r = Ok(false);
+        self.each(|s| match s.initialize_manual_order() { Err(e) => r = Err(e), Ok(true) => if let Ok(c) = &mut r { *c = true }, Ok(false) => {} });
         r
     }
     /// One journal of file changes across every top-level folder.
@@ -415,6 +468,8 @@ impl SharedStore {
         match id { Some(id) => self.on(id, |s| s.folder_dir(Some(id))).flatten(), None => self.active_top().and_then(|k| self.top_path(&k)) }
     }
     pub fn file_path(&self, id: &str) -> Option<PathBuf> { self.on(id, |s| s.file_path(id)).flatten() }
+    /// Every open top-level folder by key, for the 2 s look.
+    pub fn top_keys_dirs(&self) -> Vec<(String, PathBuf)> { if self.is_session() { return vec![]; } self.state.borrow().ws.folders.iter().filter(|r| r.store.is_some()).map(|r| (r.key.clone(), r.path.clone())).collect() }
     /// Every open root folder, for what scans them all (unused images, wiki links).
     pub fn top_dirs(&self) -> Vec<PathBuf> { self.state.borrow().ws.folders.iter().filter(|r| r.store.is_some()).map(|r| r.path.clone()).collect() }
     pub fn roots(&self) -> Vec<(String, String, PathBuf, Option<String>)> { self.top_folders() }

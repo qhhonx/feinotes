@@ -394,7 +394,7 @@ impl Store {
         let trash = read_map(&db, "library_trash")?;
         let key = library_key(&root);
         let mut store = Self { sqlite: Some(sqlite), flat: true, migrated: None, batch: Default::default(), file_changes: vec![], top_dir: root, index, foreign: Default::default(), trash, warnings: vec![],
-            loaded: Default::default(), copied: Default::default(), parsed: HashMap::new(), view: Default::default(),
+            loaded: Default::default(), copied: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), writes: Default::default(), view: Default::default(),
             v5: false, me: Default::default(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key, place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default() };
         store.restore_recoveries();
         Ok(store)

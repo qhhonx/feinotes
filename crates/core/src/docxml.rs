@@ -123,7 +123,7 @@ pub fn parse_inline(xml: &str) -> Result<RichText> {
     Ok(inline_text(&parse_dom(xml)?))
 }
 
-fn is_block_tag(name: &str) -> bool {
+pub(crate) fn is_block_tag(name: &str) -> bool {
     matches!(
         name,
         "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "h7" | "h8" | "h9" | "ul" | "ol" | "li"

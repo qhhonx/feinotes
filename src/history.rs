@@ -577,7 +577,7 @@ impl Workspace {
                 empty(crate::settings::tr("还没有命名版本", "Nothing named yet"), crate::settings::tr("把鼠标移到某一版上，点铅笔给它起个名字。", "Hover a version and click the pencil to name it."))
             }.into_any_element()
         } else {
-            div().id("history-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&h.list_scroll).flex().flex_col().pb(px(6.)).children(rows).into_any_element()
+            div().id("history-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&h.list_scroll).flex().flex_col().pb(px(6.)).children(rows).child(crate::design::scroll::bar("history-list", &h.list_scroll, 0.)).into_any_element()
         };
         let act = |id: &'static str, text: &'static str, hover_color: Hsla| div().id(id).flex_none().h(px(28.)).px(px(8.)).flex().items_center().rounded(px(6.)).text_size(px(13.)).cursor_pointer()
             .text_color(Theme::text_caption()).hover(|s| s.bg(Theme::fill_hover()).text_color(hover_color)).child(text);

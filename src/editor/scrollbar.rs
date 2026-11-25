@@ -2,15 +2,14 @@
 //! the virtualized list after it lays out, so it never lags a frame behind.
 
 use super::view::Editor;
-use crate::feishu_theme::{self as theme, craft};
-use crate::editor_theme::Theme;
+
 use gpui::*;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-const W: f32 = 4.;
-const W_HOT: f32 = 6.;
-const INSET: f32 = 2.;
+// The shared look (`design::scroll`, shadcn's ScrollArea): a 7pt `border` thumb 1pt in, shown while
+// the pointer is on the bar, while the page scrolls and while held, fading out after.
+use crate::design::scroll::{PAD as INSET, THUMB as W, thumb_color};
 const MIN_H: f32 = 32.;
 /// The grab zone is wider than the thumb.
 const HIT_W: f32 = 12.;
@@ -24,6 +23,9 @@ pub struct Scrollbar {
     /// A wide table's thumb while dragged: pointer offset into the thumb, and
     /// its width (the middle is unused).
     grab: Cell<Option<(Pixels, Pixels, Pixels)>>,
+    fade: crate::design::scroll::Fade,
+    /// The pointer was over the table last paint (a wide table's bar).
+    over: Cell<bool>,
 }
 
 /// A thumb being dragged. It stays under the pointer, and the page follows
@@ -126,7 +128,7 @@ impl Editor {
                 let zone = Bounds::new(point(bounds.right() - px(HIT_W), top), size(px(HIT_W), h));
                 Some((top, h, f, window.insert_hitbox(zone, HitboxBehavior::BlockMouseExceptScroll)))
             },
-            move |bounds, state, window, _| {
+            move |bounds, state, window, cx| {
                 let sb = sb2;
                 let Some((top, h, f, hitbox)) = state else {
                     if sb.held.take().is_some() {
@@ -139,17 +141,9 @@ impl Editor {
                 let hovered = hitbox.is_hovered(window);
                 sb.hot.set(hovered);
                 let dragging = sb.held.get().is_some_and(|g| g.down);
-                let w = if hovered || dragging { W_HOT } else { W };
-                // Black at 22%, darker under the pointer and while held.
-                let color = if dragging {
-                    theme::ca(craft::N1000, 0.4)
-                } else if hovered {
-                    theme::ca(craft::N1000, 0.32)
-                } else {
-                    Theme::scrollbar_thumb()
-                };
-                let thumb = Bounds::new(point(bounds.right() - px(INSET + w), top), size(px(w), h));
-                window.paint_quad(fill(thumb, color).corner_radii(px(w / 2.)));
+                let a = sb.fade.step(hovered || dragging, f32::from(top), window, cx);
+                let thumb = Bounds::new(point(bounds.right() - px(INSET + W), top), size(px(W), h));
+                if a > 0. { window.paint_quad(fill(thumb, thumb_color(a)).corner_radii(px(W / 2.))); }
 
                 window.on_mouse_event({
                     let (sb, hitbox) = (sb.clone(), hitbox.clone());
@@ -227,6 +221,7 @@ pub(super) fn table_scrollbar(handle: ScrollHandle, sb: std::rc::Rc<Scrollbar>) 
     let hit_w = crate::mobile::control(HIT_W);
     let sb2 = sb.clone();
     let list = handle.clone();
+    let area = handle.clone();
     canvas(
         move |bounds, window, _| {
             let max = crate::gpui_compat::max_scroll_x(&list);
@@ -243,7 +238,7 @@ pub(super) fn table_scrollbar(handle: ScrollHandle, sb: std::rc::Rc<Scrollbar>) 
             let zone = Bounds::new(point(left, bounds.top()), size(w, px(hit_w)));
             Some((left, w, window.insert_hitbox(zone, HitboxBehavior::BlockMouseExceptScroll)))
         },
-        move |bounds, state, window, _| {
+        move |bounds, state, window, cx| {
             let sb = sb2;
             let Some((left, w, hitbox)) = state else {
                 sb.grab.set(None);
@@ -253,16 +248,18 @@ pub(super) fn table_scrollbar(handle: ScrollHandle, sb: std::rc::Rc<Scrollbar>) 
             let hovered = hitbox.is_hovered(window);
             sb.hot.set(hovered);
             let dragging = sb.grab.get().is_some();
-            let h = if hovered || dragging { W_HOT } else { W };
-            let color = if dragging {
-                theme::ca(craft::N1000, 0.4)
-            } else if hovered {
-                theme::ca(craft::N1000, 0.32)
-            } else {
-                Theme::scrollbar_thumb()
-            };
-            let thumb = Bounds::new(point(left, bounds.top() + px(INSET)), size(w, px(h)));
-            window.paint_quad(fill(thumb, color).corner_radii(px(h / 2.)));
+            // shown while the pointer is over the table, as shadcn's ScrollArea is over its box
+            let over = area.bounds().contains(&window.mouse_position()) || bounds.contains(&window.mouse_position());
+            if over != sb.over.get() { sb.over.set(over); }
+            window.on_mouse_event({
+                let (sb, area) = (sb.clone(), area.clone());
+                move |ev: &MouseMoveEvent, phase, window, _| {
+                    if phase == DispatchPhase::Bubble && (area.bounds().contains(&ev.position) || bounds.contains(&ev.position)) != sb.over.get() { window.refresh(); }
+                }
+            });
+            let a = sb.fade.step(over || hovered || dragging, f32::from(left), window, cx);
+            let thumb = Bounds::new(point(left, bounds.top() + px(INSET)), size(w, px(W)));
+            if a > 0. { window.paint_quad(fill(thumb, thumb_color(a)).corner_radii(px(W / 2.))); }
 
             window.on_mouse_event({
                 let (sb, hitbox) = (sb.clone(), hitbox.clone());

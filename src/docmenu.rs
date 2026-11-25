@@ -1,11 +1,12 @@
 //! The header "…" menu: page width, find & replace, move, pin, star,
 //! 新建子文档, duplicate, 下载为 PDF / Markdown, 复制为 Markdown, 打印, document info,
-//! 阅读模式 and 显示引用列表 switches, delete.
+//! 阅读模式, 显示引用列表 and 窗口保持在最前 switches, delete.
 
 use crate::app::Workspace;
 use crate::settings::display_title;
 use crate::store::PageWidth;
 use crate::design::{MenuItem, MenuSeparator, Popover, Switch, menu};
+use crate::ui::TipExt;
 use gpui::{prelude::FluentBuilder, *};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,8 +16,6 @@ pub enum DocSub {
 }
 
 const MENU_W: f32 = 200.;
-/// Gap between the "…" button and the menu.
-const MENU_GAP: f32 = 6.;
 /// The menu's padding; a row's and a separator's heights (`design::menu`).
 const ROW_H: f32 = menu::ROW_H;
 const DIV_H: f32 = menu::SEP_H;
@@ -202,7 +201,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn render_doc_menu(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(crate) fn render_doc_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if !self.doc_menu {
             return vec![];
         }
@@ -240,6 +239,7 @@ impl Workspace {
         // references either
         let (board, board_file) = self.editor.as_ref().map_or((false, false), |e| { let e = e.read(cx); (e.board_open(), e.board_file) });
         let reading = self.reading();
+        let on_top = self.on_top;
         let sub = self.doc_sub;
         let hover_sub = |s: Option<DocSub>| {
             cx.listener(move |w: &mut Workspace, hovered: &bool, _, cx| {
@@ -446,7 +446,18 @@ impl Workspace {
                         w.close_doc_menu(cx);
                         w.ask_refs(!refs_shown, cx);
                     })),
-            ).child(divider()))
+            ))
+            .when(crate::on_top::SUPPORTED, |d| d.child(
+                menu_item("dm-on-top", crate::on_top::ICON, crate::settings::tr("窗口保持在最前", "Keep Window on Top"), false, false)
+                    .child(Switch::new(on_top))
+                    .tip_right(crate::settings::tr("窗口会一直显示在其他应用的窗口之上", "Stays above other apps' windows"), None)
+                    .on_hover(hover_sub(None))
+                    .on_click(cx.listener(move |w, _, window, cx| {
+                        w.close_doc_menu(cx);
+                        w.set_on_top(!on_top, window, cx);
+                    })),
+            ))
+            .when(!shared && (!board_file || crate::on_top::SUPPORTED), |d| d.child(divider()))
             .when(!shared, |d| d.child(
                 menu_item("dm-delete", "bin", crate::settings::text("删除"), false, false)
                     .on_hover(hover_sub(None))
@@ -463,18 +474,20 @@ impl Workspace {
                         cx.notify();
                     })),
             ));
-        let vw = window.viewport_size().width;
-        let btn = self.more_btn_bounds.get();
-        let right = btn.map_or(vw - px(120.), |b| b.right());
-        let menu_top = btn.map_or(px(60.), |b| b.bottom() + px(MENU_GAP));
+        // hung from the measured button; not yet measured: not drawn yet
+        let Some(b) = self.more_btn_bounds.get() else { return vec![] };
+        let (at, _) = crate::design::hang(b, crate::design::Align::End, None);
+        let (right, menu_top) = (at.x, at.y);
+        // the menu scrolls when the window is short: submenus level with their rows where they are now
+        let scrolled = window.use_keyed_state("doc-menu-scroll", cx, |_, _| ScrollHandle::new()).read(cx).clone();
         let mut out = vec![
-            deferred(anchored().anchor(Anchor::TopRight).position(point(right, menu_top)).child(menu))
+            deferred(anchored().anchor(Anchor::TopRight).position(point(right, menu_top)).child(menu.fit(crate::design::room(point(right, menu_top), Anchor::TopRight)).scroll(&scrolled)))
                 .with_priority(2)
                 .into_any_element(),
         ];
         // Submenus open to the left, 4px from the menu, level with their item.
         let sub_at = point(right - px(self.doc_menu_w.get().unwrap_or(MENU_W) + 4.), px(0.));
-        let item_top = |k: usize, d: usize| f32::from(menu_top) + item_top(k, d);
+        let item_top = |k: usize, d: usize| f32::from(menu_top) + f32::from(scrolled.offset().y) + item_top(k, d);
         let extra_rows = usize::from(show_share) + usize::from(show_local_copy);
         let hidden_actions = usize::from(shared) + usize::from(shared && !editable);
         let record = self.doc_sub_bounds.clone();

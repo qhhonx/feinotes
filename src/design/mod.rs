@@ -40,7 +40,8 @@ pub use dialog::{Dialog, DialogFocus, scrim};
 #[allow(unused_imports)]
 pub use field::{Field, FieldSize, Label, Textarea};
 #[allow(unused_imports)]
-pub use menu::{MenuItem, MenuLabel, MenuSeparator, Popover};
+pub use scroll::ScrollBar;
+pub use menu::{Align, MenuItem, MenuLabel, MenuSeparator, Popover, hang, room};
 pub use toolbar::{ButtonGroup, ButtonGroupSeparator, Toggle, Toolbar};
 #[cfg(not(any(target_os = "ios", target_family = "wasm")))]
 pub use toolbar::ToggleSize;

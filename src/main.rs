@@ -73,6 +73,7 @@ mod html;
 mod input;
 mod logging;
 mod modes;
+mod import_sources;
 mod onboarding;
 #[cfg(target_os = "macos")]
 mod native_header;
@@ -80,6 +81,7 @@ mod native_header;
 #[path = "native_header_fallback.rs"]
 mod native_header;
 mod mermaid;
+mod on_top;
 mod printing;
 mod search;
 mod siyuan;
@@ -92,6 +94,7 @@ mod selftest {
 }
 mod sidebar;
 mod local_files;
+mod loading;
 mod local_folders;
 mod sidebar_drag;
 mod sidebar_drop;

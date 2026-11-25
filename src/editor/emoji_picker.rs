@@ -37,7 +37,6 @@ const ROW_H: f32 = 36.;
 const CELL: f32 = 36.;
 /// Rows start 24px in from the popover edge (23 inside its border).
 const INSET: f32 = 23.;
-const THUMB_MIN: f32 = 96.;
 
 const NAV: [(&str, &str); 8] = [
     ("最近", "emoji-frequent"),
@@ -281,11 +280,8 @@ impl Editor {
             let y = (next - off - TITLE_H).min(0.);
             title_el(s.title, TITLE_H).absolute().top(px(y)).left_0().bg(theme::ta(255, 255, 255, 0.8))
         });
-        let thumb = (content_h > scroll_height).then(|| {
-            let h = (scroll_height * scroll_height / content_h).max(THUMB_MIN.min(scroll_height));
-            let top = (scroll_height - h) * off / (content_h - scroll_height);
-            div().absolute().right_0().top(px(top)).w(px(7.)).h(px(h)).rounded(px(3.5)).group_hover("emoji-scroll", |s| s.bg(Theme::scrollbar_thumb()))
-        });
+        // the shared scrollbar (shadcn's ScrollArea), square-edged: the area sits inside the picker's padding
+        let thumb = self.emoji_bar.render(&self.emoji_scroll);
         let scroll = div()
             .id("emoji-scroll-area")
             .group("emoji-scroll")
@@ -296,7 +292,7 @@ impl Editor {
             .overflow_hidden()
             .child(div().id("emoji-scroll").size_full().overflow_y_scroll().track_scroll(&self.emoji_scroll).child(content))
             .children(sticky)
-            .children(thumb);
+            .child(thumb);
 
         let field_on = self.emoji_search_active && self.emoji_field.read(cx).is_focused(window);
         let has_text = !self.emoji_field.read(cx).text.is_empty();

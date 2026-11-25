@@ -44,6 +44,8 @@ pub(crate) const ROW_ICON: f32 = 18.;
 pub(crate) const GROUP_GAP: f32 = 16.;
 pub(crate) const SECTION_H: f32 = 34.;
 pub(crate) const SECTION_TOP: f32 = 6.;
+/// 我的文档's heading is a row like 主页's: a `ROW_H` wash, `ROW_GAP` above the first row.
+pub(crate) const LIBRARY_H: f32 = SECTION_TOP + ROW_H + ROW_GAP;
 
 /// 批量操作 caps at 50 pages.
 pub(crate) const BATCH_LIMIT: usize = 50;
@@ -247,6 +249,11 @@ impl Workspace {
             list = list.child(self.section(1, crate::settings::text("我的文档"), cx));
             list = list.child(self.render_folder_rows(window, cx));
         }
+        // The first listing still running: grey rows in place of the tree, fading out over it once it is here.
+        let load = if crate::loading::adding(cx) { crate::loading::Phase::Gone } else { crate::loading::phase(cx) };
+        if load.loading() { list = div().flex().flex_col().px(px(SB_X)).pb(px(8.)).child(crate::loading::sidebar_rows(load, crate::loading::t(cx))); }
+        // The sidebar sits on the window's glass: nothing can cover the rows, so they fade in as the grey ones fade out.
+        else if load.moving() { list = div().relative().child(list.opacity(1. - load.cover())).child(crate::loading::sidebar_rows(load, crate::loading::t(cx)).absolute().top_0().left(px(SB_X)).right(px(SB_X))); }
         // 本机文件: Markdown files and folders edited where they are, outside the
         // library. Files or folders from the Finder let go here open the same way.
         let local = self.local_rows();
@@ -303,7 +310,7 @@ impl Workspace {
             .when_some(surface(), |d, c| d.bg(c))
             .child(header)
             .child(nav)
-            .child(self.sidebar_drop_zone(div().id("doc-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.list_scroll).child(list), cx))
+            .child(self.sidebar_drop_zone(div().id("doc-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.list_scroll).child(list).child(crate::design::scroll::bar("doc-list", &self.list_scroll, 0.)), cx))
             .children(crate::changelog::card(cx.listener(|_, _, _, cx| cx.notify())))
             .child(footer)
             .into_any_element()
@@ -409,8 +416,9 @@ impl Workspace {
             return self.batch_section(false, ids, cx);
         }
         if idx == 1 {
-            return div().h(px(SECTION_H)).pt(px(SECTION_TOP)).flex()
-                .child(div().id("section-library").flex_1().min_w_0().h(px(SECTION_H - SECTION_TOP - ROW_GAP)).pl(px(8.))
+            let height = if crate::FEI_NOTES { SECTION_H } else { LIBRARY_H };
+            return div().h(px(height)).pt(px(SECTION_TOP)).flex()
+                .child(div().id("section-library").flex_1().min_w_0().h(px(height - SECTION_TOP - ROW_GAP)).pl(px(8.))
                     .flex().items_center().rounded(px(ROW_R)).cursor_pointer()
                     .relative().children(crate::devtools::row_probe(crate::settings::label(title.as_ref())))
                     .hover(|s| s.bg(hover())).when(self.sidebar_drop_top(), |d| d.bg(selection_fill()))
@@ -625,13 +633,13 @@ impl Workspace {
                 cx.listener(move |w, ev: &MouseDownEvent, window, cx| {
                     let id2 = id2.clone(); let pos = ev.position;
                     if w.batch.is_none() && let Some(id) = &personal_menu {
-                        w.row_menu = Some(RowMenu { id: id.clone(), pos, corner: Anchor::TopLeft, sub: false, batch: false });
+                        w.row_menu = Some(RowMenu { id: id.clone(), pos, corner: Anchor::TopLeft, sub: false, batch: false, from: None });
                         w.create_menu = None;
                         cx.notify();
                         return;
                     }
                     if stable_menu {
-                        w.row_menu = Some(RowMenu { id: id2, pos, corner: Anchor::TopLeft, sub: false, batch: false });
+                        w.row_menu = Some(RowMenu { id: id2, pos, corner: Anchor::TopLeft, sub: false, batch: false, from: None });
                         w.create_menu = None;
                         cx.notify();
                         return;
@@ -641,7 +649,7 @@ impl Workspace {
                     if batch && !w.batch.as_ref().is_some_and(|b| b.contains(&id2)) && !w.toggle_check(&id2) {
                         return;
                     }
-                    w.row_menu = Some(RowMenu { id: id2.clone(), pos, corner: Anchor::TopLeft, sub: false, batch });
+                    w.row_menu = Some(RowMenu { id: id2.clone(), pos, corner: Anchor::TopLeft, sub: false, batch, from: None });
                     cx.notify();
                     });
                 }),
@@ -681,7 +689,8 @@ impl Workspace {
         let slot2 = slot.clone();
         let record = self.more_bounds.clone();
         let lookup = self.more_bounds.clone();
-        let open = self.row_menu.as_ref().is_some_and(|m| m.id == id && m.pos.x < px(0.));
+        let from = format!("sidebar:{slot}");
+        let open = self.row_menu.as_ref().is_some_and(|m| m.id == id && m.from.as_ref() == Some(&from));
         let status = status.filter(|_| !open);
         let glyph = icon("ellipsis", 15., Theme::icon());
         let action = if status.is_some() {
@@ -701,21 +710,27 @@ impl Workspace {
             .child(canvas(move |b, _, _| record.borrow_mut().insert(slot.clone(), b), |_, _, _, _| {}).absolute().inset_0())
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |w, ev: &MouseDownEvent, window, cx| {
+                cx.listener(move |w, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     // The row menu's outside-click handler has already closed it on this press, so
                     // a press on its own button closes it rather than reopening it (see `open`).
                     if open { w.row_menu = None; cx.notify(); return; }
-                    // Hang the menu from the button; a negative x marks "from the button".
-                    let b = lookup.borrow().get(&slot2).copied();
-                    let pos = b.map_or(ev.position, |b| point(-b.left() - px(1.), b.top()));
+                    // Hung from the measured button, never the pointer; above it when there's no room below.
+                    let Some(b) = lookup.borrow().get(&slot2).copied() else { return };
+                    let menu_h = row_menu_height(ROW_ITEMS + usize::from(w.takes_children(&id)), ROW_DIVIDERS);
+                    let (pos, corner) = crate::design::hang(b, crate::design::Align::Start, Some(menu_h));
                     let id = id.clone();
+                    let from = Some(from.clone());
                     if shared || stable_menu || personal_menu.is_some() || id.starts_with("collection-") {
-                        w.row_menu = Some(RowMenu { id, pos, corner: Anchor::TopLeft, sub: false, batch: false });
+                        w.row_menu = Some(RowMenu { id, pos, corner, sub: false, batch: false, from });
                         w.create_menu = None;
                         cx.notify();
+                    } else {
+                        w.personal_action(window, cx, move |w, _, cx| {
+                            w.row_menu = Some(RowMenu { id, pos, corner, sub: false, batch: false, from });
+                            cx.notify();
+                        });
                     }
-                    else { w.personal_action(window, cx, move |w, _, cx| { w.row_menu = Some(RowMenu { id, pos, corner: Anchor::TopLeft, sub: false, batch: false }); cx.notify(); }); }
                 }),
             )
     }
@@ -832,7 +847,7 @@ impl Workspace {
             { crate::folders::CreateTarget::PersonalSidebar(Some(e.id.clone())) }
         });
         let personal_menu = self.personal_sidebar_menu_id(e, key);
-        let menu_open = self.row_menu.as_ref().is_some_and(|m| m.id == personal_menu.as_deref().unwrap_or(&e.id) && !m.batch && m.pos.x < px(0.))
+        let menu_open = self.row_menu.as_ref().is_some_and(|m| m.id == personal_menu.as_deref().unwrap_or(&e.id) && !m.batch && m.from.as_deref().is_some_and(|f| f.starts_with("sidebar:")))
             || self.create_menu.as_ref().is_some_and(|(item, _)| target.as_ref() == Some(item));
         let give = if float { (if folder { 52. } else { 28. }) * if menu_open { 1. } else { self.folder_drag.reveal(&e.id) } } else { 0. };
         let title = div().flex_1().min_w_0().flex().mr(px(give)).child(self.sidebar_title(e, section, selected, drop_target, cx));
@@ -958,8 +973,8 @@ impl Workspace {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if m.id.starts_with("collection-") {
             let rename = m.id.clone(); let remove = rename.clone();
-            let pos = if m.pos.x < px(0.) { point(-m.pos.x, m.pos.y + px(22.)) } else { m.pos };
-            return vec![deferred(anchored().anchor(m.corner).position(pos).snap_to_window_with_margin(px(8.)).child(Popover::new("private-folder-menu").menu().min_w(px(ROW_MENU_W))
+            let pos = m.pos;
+            return vec![deferred(anchored().anchor(m.corner).position(pos).snap_to_window_with_margin(px(8.)).child(Popover::new("private-folder-menu").menu().fit(crate::design::room(pos, m.corner)).min_w(px(ROW_MENU_W))
                 .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.row_menu = None; cx.notify(); }))
                 .child(item("private-folder-rename", "square-pen", crate::settings::tr("重命名", "Rename")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.rename_collection(rename.clone(), window, cx); })))
                 .child(divider())
@@ -994,7 +1009,7 @@ impl Workspace {
                 .child(MenuItem::new("bm-delete").icon("bin").label(crate::settings::text("删除")).destructive(true)
                     .on_click(cx.listener(|w, _, window, cx| w.ask_batch_delete(window, cx))));
             return vec![
-                deferred(anchored().anchor(m.corner).position(m.pos).snap_to_window_with_margin(px(8.)).child(menu))
+                deferred(anchored().anchor(m.corner).position(m.pos).snap_to_window_with_margin(px(8.)).child(menu.fit(crate::design::room(m.pos, m.corner))))
                     .with_priority(2)
                     .into_any_element(),
             ];
@@ -1129,22 +1144,9 @@ impl Workspace {
                         w.row_document_action(personal_sidebar, window, cx, move |w, _, cx| w.ask_delete(&id, cx));
                     })),
             );
-        let vh = f32::from(window.viewport_size().height);
-        let items = ROW_ITEMS - usize::from(!document_export) + [child, has_file, share_row, link_row].into_iter().filter(|shown| *shown).count();
-        let menu_h = row_menu_height(items, ROW_DIVIDERS + usize::from(share_row || link_row));
-        // From the "…" button: hang 2px below it, or sit 2px above it when
-        // there's no room below. From a right-click: at the pointer.
-        let (origin, corner) = if m.pos.x < px(0.) {
-            let (left, top) = (-m.pos.x, f32::from(m.pos.y));
-            if top + 20. + 2. + menu_h > vh - 8. {
-                (point(left, px(top - 2.)), Anchor::BottomLeft)
-            } else {
-                (point(left, px(top + 22.)), Anchor::TopLeft)
-            }
-        } else {
-            (m.pos, m.corner)
-        };
-        let mut out = vec![deferred(anchored().anchor(corner).position(origin).snap_to_window_with_margin(px(8.)).child(menu))
+        let (origin, corner) = (m.pos, m.corner);
+        let room = crate::design::room(origin, corner);
+        let mut out = vec![deferred(anchored().anchor(corner).position(origin).snap_to_window_with_margin(px(8.)).child(menu.fit(room)))
             .with_priority(2).into_any_element()];
         out.extend(self.row_download_submenu(document_export && m.sub, window, cx, move |w, format, window, cx| {
             let id = doc.clone();

@@ -12,10 +12,7 @@ fn shared_menu_item(id: &'static str, glyph: &'static str, label: &'static str) 
 #[cfg(target_os = "macos")]
 fn present_shared_menu(row: &RowMenu, body: Popover, window: &Window) -> AnyElement {
     menu::set_viewport(window);
-    let (pos, corner) = if row.pos.x < px(0.) {
-        let button = Bounds::new(point(-row.pos.x, row.pos.y), size(px(22.), px(22.)));
-        menu::hang(button, menu::Align::Start, None)
-    } else { (row.pos, row.corner) };
+    let (pos, corner) = (row.pos, row.corner);
     deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(menu::EDGE))
         .child(body.fit(menu::room(pos, corner)))).with_priority(2).into_any_element()
 }
@@ -99,7 +96,7 @@ impl Workspace {
                     if room.scope.owner.is_none() { w.open_member_management(room.clone(),window,cx); }
                     else { w.sharing_sheet(Sheet::Access(room.clone()),window,cx); }
                 })));
-        let pos = if menu.pos.x < px(0.) { point(-menu.pos.x, menu.pos.y + px(22.)) } else { menu.pos };
+        let pos = menu.pos;
         vec![deferred(anchored().anchor(menu.corner).position(pos).snap_to_window_with_margin(px(8.)).child(body)).with_priority(2).into_any_element()]
     }
 
@@ -170,7 +167,7 @@ impl Workspace {
             .when(writable, |body| {
                 let rename = entry.clone(); let rename_room = room.clone();
                 let moving = entry.clone(); let move_room = room.clone();
-                body.when(menu.pos.x >= px(0.), |d| d.children(self.shared_folder_create_rows(&room, &entry, cx)))
+                body.when(menu.from.is_none(), |d| d.children(self.shared_folder_create_rows(&room, &entry, cx)))
                     .child(shared_menu_item("shared-folder-rename", "square-pen", tr("重命名", "Rename"))
                         .on_click(cx.listener(move |w, _, window, cx|
                             w.edit_shared_folder(rename_room.clone(), rename.clone(), SharedFolderEdit::Rename, window, cx))))
@@ -255,7 +252,7 @@ impl Workspace {
                     .on_click(cx.listener(move |w, _, _, cx| w.copy_shared_documents(vec![copy.clone()], cx))));
         }
         let rename = if folder && writable {
-            body = body.when(menu.pos.x >= px(0.), |d| d.children(self.shared_folder_create_rows(&room, &target, cx)))
+            body = body.when(menu.from.is_none(), |d| d.children(self.shared_folder_create_rows(&room, &target, cx)))
                 .child(rename).child(MenuSeparator::new());
             None
         } else { (!folder && writable).then_some(rename) };
@@ -353,7 +350,7 @@ impl Workspace {
                 .child(item("shared-row-remove", "bin", self.shared_end_label(&room, cx))
                     .text_color(Theme::danger()).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.open_end_shared(room.clone(), window, cx); })));
         }
-        let position = if menu.pos.x < px(0.) { point(-menu.pos.x, menu.pos.y + px(22.)) } else { menu.pos };
+        let position = menu.pos;
         vec![deferred(anchored().anchor(menu.corner).position(position).snap_to_window_with_margin(px(8.)).child(popover.max_h(window.viewport_size().height - px(16.)).overflow_y_scroll())).with_priority(2).into_any_element()]
     }
 }

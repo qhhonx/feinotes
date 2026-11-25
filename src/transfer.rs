@@ -34,9 +34,19 @@ const IMPORT_FILE_LIMIT: u64 = 32 * 1024 * 1024;
 /// What to do with a folder 导入文件夹 brought in (a drop puts it in its slot).
 pub(crate) type AfterImport = Box<dyn FnOnce(&mut Workspace, &str)>;
 
+/// The 从其他应用导入… panel while open: where its imports go (`import_items`' parent), and the
+/// folders of other apps found on this computer (None while still looking).
+pub(crate) struct ImportApps { parent: Option<String>, found: Option<Vec<crate::import_sources::Found>> }
+
 /// What a background 导入文件夹 did.
 /// `cloud`: what was skipped as only in iCloud (`Scanned::cloud`).
-enum Imported { Empty { cloud: usize }, TooMany(usize), Done { top: Option<String>, failed: usize, cloud: usize, saved: anyhow::Result<()>, changes: Vec<crate::store::FileDelta> } }
+enum Imported { Empty { cloud: usize }, TooMany(usize), Done { top: Option<String>, failed: usize, cloud: usize, saved: anyhow::Result<()>, changes: Vec<crate::store::FileDelta>, listed: Listed } }
+
+/// An import's writer once it is done, with its library listed there too (`Workspace::take_import`).
+pub(crate) struct Listed { key: String, writer: crate::store::Store, entries: Vec<crate::store::Entry> }
+impl Listed {
+    fn of(key: String, mut writer: crate::store::Store) -> Self { let entries = writer.list(); Listed { key, writer, entries } }
+}
 struct ImportedFiles { last: Option<String>, failed: bool, changes: Vec<crate::store::FileDelta> }
 
 /// A folder to import: its documents and the sub-folders that hold some;
@@ -580,6 +590,7 @@ impl Workspace {
     /// document; the last one opens.
     pub fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menus();
+        if self.still_loading(cx) { return }
         cx.notify();
         let paths = open_paths(cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -597,7 +608,7 @@ impl Workspace {
         if !self.save_before(cx, move |w, window, cx| w.import_paths(&again, retry.clone(), open, window, cx)) {
             return;
         }
-        let Some((_, mut writer)) = self.store.tree_writer(parent.as_deref()) else { return self.show_toast_kind(ToastKind::Error, &crate::shared_store::no_folder().to_string(), cx) };
+        let Some((key, mut writer)) = self.store.tree_writer(parent.as_deref()) else { return self.show_toast_kind(ToastKind::Error, &crate::shared_store::no_folder().to_string(), cx) };
         let Some(task_guard) = self.store.begin_file_task() else { return };
         let parent = self.store.real_parent(parent.as_deref()).map(str::to_string);
         let paths = paths.to_vec();
@@ -610,14 +621,14 @@ impl Workspace {
                 match import_file(&mut writer, p, parent.as_deref()) { Ok(id) => last = Some(id), Err(_) => failed = true }
             }
             if batch && writer.end_batch().is_err() { failed = true; }
-            ImportedFiles { last, failed, changes: journal.take() }
+            (ImportedFiles { last, failed, changes: journal.take() }, Listed::of(key, writer))
         });
         self.show_toast_kind(ToastKind::Info, crate::settings::tr("正在导入…", "Importing…"), cx);
         cx.spawn_in(window, async move |this, cx| {
-            let imported = task.await;
+            let (imported, listed) = task.await;
             drop(task_guard);
             let _ = this.update_in(cx, |w, window, cx| {
-                w.reread_after_import(cx);
+                if !w.take_import(listed, cx) { return; }
                 w.remember_file_changes(imported.changes, crate::settings::tr("导入", "Import"));
                 if let Some(id) = imported.last.filter(|_| open) { w.open(&id, window, cx); }
                 if imported.failed { w.show_toast_kind(ToastKind::Error, crate::settings::text("导入失败，请检查文件格式"), cx); }
@@ -664,11 +675,74 @@ impl Workspace {
         .detach();
     }
 
+    /// 从其他应用导入…: the panel listing the apps notes come in from, and their folders found
+    /// on this computer, which are looked for meanwhile. What it imports goes into `parent`.
+    pub(crate) fn open_import_apps(&mut self, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_shared() || self.still_loading(cx) { return; }
+        self.close_menus();
+        self.import_menu = None;
+        self.import_apps = Some(ImportApps { parent, found: None });
+        // Never a folder already open here, nor one around or inside it.
+        let skip: Vec<PathBuf> = self.store.top_folders().into_iter().map(|(_, _, p, _)| p).collect();
+        cx.spawn_in(window, async move |this, cx| {
+            let found = cx.background_executor().spawn(async move { crate::import_sources::discover(&skip) }).await;
+            let _ = this.update(cx, |w, cx| if let Some(a) = w.import_apps.as_mut() { a.found = Some(found); cx.notify(); });
+        }).detach();
+        cx.notify();
+    }
+
+    fn close_import_apps(&mut self, cx: &mut Context<Self>) { self.import_apps = None; cx.notify(); }
+
+    /// An app picked in the panel: its own file picker, then its import.
+    fn import_from_source(&mut self, source: crate::import_sources::Source, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(apps) = self.import_apps.take() else { return };
+        self.open_import_kind(source.kind(), apps.parent, window, cx);
+    }
+
+    /// A found folder picked in the panel: straight in, under the name it showed.
+    fn import_found(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(apps) = self.import_apps.take() else { return };
+        let Some(f) = apps.found.and_then(|f| f.into_iter().nth(i)) else { return cx.notify() };
+        match f.source().kind() {
+            ImportKind::SiYuan => self.import_siyuan(&f.path, apps.parent, window, cx),
+            _ => self.import_folder_as(&f.path, Some(f.name), apps.parent, true, None, window, cx),
+        }
+        cx.notify();
+    }
+
+    /// The 从其他应用导入… panel (`Dialog`): each app with what to pick, then what was found here.
+    pub(crate) fn render_import_apps(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::design::{MenuItem, MenuLabel};
+        use crate::import_sources::Source;
+        let apps = self.import_apps.as_ref()?;
+        let chevron = || crate::design::icon("chevron-right", 16., crate::design::color::muted_foreground());
+        let sources = Source::ALL.into_iter().map(|s| MenuItem::new(SharedString::from(format!("import-app-{}", s.key()))).icon(s.icon()).label(s.name()).description(s.hint())
+            .child(chevron()).on_click(cx.listener(move |w, _, window, cx| w.import_from_source(s, window, cx))));
+        let found = apps.found.as_ref().filter(|f| !f.is_empty()).map(|found| {
+            crate::table::style::inset_list("import-found-list").max_h(px(220.)).overflow_y_scroll()
+                .child(MenuLabel::new(crate::settings::tr("在这台电脑上找到", "Found on this computer")))
+                .children(found.iter().enumerate().map(|(i, f)| MenuItem::new(("import-found", i)).icon(f.source().icon()).label(f.title()).description(f.desc())
+                    .child(chevron()).on_click(cx.listener(move |w, _, window, cx| w.import_found(i, window, cx)))))
+        });
+        let ws = cx.entity().downgrade();
+        let dialog = Dialog::new("import-apps")
+            .keys(&self.dialog_focus, move |_, cx| { let _ = ws.update(cx, |w, cx| w.close_import_apps(cx)); }, None::<fn(&mut Window, &mut App)>)
+            .relative()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .title(crate::settings::tr("从其他应用导入", "Import from Another App"))
+            .description(crate::settings::tr("笔记来自哪个应用？导入的是副本，原来的文件不会被改动。", "Which app are your notes in? Imports are copies; your files stay as they are."))
+            .closable(cx.listener(|w, _, _, cx| w.close_import_apps(cx)))
+            .child(crate::table::style::inset_list("import-app-list").children(sources))
+            .children(found);
+        Some(deferred(scrim().id("import-apps-mask").on_mouse_down(MouseButton::Left, cx.listener(|w, _, _, cx| w.close_import_apps(cx))).child(dialog))
+            .with_priority(3).into_any_element())
+    }
+
     /// The 导入 menu under the header icon.
     pub(crate) fn render_import_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (parent, pos) = self.import_menu.clone()?;
         Some(deferred(anchored().anchor(Anchor::TopRight).position(pos).snap_to_window_with_margin(px(8.)).child(
-            crate::design::Popover::new("import-items").menu().min_w(px(210.))
+            crate::design::Popover::new("import-items").menu().fit(crate::design::room(pos, Anchor::TopRight)).min_w(px(210.))
                 .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.import_menu = None; cx.notify(); }))
                 .children(self.import_items(parent, cx)),
         )).with_priority(3).into_any_element())
@@ -685,7 +759,11 @@ impl Workspace {
         let mut out = vec![
             item("import-md", "doc-md", crate::settings::tr("导入 Markdown 文件…", "Import Markdown Files…"), ImportKind::Markdown),
             item("import-folder", "folder", crate::settings::tr("导入文件夹…", "Import Folder…"), ImportKind::Folder),
-            item("import-siyuan", "doc-blocks", crate::settings::tr("导入思源笔记…", "Import from SiYuan…"), ImportKind::SiYuan),
+            {
+                let parent = parent.clone();
+                crate::design::MenuItem::new("import-apps").icon("import").label(crate::settings::tr("从其他应用导入…", "Import from Another App…"))
+                    .on_click(cx.listener(move |w, _, window, cx| { w.create_menu = None; w.open_import_apps(parent.clone(), window, cx) }))
+            },
             item("import-xml", "doc", crate::settings::tr("导入 DocxXML…", "Import DocxXML…"), ImportKind::DocxXml),
         ];
         if crate::DATATABLE { out.push(item("import-csv", "datatable", crate::settings::tr("从 CSV 新建数据表…", "New Data Table from CSV…"), ImportKind::Csv)); }
@@ -700,7 +778,7 @@ impl Workspace {
             else if cfg!(target_os = "windows") { crate::settings::tr("在文件资源管理器中打开", "Open in File Explorer") }
             else { crate::settings::tr("在文件管理器中打开", "Open in File Manager") };
         Some(deferred(anchored().anchor(Anchor::TopRight).position(pos).snap_to_window_with_margin(px(8.)).child(
-            crate::design::Popover::new("place-items").menu().w(px(210.))
+            crate::design::Popover::new("place-items").menu().fit(crate::design::room(pos, Anchor::TopRight)).w(px(210.))
                 .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.place_menu = None; cx.notify(); }))
                 .child(crate::design::MenuItem::new("place-open").icon("folder").label(label)
                     .on_click(cx.listener(move |w, _, _, cx| {
@@ -718,8 +796,11 @@ impl Workspace {
             .selected(open)
             .when(!open, |d| d.tip(crate::settings::tr("更多", "More"), None))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |w, ev: &ClickEvent, _, cx| {
-                w.place_menu = if w.place_menu.is_some() { None } else { Some((folder.clone(), ev.position() + point(px(18.), px(20.)))) };
+            .relative().child(self.home.track(id))
+            .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
+                // hung from the measured button, never the pointer; not yet measured: not yet
+                let Some(b) = w.home.anchor(id) else { return };
+                w.place_menu = if w.place_menu.is_some() { None } else { Some((folder.clone(), crate::design::hang(b, crate::design::Align::End, None).0)) };
                 cx.notify();
             }))
     }
@@ -731,8 +812,11 @@ impl Workspace {
             .selected(open)
             .tip(crate::settings::tr("导入", "Import"), None)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |w, ev: &ClickEvent, _, cx| {
-                w.import_menu = if w.import_menu.is_some() { None } else { Some((parent.clone(), ev.position() + point(px(18.), px(20.)))) };
+            .relative().child(self.home.track(id))
+            .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
+                // hung from the measured button, never the pointer; not yet measured: not yet
+                let Some(b) = w.home.anchor(id) else { return };
+                w.import_menu = if w.import_menu.is_some() { None } else { Some((parent.clone(), crate::design::hang(b, crate::design::Align::End, None).0)) };
                 cx.notify();
             }))
     }
@@ -740,6 +824,7 @@ impl Workspace {
     /// 导入文件夹: pick a folder; it lands at the top of 我的文档 as a folder,
     /// its sub-folders as folders, its Markdown and DocxXML files as documents.
     pub fn open_import_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.still_loading(cx) { return }
         self.open_import_kind(ImportKind::Folder, None, window, cx);
     }
 
@@ -750,17 +835,24 @@ impl Workspace {
 
     /// `import_folder`, then `then` with the new folder once it is in.
     pub(crate) fn import_folder_then(&mut self, dir: &Path, parent: Option<String>, open: bool, then: Option<AfterImport>, window: &mut Window, cx: &mut Context<Self>) {
+        self.import_folder_as(dir, None, parent, open, then, window, cx);
+    }
+
+    /// `import_folder_then` under `name` (None: the folder's own), as an app's
+    /// iCloud folder, called Documents, comes in under the app's name.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn import_folder_as(&mut self, dir: &Path, name: Option<String>, parent: Option<String>, open: bool, then: Option<AfterImport>, window: &mut Window, cx: &mut Context<Self>) {
         if self.store.file_task_busy() || self.file_history.busy || self.tree_writes_pending() { return; }
         let held = std::rc::Rc::new(std::cell::Cell::new(then));
-        let (again, retry, later) = (dir.to_path_buf(), parent.clone(), held.clone());
-        if !self.save_before(cx, move |w, window, cx| w.import_folder_then(&again, retry.clone(), open, later.take(), window, cx)) {
+        let (again, named, retry, later) = (dir.to_path_buf(), name.clone(), parent.clone(), held.clone());
+        if !self.save_before(cx, move |w, window, cx| w.import_folder_as(&again, named.clone(), retry.clone(), open, later.take(), window, cx)) {
             return;
         }
         let then = held.take();
         // Scanning and writing hundreds of files takes seconds (an fsync each),
         // so it runs on its own store off the window's thread; the library
         // lock keeps it one write, as `tree_writer` does for drags.
-        let Some((_, mut writer)) = self.store.tree_writer(parent.as_deref()) else { return self.show_toast_kind(ToastKind::Error, &crate::shared_store::no_folder().to_string(), cx) };
+        let Some((key, mut writer)) = self.store.tree_writer(parent.as_deref()) else { return self.show_toast_kind(ToastKind::Error, &crate::shared_store::no_folder().to_string(), cx) };
         let Some(task_guard) = self.store.begin_file_task() else { return };
         let parent = self.store.real_parent(parent.as_deref()).map(str::to_string);
         let dir = dir.to_path_buf();
@@ -769,7 +861,8 @@ impl Workspace {
                 None => Imported::Empty { cloud: 0 },
                 Some(tree) if tree.files == 0 => Imported::Empty { cloud: tree.cloud },
                 Some(tree) if tree.files > IMPORT_FOLDER_LIMIT => Imported::TooMany(tree.files),
-                Some(tree) => {
+                Some(mut tree) => {
+            if let Some(n) = name { tree.name = n; }
             let journal = writer.track_file_changes();
             let mut failed = 0;
             // One write for the whole folder: each file is written where it
@@ -778,7 +871,8 @@ impl Workspace {
             let batch = writer.begin_batch().is_ok();
             let top = import_tree(&mut writer, &tree, parent.as_deref(), &mut failed);
             let saved = if batch { writer.end_batch() } else { Ok(()) };
-            Imported::Done { top, failed, cloud: tree.cloud, saved, changes: journal.take() }
+            let changes = journal.take();
+            Imported::Done { top, failed, cloud: tree.cloud, saved, changes, listed: Listed::of(key, writer) }
                 }
             }
         });
@@ -799,7 +893,7 @@ impl Workspace {
         }
         let (again, retry) = (path.to_path_buf(), parent.clone());
         if !self.save_before(cx, move |w, window, cx| w.import_siyuan(&again, retry.clone(), window, cx)) { return; }
-        let Some((_, mut writer)) = self.store.tree_writer(parent.as_deref()) else { return self.show_toast_kind(ToastKind::Error, &crate::shared_store::no_folder().to_string(), cx) };
+        let Some((key, mut writer)) = self.store.tree_writer(parent.as_deref()) else { return self.show_toast_kind(ToastKind::Error, &crate::shared_store::no_folder().to_string(), cx) };
         let Some(task_guard) = self.store.begin_file_task() else { return };
         let parent = self.store.real_parent(parent.as_deref()).map(str::to_string);
         let path = path.to_path_buf();
@@ -808,14 +902,15 @@ impl Workspace {
             let batch = writer.begin_batch().is_ok();
             let done = crate::siyuan::import(&mut writer, &path, parent.as_deref());
             let saved = if batch { writer.end_batch() } else { Ok(()) };
-            (done.and_then(|d| saved.map(|_| d)), journal.take())
+            let changes = journal.take();
+            (done.and_then(|d| saved.map(|_| d)), changes, Listed::of(key, writer))
         });
         self.show_toast_kind(ToastKind::Info, crate::settings::tr("正在导入…", "Importing…"), cx);
         cx.spawn_in(window, async move |this, cx| {
-            let (done, changes) = task.await;
+            let (done, changes, listed) = task.await;
             drop(task_guard);
             let _ = this.update_in(cx, |w, window, cx| {
-                w.reread_after_import(cx);
+                if !w.take_import(listed, cx) { return; }
                 w.remember_file_changes(changes, crate::settings::tr("导入思源笔记", "Import from SiYuan"));
                 match done {
                     Ok((top, report)) => {
@@ -831,14 +926,18 @@ impl Workspace {
     }
 
     /// After an import written off the window's thread, its file task let go (`open` waits while
-    /// one runs): the library read again rather than the writer's list merged in, since the
-    /// window's copy learns of new pages only when it next reads the disk, and opening one
-    /// before that finds nothing. 2000 notes take about 90 ms.
-    fn reread_after_import(&mut self, cx: &mut Context<Self>) {
-        let entries = self.store.list();
+    /// one runs): the window's library takes over what the writer read and wrote (`Store::adopt`),
+    /// so opening a new page finds it, and the list the writer made there. Reading the library
+    /// again here instead held the window 90 ms for 2000 notes.
+    fn take_import(&mut self, listed: Listed, cx: &mut Context<Self>) -> bool {
+        let Listed { key, writer, entries } = listed;
+        let target = if self.store.is_session() { Some(self.store.root().to_path_buf()) } else { self.store.top_path(&key) };
+        if target.as_deref() != Some(writer.root()) { return false; }
+        let entries = self.store.adopt_listed(&key, writer, entries);
         self.sync_peers(cx, &entries, None);
         self.entries = entries;
         self.sort();
+        true
     }
 
     fn finish_import_folder(&mut self, imported: Imported, open: bool, then: Option<AfterImport>, window: &mut Window, cx: &mut Context<Self>) {
@@ -852,9 +951,11 @@ impl Workspace {
                 self.show_toast_kind(ToastKind::Error, &crate::localized_format!("文件夹里有 {} 个文件，一次最多导入 {} 个", "The folder has {} files; up to {} can be imported at once", files, IMPORT_FOLDER_LIMIT), cx);
                 return;
             }
-            Imported::Done { top, failed, cloud, saved, changes } => (top, failed, cloud, saved, changes),
+            Imported::Done { top, failed, cloud, saved, changes, listed } => {
+                if !self.take_import(listed, cx) { return; }
+                (top, failed, cloud, saved, changes)
+            }
         };
-        self.reread_after_import(cx);
         self.remember_file_changes(changes, crate::settings::tr("导入文件夹", "Import folder"));
         if let Some(id) = top {
             if let Some(then) = then { then(self, &id); }
