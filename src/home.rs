@@ -472,6 +472,17 @@ impl Home {
         .inset_0()
     }
 
+    /// Tracks a submenu trigger within the scrolled part of its parent menu.
+    pub(crate) fn track_visible(&self, key: &'static str) -> impl IntoElement {
+        let anchors = self.anchors.clone();
+        canvas(move |bounds, window, _| {
+            let bounds = bounds.intersect(&window.content_mask().bounds);
+            if anchors.borrow_mut().insert(key, bounds) != Some(bounds) {
+                window.request_animation_frame();
+            }
+        }, |_, _, _, _| {}).absolute().inset_0()
+    }
+
     pub(crate) fn shared(&self) -> bool {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         { self.tab == HomeTab::Shared }

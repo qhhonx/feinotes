@@ -21,6 +21,7 @@ pub mod control;
 pub mod dialog;
 pub mod field;
 pub mod menu;
+pub mod scroll;
 pub mod toolbar;
 
 // The library's surface, whether or not every piece has a caller yet.
