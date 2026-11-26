@@ -31,6 +31,8 @@ use crate::cloud_subscription::{self, ActiveSubscription, Plan};
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
 #[derive(Default)]
 pub(crate) struct Subscription {
+    #[cfg(target_os = "macos")]
+    pub(crate) panel: Option<cloud_subscription::panel::Panel>,
     active: Option<ActiveSubscription>,
     busy: bool,
     refresh_pending: bool,
@@ -689,7 +691,7 @@ fn release_bundle_string(key: &std::ffi::CStr) -> Option<String> {
 }
 
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-fn release_url(key: &std::ffi::CStr) -> Option<String> {
+pub(crate) fn release_url(key: &std::ffi::CStr) -> Option<String> {
     release_bundle_string(key).filter(|url| url.starts_with("https://"))
 }
 
@@ -1290,11 +1292,8 @@ impl Workspace {
         let b = *self.pref_anchors.borrow().get(m.id)?;
         let rows = m.labels.iter().enumerate().map(|(i, label)| {
             let g = SharedString::from(format!("{}-opt-{i}", m.id));
-            ui::menu_row(g.clone(), g.clone())
-                .h(px(crate::mobile::control(ui::MENU_ROW_H)))
-                .when(i == m.focused, |d| d.bg(Theme::fill_hover()))
-                .child(div().flex_1().min_w_0().overflow_hidden().child(ui::menu_label(label.clone(), g.clone(), gpui::white())))
-                .child(div().flex_none().w(px(14.)).when(i == m.selected, |d| d.child(ui::menu_glyph("check", 14., g.clone()))))
+            MenuItem::new(g).label(label.clone()).selected(i == m.focused).checked(i == m.selected)
+                .h(px(crate::mobile::control(crate::design::menu::ROW_H)))
                 .on_hover(cx.listener(move |w, hovered: &bool, _, cx| if *hovered && let Some(m) = &mut w.pref_menu && m.focused != i { m.focused = i; cx.notify(); }))
                 .on_click(cx.listener(move |w, _, _, cx| w.pick_pref(i, cx)))
         }).collect::<Vec<_>>();
@@ -1575,11 +1574,8 @@ impl Workspace {
         let current = prefs().lang();
         let rows = Lang::ALL.map(|l| {
             let g = SharedString::from(format!("lang-opt-{}", l.code()));
-            ui::menu_row(g.clone(), g.clone())
-                .h(px(crate::mobile::control(ui::MENU_ROW_H)))
-                .when(l == focused, |d| d.bg(Theme::fill_hover()))
-                .child(div().flex_1().min_w_0().overflow_hidden().child(ui::menu_label(l.name(), g.clone(), gpui::white())))
-                .child(div().flex_none().w(px(14.)).when(l == current, |d| d.child(ui::menu_glyph("check", 14., g.clone()))))
+            MenuItem::new(g).label(l.name()).selected(l == focused).checked(l == current)
+                .h(px(crate::mobile::control(crate::design::menu::ROW_H)))
                 .on_hover(cx.listener(move |w, hovered: &bool, _, cx| if *hovered && w.lang_menu != Some(l) { w.lang_menu = Some(l); cx.notify(); }))
                 .on_click(cx.listener(move |w, _, _, cx| { w.lang_menu = None; w.set_pref(|p| p.set_lang(l), cx) }))
         });
@@ -2256,6 +2252,9 @@ impl Workspace {
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     fn open_cloud_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if cloud_subscription::sheet_available() {
+            #[cfg(target_os = "macos")]
+            self.open_mac_subscription(!cloud_subscription::available(), window, cx);
+            #[cfg(target_os = "ios")]
             cloud_subscription::show_sheet();
         } else if crate::cloud_trial::available() {
             #[cfg(target_os = "ios")]

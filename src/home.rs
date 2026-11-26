@@ -1417,9 +1417,10 @@ impl Workspace {
                             })));
                     }
                 }
-                menu = menu.when(self.home.tab == HomeTab::Recent, |d| d.child(MenuSeparator::new()).child(MenuItem::new("home-folders-first").label(crate::settings::tr("文件夹优先", "Folders first")).checked(self.home.folders_first && self.home.sort != HomeSort::Manual)
-                    .when(self.home.sort == HomeSort::Manual, |d| d.opacity(0.4))
-                    .on_click(cx.listener(|w, _, _, cx| { if w.home.sort == HomeSort::Manual { return; } w.home.folders_first = !w.home.folders_first; w.save_home(); w.home.sort_menu = false; cx.notify(); }))));
+                let manual = self.home.order() == HomeSort::Manual;
+                menu = menu.when(self.home.tab == HomeTab::Recent, |d| d.child(MenuSeparator::new()).child(MenuItem::new("home-folders-first").label(crate::settings::tr("文件夹优先", "Folders first")).checked(self.home.folders_first && !manual)
+                    .disabled(manual)
+                    .on_click(cx.listener(|w, _, _, cx| { if w.home.order() == HomeSort::Manual { return; } w.home.folders_first = !w.home.folders_first; w.save_home(); w.home.sort_menu = false; cx.notify(); }))));
                 let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None);
                 out.push(place(pos, corner, menu));
             }

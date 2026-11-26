@@ -114,6 +114,16 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
             eprintln!("ACCOUNT_OPEN_RESUMED_OK");
             Ok(())
         })??,
+        #[cfg(target_os = "macos")]
+        "subscription-preview" => primary.update(cx, |ws, window, cx| {
+            ws.open_mac_subscription(true, window, cx);
+        })?,
+        #[cfg(target_os = "macos")]
+        "subscription-closed" => primary.update(cx, |ws, _, _| -> Result<()> {
+            ensure!(ws.subscription.panel.is_none(), "The plan dialog did not dismiss");
+            eprintln!("SUBSCRIPTION_PANEL_DISMISSED");
+            Ok(())
+        })??,
         "review-panel-closed" => primary.update(cx, |ws, _, _| -> Result<()> {
             ensure!(ws.sharing.sheet.is_none() && !ws.sharing.panel_open && !ws.sharing.sync_panel_open,
                 "The sharing panel did not dismiss");
@@ -1410,7 +1420,7 @@ fn folder_sidebar_step(name: &str, root: &std::path::Path, primary: WindowHandle
             "shared-shortcut" => ws.more_bounds.borrow().get(&format!("add-shared-folder-false-{owner}")).copied(),
             "nested-shortcut" => ws.more_bounds.borrow().get(&format!("add-shared-folder-false-{nested}")).copied(),
             "personal-folder-choice" => ws.create_menu.as_ref().map(|(_, pos)| Bounds::new(
-                point(pos.x + px(12.), pos.y + px(ui::MENU_PAD_Y + ui::MENU_ROW_H * 2.)), size(px(130.), px(ui::MENU_ROW_H)))),
+                point(pos.x + px(12.), pos.y + px(crate::design::menu::PAD + crate::design::menu::ROW_H * 2.)), size(px(130.), px(crate::design::menu::ROW_H)))),
             _ => anyhow::bail!("Unknown sidebar creation control"),
         }.context("Sidebar creation control was not rendered")?;
         let at = bounds.center();
