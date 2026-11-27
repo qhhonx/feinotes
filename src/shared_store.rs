@@ -452,6 +452,7 @@ impl SharedStore {
         let parent = self.real_parent(parent);
         self.on_res(id, |s| s.set_parent(id, parent)).map(|m| self.as_row(id, m))
     }
+    pub fn rename(&mut self, id: &str, title: &str) -> Result<Meta> { self.on_res(id, |s| s.rename(id, title)).map(|m| self.as_row(id, m)) }
     /// A drop in the tree, inside one top-level folder.
     pub fn move_in_tree(&mut self, id: &str, parent: Option<&str>, before: Option<&str>) -> Result<()> {
         self.same_top(id, parent)?;

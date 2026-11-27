@@ -2179,7 +2179,7 @@ impl Workspace {
                         w.set_pref(|p| p.quick_note_folder = keys[index].clone(), cx);
                     }, cx)).into_any_element());
             }
-            folders.push(row(tr("打开文件夹", "Open a folder"), Some(tr("打开电脑上的文件夹，它会显示在侧栏里。", "Open a folder on your computer to show it in the sidebar.").into()),
+            folders.push(row(tr("打开文件夹", "Open a folder"), Some(tr("打开电脑上的文件夹，它会显示在侧栏里；要新的文件夹，在打开窗口里新建。", "Open a folder on your computer to show it in the sidebar. Use the open dialog to create a new folder.").into()),
                 button("open-root", tr("打开…", "Open…")).on_click(cx.listener(|w, _, window, cx| w.open_folder_dialog(window, cx)))).into_any_element());
             rows.extend(folders);
         }
