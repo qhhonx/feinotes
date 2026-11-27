@@ -255,7 +255,7 @@ impl Workspace {
                 }
                 if matches!(result, Ok(true)) {
                     if cx.has_global::<cloud_sync::activity::ActivityView>() { cloud_sync::activity::remove_room(&room.scope.note,cx); }
-                    if !ws.is_shared() { ws.entries = ws.store.list(); ws.sort(); }
+                    if !ws.is_shared() { ws.entries.set(ws.store.list()); ws.sort(); }
                     cloud_sync::retry(&personal,cx);
                     let root = personal.clone();
                     cx.defer(move |cx| crate::app::cloud_notes_changed(&root, &[], false, cx));
@@ -562,7 +562,7 @@ impl Workspace {
         let entry = SidebarEntry::new(origin.section, &id);
         // The current pane stays intact until the new item is ready to open.
         if self.store.root() == store.root() {
-            self.entries = self.store.list();
+            self.entries.set(self.store.list());
             self.sort();
             if self.try_open(&id, window, cx) {
                 self.sidebar_entry = Some(entry);

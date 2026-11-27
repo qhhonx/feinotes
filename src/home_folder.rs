@@ -41,7 +41,7 @@ pub(crate) struct HomeFolders {
     pub(crate) file_drop: Option<FileDrop>,
     /// Last-frame window bounds of the folder and document cards, by entry id.
     bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
-    /// The folder cards' papers and counts, kept while the entries' shape (`tree::shape_key`) holds.
+    /// The folder cards' papers and counts, kept while the entries hold (`Entries::generation`).
     papers: RefCell<Papers>,
 }
 
@@ -315,7 +315,7 @@ impl Workspace {
         let hot = self.home.folders.hovered.as_ref() == Some(&id) && self.home.folders.drag.is_none();
         let over = self.home.folders.drag.as_ref().is_some_and(|d| d.started && !d.returning && d.over.as_ref() == Some(&id)) || self.file_drop_over(&id);
         let front = self.home.folders.fx.get(&id).and_then(|f| f.front.clone());
-        let entries = self.entries.as_slice();
+        let entries = &self.entries[..];
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         let private_tree = id.starts_with("collection-").then(|| self.organized_shared_entries(cx));
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -734,7 +734,7 @@ impl Workspace {
         let fresh = self.home.folders.file_drop.as_ref().is_none_or(|d| d.landed.is_some());
         if fresh { self.home.folders.file_drop = Some(FileDrop::new(paths)); }
         let shown = if self.view == crate::app::View::Folder { self.level_entries(self.folder_current.as_deref()) } else { self.home_entries(cx) };
-        let over = shown.iter().filter(|e| e.meta.folder.is_some())
+        let over = shown.iter().filter(|e| e.meta.folder.is_some() && e.note.is_none())
             .find(|e| self.home.folders.bounds.borrow().get(&e.id).is_some_and(|b| b.contains(&at)))
             .map(|e| e.id.clone());
         let Some(d) = self.home.folders.file_drop.as_mut() else { return };
@@ -868,11 +868,11 @@ impl Workspace {
         let (title, sub) = if reject {
             (crate::settings::tr("这些文件不能导入", "These files can't be imported").to_string(), crate::settings::tr("支持 Markdown、DocxXML 文件和文件夹", "Markdown, DocxXML files and folders are supported").to_string())
         } else if d.landed.is_some() {
-            (crate::localized_format!("已导入到「{}」", "Imported into “{}”", place), summary)
-        } else if over {
-            (crate::localized_format!("松手放入「{}」", "Release to put it in “{}”", place), summary)
+            (crate::localized_format!("已复制到「{}」", "Copied into “{}”", place), crate::settings::tr("原文件没有改动", "The originals are untouched").to_string())
         } else {
-            (crate::localized_format!("松手导入到「{}」", "Release to import into “{}”", place), summary)
+            // 导入 copies: say so where the drop lands, and that the originals stay as they are.
+            let _ = over;
+            (crate::localized_format!("松手即复制到「{}」", "Release to copy into “{}”", place), crate::localized_format!("{} · 原文件不变", "{} · originals untouched", summary))
         };
         let back = { let pose = pose.clone(); canvas(|_, _, _| {}, move |b, _, window, _| {
             back_plate(b.origin, &pose, window);

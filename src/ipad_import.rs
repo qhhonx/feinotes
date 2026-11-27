@@ -57,7 +57,7 @@ impl Workspace {
             let _ = this.update_in(cx, |w, _, cx| {
                 w.library_switching = false;
                 if Store::root_dir() == current { match result {
-                    Ok(Some(count)) => { w.entries = w.store.list(); w.sort(); w.sync_links(cx); crate::cloud_sync::retry(w.store.root(),cx); w.show_toast(&crate::localized_format!("已导入 {} 项", "Imported {} items", count), cx); }
+                    Ok(Some(count)) => { w.entries.set(w.store.list()); w.sort(); w.sync_links(cx); crate::cloud_sync::retry(w.store.root(),cx); w.show_toast(&crate::localized_format!("已导入 {} 项", "Imported {} items", count), cx); }
                     Ok(None) => {},
                     Err(error) => w.show_toast_kind(ui::ToastKind::Error, &crate::localized_format!("导入失败 · {}", "Import failed · {}", error), cx),
                 } }

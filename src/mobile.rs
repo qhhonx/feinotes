@@ -161,7 +161,7 @@ mod shell {
             let personal = !self.is_shared() || self.mobile_personal_browser(cx);
             if !self.query(cx).is_empty() { return self.search_results(cx); }
             if personal && self.home.tab == crate::home::HomeTab::Shared { return self.mobile_order_entries(self.sorted_shared_entries(self.shared_collection_entries(cx))); }
-            let mut entries = if personal { self.personal_navigation_entries(cx) } else { self.entries.clone() };
+            let mut entries = if personal { self.personal_navigation_entries(cx) } else { self.entries.to_vec() };
             if !personal && self.current_room(cx).is_some_and(|room| room.scope.folder) {
                 entries.retain(|entry| entry.meta.parent == self.folder_current && self.folder_current.is_some());
                 // Personal pins remain available in shortcuts and menus. The

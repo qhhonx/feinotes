@@ -143,7 +143,7 @@ impl Workspace {
             let _ = this.update(cx, |w, cx| {
                 w.sharing.busy = false; w.batch = None;
                 let errors = results.iter().filter_map(|(_, result)| result.as_ref().err()).map(|error| settings::diagnostic(&error.to_string())).collect::<Vec<_>>();
-                if !w.is_shared() { w.entries = w.store.list(); w.sort(); }
+                if !w.is_shared() { w.entries.set(w.store.list()); w.sort(); }
                 if errors.is_empty() { w.show_toast(tr("副本已保存到“我的文档”", "Copies saved to My documents"), cx); }
                 else {
                     w.batch = Some(results.iter().filter(|(_, result)| result.is_err()).map(|(id, _)| id.clone()).collect()); w.sharing.batch = true;

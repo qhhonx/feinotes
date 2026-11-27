@@ -150,7 +150,7 @@ impl Workspace {
         match result {
             Ok((pinned, starred)) => {
                 if !self.is_shared() {
-                    if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) { entry.meta.pinned = pinned; entry.meta.starred = starred; }
+                    if let Some(entry) = self.entries.edit().iter_mut().find(|entry| entry.id == id) { entry.meta.pinned = pinned; entry.meta.starred = starred; }
                     self.sort();
                 }
                 self.organization_changed(id, pin.then_some(pinned), (!pin).then_some(starred), cx);
@@ -170,7 +170,7 @@ impl Workspace {
         cx.defer(move |cx| {
             for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workspace>()) {
                 let _ = handle.update(cx, |ws, _, cx| {
-                    if ws.store.root() == root && let Some(entry) = ws.entries.iter_mut().find(|entry| entry.id == id) {
+                    if ws.store.root() == root && let Some(entry) = ws.entries.edit().iter_mut().find(|entry| entry.id == id) {
                         if let Some(pinned) = pinned { entry.meta.pinned = pinned; }
                         if let Some(starred) = starred { entry.meta.starred = starred; }
                         ws.sort();

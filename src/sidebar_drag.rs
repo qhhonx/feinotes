@@ -1,10 +1,11 @@
 use crate::app::Workspace;
 use crate::store::Entry;
+use crate::tree_writes::{PendingMove, TreeWrite};
 use crate::theme::{self, Theme};
 use crate::ui::{icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::{cell::Cell, collections::{HashSet, VecDeque}, rc::Rc};
+use std::{cell::Cell, collections::HashSet, rc::Rc};
 use web_time::Instant;
 
 const PITCH: f32 = crate::sidebar::ROW_H + crate::sidebar::ROW_GAP;
@@ -23,7 +24,8 @@ fn projected_slot(y: f32, open: Option<usize>, rows: usize) -> usize {
 #[derive(Clone)]
 struct Row { entry: Rc<Entry>, depth: usize }
 
-/// The tree's rows, kept while nothing they are made of changes: building them
+/// The tree's rows, kept while the entries (`key`: their `generation`), order and
+/// expanded folders stay as they were: building them
 /// walks every entry, most of a frame in a vault of 15,000 notes.
 #[derive(Default)]
 struct RowCache { key: u64, order: Option<crate::home::Order>, expanded: HashSet<String>, rows: Vec<Row>, parents: HashSet<String> }
@@ -219,9 +221,6 @@ fn project_inside_folder(drag: &mut Drag, index: usize, row: &Row, fx: &mut FxHa
     drag.parent = Some(row.entry.id.clone());
 }
 
-#[derive(Clone)]
-struct PendingMove { id: String, parent: Option<String>, before: Option<String>, history: u64 }
-
 #[derive(Default)]
 pub(crate) struct SidebarDrag {
     pub active: Option<Drag>,
@@ -230,8 +229,6 @@ pub(crate) struct SidebarDrag {
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     springs: FxHashMap<String, Spring>,
     last_frame: Option<Instant>,
-    pending: VecDeque<PendingMove>,
-    saving: bool,
     fx: FxHashMap<String, RowFx>,
     shown: Vec<Row>,
     leaving: FxHashMap<String, Leaving>,
@@ -557,7 +554,7 @@ impl Workspace {
         let reorder = !cancel && sorted && held.as_ref() == Some(&d.parent);
         let cancel = cancel || reorder;
         let before = rows.get(d.index).filter(|r| r.entry.meta.parent == d.parent).map(|r| r.entry.id.clone());
-        let movement = PendingMove { id: d.id.clone(), parent: d.parent.clone(), before, history: 0 };
+        let movement = PendingMove { id: d.id.clone(), parent: d.parent.clone(), before, history: 0, joined: false };
         let depth = if cancel { d.original_depth } else { d.depth };
         let index = if cancel { d.original_index } else { d.index };
         let drag = self.folder_drag.active.take().expect("active drag");
@@ -592,83 +589,29 @@ impl Workspace {
     pub(crate) fn queue_tree_move(&mut self, id: &str, parent: Option<String>, before: Option<String>, cx: &mut Context<Self>) {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if self.confirm_shared_move(&[id.into()], parent.as_deref(), cx) { return; }
-        let mut movement = PendingMove { id:id.to_string(),parent,before,history:0 };
-        let file_before = self.entries.clone();
+        let mut movement = PendingMove { id:id.to_string(),parent,before,history:0, joined:false };
+        if self.store.is_session() {
+            let changes = self.store.track_file_changes();
+            match self.store.move_in_tree(id, movement.parent.as_deref(), movement.before.as_deref()) {
+                Ok(()) => {
+                    self.entries.set(self.store.list());
+                    self.sort();
+                    self.sync_sub_pages(cx);
+                    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+                    self.publish_shared_folder_change(cx);
+                    self.remember_files(changes, crate::settings::tr("拖拽移动", "Drag move"));
+                }
+                Err(error) => self.show_toast_kind(crate::ui::ToastKind::Error, &error.to_string(), cx),
+            }
+            cx.notify();
+            return;
+        }
+        let file_before = self.entries.to_vec();
         self.apply_tree_move(&movement);
         movement.history = self.remember_tree_move(file_before, crate::settings::tr("拖拽移动", "Drag move"));
-        self.folder_drag.pending.push_back(movement);
-        self.save_next_tree_move(cx);
+        self.queue_tree_write(TreeWrite::Move(movement), cx);
         self.sync_sub_pages(cx);
         cx.notify();
-    }
-
-
-    pub(crate) fn reapply_pending_tree_moves(&mut self) {
-        for movement in self.folder_drag.pending.clone() { self.apply_tree_move(&movement); }
-    }
-
-    fn apply_tree_move(&mut self, movement: &PendingMove) {
-        let tree = crate::tree::Tree::new(&self.entries);
-        let mut siblings: Vec<String> = tree.children(movement.parent.as_deref()).iter()
-            .filter(|e| e.id != movement.id).map(|e| e.id.clone()).collect();
-        let pos = movement.before.as_ref().and_then(|id| siblings.iter().position(|key| key == id)).unwrap_or(siblings.len());
-        siblings.insert(pos, movement.id.clone());
-        for e in &mut self.entries {
-            if e.id == movement.id { e.meta.parent = movement.parent.clone(); }
-            if let Some(i) = siblings.iter().position(|id| *id == e.id) {
-                if movement.parent.is_none() { e.meta.top_order = Some(i as u64 + 1); }
-                else { e.meta.order = i as u64 + 1; e.meta.top_order = None; }
-            }
-        }
-    }
-
-    pub(crate) fn tree_writes_pending(&self) -> bool { self.folder_drag.saving || !self.folder_drag.pending.is_empty() }
-
-    fn save_next_tree_move(&mut self, cx: &mut Context<Self>) {
-        if self.folder_drag.saving { return; }
-        let Some(movement) = self.folder_drag.pending.front().cloned() else { return };
-        self.folder_drag.saving = true;
-        let history = movement.history;
-        let Some((key, mut writer)) = self.store.tree_writer(Some(&movement.id)) else { self.folder_drag.saving = false; self.folder_drag.pending.pop_front(); return; };
-        // Moves stay inside a top-level folder (W7); a top-level folder's row is its top level.
-        let allowed = self.store.same_top(&movement.id, movement.parent.as_deref());
-        let (parent, before) = (self.store.real_parent(movement.parent.as_deref()).map(str::to_string), self.store.real_parent(movement.before.as_deref()).map(str::to_string));
-        let task = cx.background_executor().spawn(async move {
-            let journal = writer.track_file_changes();
-            let result = allowed.and_then(|_| writer.move_in_tree(&movement.id, parent.as_deref(), before.as_deref()));
-            let restored = writer.list();
-            (result, restored, journal.take())
-        });
-        cx.spawn(async move |this, cx| {
-            let (result, restored, changes) = task.await;
-            let _ = this.update(cx, |w, cx| {
-                let restored = w.store.merge_entries(&key, restored);
-                w.store.adopt_listing(&restored);
-                w.folder_drag.pending.pop_front();
-                w.folder_drag.saving = false;
-                if let Err(ref e) = result {
-                    #[cfg(target_os = "ios")]
-                    if let Some(session) = &mut w.mobile_reorder { session.error = Some(crate::settings::diagnostic(&e.to_string())); }
-                    w.forget_file_change(history);
-                    // Restore only hierarchy, preserving edits made while the write was pending.
-                    {
-                        for entry in &mut w.entries {
-                            if let Some(saved) = restored.iter().find(|e| e.id == entry.id) {
-                                entry.meta.parent = saved.meta.parent.clone();
-                                entry.meta.order = saved.meta.order;
-                                entry.meta.top_order = saved.meta.top_order;
-                            }
-                        }
-                    }
-                    for movement in w.folder_drag.pending.clone() { w.apply_tree_move(&movement); }
-                    w.sync_sub_pages(cx);
-                    w.show_toast_kind(crate::ui::ToastKind::Error, &e.to_string(), cx);
-                }
-                if result.is_ok() { w.confirm_tree_history(history, changes); }
-                w.save_next_tree_move(cx);
-                cx.notify();
-            });
-        }).detach();
     }
 
     /// The row the selection pill sits on: the open doc, or the open folder.
@@ -1221,7 +1164,7 @@ impl Workspace {
             w.move_folder_drag(start + point(px(0.), px(PITCH)), window, cx);
             w.end_folder_drag(true, window, cx);
             let saved = crate::store::Store::sqlite_setting(key)?;
-            anyhow::ensure!(saved == Some(committed) && w.folder_drag.pending.is_empty() && !w.folder_drag.saving, "Shared reorder crossed into personal tree persistence");
+            anyhow::ensure!(saved == Some(committed) && !w.tree_writes_pending(), "Shared reorder crossed into personal tree persistence");
             Ok(())
         })
 

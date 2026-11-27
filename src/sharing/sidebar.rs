@@ -31,7 +31,7 @@ impl Workspace {
             let history = (self.store.root() == store.root()).then(|| store.track_file_changes());
             store.reorder_shared_item(id, parent, before)?;
             let entries = store.list();
-            if self.store.root() == store.root() { self.entries = entries.clone(); self.sort(); }
+            if self.store.root() == store.root() { self.entries.set(entries.clone()); self.sort(); }
             cloud_sync::activity::update_folder_items(&room.scope, &entries, cx);
             cloud_sync::recheck_account(store.root(), cx);
             if let Some(history) = history { self.remember_files(history, tr("拖拽移动", "Drag move")); }
@@ -73,7 +73,7 @@ impl Workspace {
         let tree = cx.global::<organizer::Organizer>();
         let prefs = preferences::active(cx);
         let personal;
-        let entries = if self.is_shared() {
+        let entries: &[crate::store::Entry] = if self.is_shared() {
             personal = self.personal_navigation_entries(cx);
             &personal
         } else {

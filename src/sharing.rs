@@ -821,7 +821,7 @@ impl Workspace {
                         }
                         Invitation::Named(reply) => {
                             if !w.finish_sharing_request(epoch, None, cx) { return; }
-                            if !w.is_shared() { w.entries = w.store.list(); w.sort(); }
+                            if !w.is_shared() { w.entries.set(w.store.list()); w.sort(); }
                             #[cfg(target_os = "ios")]
                             if stayed { w.sharing.reply = Some(reply); w.show_invitation_result(room, window, cx); return; }
                             w.close_sharing(window, cx);
@@ -913,7 +913,7 @@ impl Workspace {
 
     fn finish_public_link(&mut self, epoch: u64, room: Room, outcome: shared::LinkPublication, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.finish_sharing_request(epoch, None, cx) { return; }
-        self.entries = self.store.list();
+        self.entries.set(self.store.list());
         match outcome.result {
             Err(error) => {
                 self.sharing_sheet(Sheet::Members(room), window, cx);
@@ -1439,7 +1439,7 @@ impl Workspace {
             cx.spawn_in(window, async move |this, cx| {
                 let result = cx.background_executor().spawn(async move { shared::original::move_into(&personal, &room, &ids, &target) }).await;
                 let _ = this.update_in(cx, |ws, window, cx| { if ws.finish_sharing_request(epoch, result.err(), cx) && ws.sharing.message.is_none() {
-                    ws.entries = ws.store.list(); ws.close_sharing(window, cx); cloud_sync::retry(ws.store.root(), cx);
+                    ws.entries.set(ws.store.list()); ws.close_sharing(window, cx); cloud_sync::retry(ws.store.root(), cx);
                 } });
             }).detach();
             return;
@@ -1650,7 +1650,7 @@ impl Workspace {
                     }).await;
                     let _ = this.update_in(cx, |w, window, cx| match result {
                         Ok(reply) if w.finish_sharing_request(epoch, None, cx) => {
-                            if !w.is_shared() { w.entries = w.store.list(); w.sort(); }
+                            if !w.is_shared() { w.entries.set(w.store.list()); w.sort(); }
                             w.sharing.reply = Some(reply);
                             w.show_invitation_result(room, window, cx);
                         }
@@ -1662,7 +1662,7 @@ impl Workspace {
                 let _ = this.update_in(cx, |w, window, cx| {
                     if !w.finish_sharing_request(epoch, None, cx) { return; }
                     w.close_sharing(window, cx);
-                    w.entries = w.store.list();
+                    w.entries.set(w.store.list());
                     w.sharing.original = Some(original);
                     w.navigate_shared(room, Some((email, permission)), window, cx);
                 });

@@ -37,6 +37,7 @@ const fn row_menu_height(items: usize, dividers: usize) -> f32 {
 /// (6 above its 28pt label).
 pub(crate) const SB_X: f32 = 14.;
 pub(crate) const ROW_H: f32 = 30.;
+
 const DOC_ROW_H: f32 = ROW_H;
 pub(crate) const ROW_R: f32 = 9.;
 pub(crate) const ROW_GAP: f32 = crate::design::G.sidebar_gap;
@@ -222,12 +223,15 @@ impl Workspace {
                 .on_click(cx.listener(|w, _, window, cx| w.navigate_home(window, cx))),
         );
 
+        // 置顶 and 我的文档's heading stand still above the list, as 我的文档's own header (the
+        // maintainer, 2026-11-25): the rows scroll under it, and so does the scrollbar's track.
+        let mut fixed = div().flex_none().flex().flex_col().px(px(SB_X));
         let mut list = div().flex().flex_col().px(px(SB_X)).pb(px(8.));
         // Pinned docs are shortcuts: they stay in 我的文档 too.
         let order = self.home.order_rule();
         pinned.sort_by(|a,b| order.cmp(a,b));
         if !pinned.is_empty() {
-            list = list.child(self.section(0, crate::settings::text("置顶"), cx));
+            fixed = fixed.child(self.section(0, crate::settings::text("置顶"), cx));
             if !self.folded[0] {
                 for e in pinned {
                     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -235,7 +239,7 @@ impl Workspace {
                     list = list.child(self.doc_row(&e, "pinned", 0, false, cx));
                 }
             }
-            list = list.child(div().h(px(GROUP_GAP - SECTION_TOP)));
+            fixed = fixed.child(div().h(px(GROUP_GAP - SECTION_TOP)));
         }
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if !crate::cloud_restore::local_only() { list = list.child(self.shared_sidebar(shared_rows, window, cx)).child(div().h(px(GROUP_GAP - SECTION_TOP))); }
@@ -310,6 +314,7 @@ impl Workspace {
             .when_some(surface(), |d, c| d.bg(c))
             .child(header)
             .child(nav)
+            .child(fixed)
             .child(self.sidebar_drop_zone(div().id("doc-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.list_scroll).child(list).child(crate::design::scroll::bar("doc-list", &self.list_scroll, 0.)), cx))
             .children(crate::changelog::card(cx.listener(|_, _, _, cx| cx.notify())))
             .child(footer)
@@ -560,7 +565,7 @@ impl Workspace {
         for id in &ids {
             self.copy_doc(id, cx);
         }
-        self.entries = self.store.list();
+        self.entries.set(self.store.list());
         self.sort();
         self.batch = None;
         self.row_menu = None;
@@ -1033,7 +1038,7 @@ impl Workspace {
         let menu = Popover::new("row-menu")
             .menu()
             .min_w(px(ROW_MENU_W))
-            .child(canvas(move |b, _, _| menu_w_record.set(Some(f32::from(b.size.width))), |_, _, _, _| {}).absolute().inset_0())
+            .child(canvas(move |b, _, _| menu_w_record.set(Some(f32::from(b.size.width))), |_, _, _, _| {}).absolute().left_0().right_0().top(relative(0.5)).h_0())
             .on_mouse_down_out(cx.listener(Self::dismiss_row_menu))
             .when(child, |d| d.child(
                 item("rm-child", "plus", crate::settings::tr("新建子文档", "New child page"))
@@ -1274,9 +1279,9 @@ impl Workspace {
 
     pub(crate) fn personal_navigation_entries(&self, cx: &App) -> Vec<Entry> {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-        let entries = if self.is_shared() { cx.global::<crate::shared_store::SharedStore>().clone().list() } else { self.entries.clone() };
+        let entries = if self.is_shared() { cx.global::<crate::shared_store::SharedStore>().clone().list() } else { self.entries.to_vec() };
         #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
-        let entries = self.entries.clone();
+        let entries = self.entries.to_vec();
         #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
         let entries = {
             let mut entries = entries;
@@ -1293,7 +1298,7 @@ impl Workspace {
         {
             use crate::cloud_sync::shared::original;
             let personal;
-            let entries = if self.is_shared() || cfg!(target_os = "macos") { personal = self.personal_navigation_entries(cx); &personal } else { &self.entries };
+            let entries: &[Entry] = if self.is_shared() || cfg!(target_os = "macos") { personal = self.personal_navigation_entries(cx); &personal } else { &self.entries };
             if !entries.iter().any(|entry| entry.id == id) { return false; }
             if let Some(room) = original::owner_room(entries, id)
                 && !original::awaiting_publication(&crate::store::Store::root_dir(), &room) {

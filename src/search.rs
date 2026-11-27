@@ -315,9 +315,11 @@ pub(crate) fn extra_line(e: &Entry, shared: bool, received_share: bool) -> Div {
         extra.push(extra_segment(Some("eye"), if shared { crate::localized_format!("{}打开", "Opened {}", opened) }
             else { crate::localized_format!("你在 {}打开过", "Opened {}", opened) }));
     }
-    let modified = format_visit(e.meta.modified);
-    extra.push(extra_segment(Some("pen-line"), if shared { crate::localized_format!("{}修改", "Modified {}", modified) }
-        else { crate::localized_format!("我在 {}修改过", "Modified {}", modified) }));
+    if e.meta.modified > 0 {
+        let modified = format_visit(e.meta.modified);
+        extra.push(extra_segment(Some("pen-line"), if shared { crate::localized_format!("{}修改", "Modified {}", modified) }
+            else { crate::localized_format!("我在 {}修改过", "Modified {}", modified) }));
+    }
     let last = extra.len() - 1;
     let extra = extra.into_iter().enumerate().flat_map(|(i, seg)| {
         let seg = if i == last { seg.map(crate::gpui_compat::flex_shrink).min_w_0().overflow_hidden() } else { seg };
@@ -452,7 +454,8 @@ impl Workspace {
     /// [`Self::search_results`] as indices into `entries`.
     fn search_rows(&self, entries: &[Entry], q: &str) -> Vec<usize> {
         if q.is_empty() {
-            let mut recent: Vec<usize> = (0..entries.len()).filter(|&i| entries[i].note.is_none()).collect();
+            // An attachment opened in its own window belongs to its page, not to 最近浏览.
+            let mut recent: Vec<usize> = (0..entries.len()).filter(|&i| entries[i].note.is_none() && !entries[i].meta.attachment()).collect();
             recent.sort_by_key(|&i| std::cmp::Reverse(entries[i].meta.opened.max(entries[i].meta.modified)));
             recent.truncate(RECENT);
             return recent;
@@ -585,6 +588,8 @@ impl Workspace {
             .flex_col()
             .overflow_y_scroll()
             .track_scroll(&self.search_scroll);
+        // the rows keep 6 from the side: while the list scrolls, the scrollbar's lane beside them
+        list = self.home.search_scrollbar.make_room(list, 6.);
         if q.is_empty() && !results.is_empty() {
             list = list.child(
                 div()
@@ -668,7 +673,7 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(input)
             .child(Separator::new())
-            // The thumb sits in the list's right padding, over no row.
+            // The thumb sits in the list's right padding (`make_room`), over no row.
             .child(div().flex_1().min_h_0().relative().flex().flex_col().child(list).child(self.home.search_scrollbar.render(&self.search_scroll)))
             .child(footer);
 

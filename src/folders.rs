@@ -1,6 +1,5 @@
 use crate::app::{View, Workspace};
 use crate::settings::{display_title, tr};
-use crate::theme::Theme;
 use crate::ui::{TipExt, TitleBarExt, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
 
@@ -81,8 +80,7 @@ impl Workspace {
             Ok(id) => {
                 self.search_open = false;
                 self.doc_info = None;
-                self.home.sort_menu = false;
-                self.entries = self.store.list();
+                self.entries.set(self.store.list());
                 self.sort();
                 match &parent { Some(p) => { self.expanded.insert(p.clone()); } None => self.folded[1] = false }
                 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -109,8 +107,7 @@ impl Workspace {
             Ok(id) => {
                 self.search_open = false;
                 self.doc_info = None;
-                self.home.sort_menu = false;
-                self.entries = self.store.list();
+                self.entries.set(self.store.list());
                 self.sort();
                 if let Some(p) = &parent { self.expanded.insert(p.clone()); }
                 self.search.update(cx, |s, cx| s.set_text("", cx));
@@ -133,8 +130,7 @@ impl Workspace {
             Ok(id) => {
                 self.search_open = false;
                 self.doc_info = None;
-                self.home.sort_menu = false;
-                self.entries = self.store.list();
+                self.entries.set(self.store.list());
                 self.sort();
                 if let Some(p) = &parent { self.expanded.insert(p.clone()); }
                 self.search.update(cx, |s, cx| s.set_text("", cx));
@@ -177,6 +173,16 @@ impl Workspace {
         else { None }
     }
 
+    /// The first top-level folder's page, shown as the window first opens (after 开始使用).
+    pub(crate) fn show_first_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.store.shown_tops().first().map(|r| r.0.clone()) else { return };
+        let row = crate::shared_store::top_row(&key);
+        self.folder_current = Some(row.clone());
+        self.view = View::Folder;
+        self.expanded.insert(row);
+        cx.notify();
+    }
+
     pub(crate) fn open_folder(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         self.cancel_shared_open();
@@ -196,9 +202,11 @@ impl Workspace {
         self.editor = None;
         self.current = None;
         if self.folder_current.as_deref() != Some(id) { self.reset_folder_scroll(); }
-        if let Some(meta) = self.store.touch(id) && let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) { entry.meta = meta; }
+        if let Some(meta) = self.store.touch(id) && let Some(entry) = self.entries.edit().iter_mut().find(|e| e.id == id) { entry.meta = meta; }
         self.schedule_view_state(cx);
         if self.manual_home_sort() { self.prepare_manual_order(cx); }
+        // 只看收藏 belongs to the page it was turned on in.
+        if self.folder_current.as_deref() != Some(id) { self.home.tab = crate::home::HomeTab::Recent; }
         self.folder_current = Some(id.to_string());
         self.sidebar_entry = None;
         self.view = View::Folder;
@@ -275,7 +283,7 @@ impl Workspace {
         let file_before = self.store.track_file_changes();
         match self.store.create_folder(name.as_deref().unwrap_or_else(|| tr("未命名文件夹", "Untitled folder")), parent.as_deref()) {
             Ok(id) => {
-                self.entries = self.store.list(); self.sort();
+                self.entries.set(self.store.list()); self.sort();
                 if let Some(p) = parent { self.expanded.insert(p); }
                 // Select and open the new folder (like 新建文档), then focus its name
                 // field. open_folder focuses the pane, so start_rename must follow it.
@@ -384,24 +392,26 @@ impl Workspace {
         Some(deferred(anchored().anchor(Anchor::TopLeft).position(pos).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(3).into_any_element())
     }
 
-    /// A folder's page: one header row (the path on the left, the actions on
-    /// the right), then its contents in the view 主页 shows.
-    pub(crate) fn render_folder(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let id = self.folder_current.clone().unwrap_or_default();
+    /// A folder's path, 主页 first, as its page's header shows it.
+    pub(crate) fn folder_crumbs(&self, id: &str, fold: bool, cx: &mut Context<Self>) -> Div {
+        let id = id.to_string();
         let title = self.entries.iter().find(|e| e.id == id).map(|e| display_title(&e.title)).unwrap_or_else(|| tr("文件夹", "Folder").to_string());
         // 我的文档 › … › parent › this folder; a long path folds its middle into "…".
-        let sep = || div().mx(px(3.)).flex_none().child(icon("chevron-right", 12., Theme::text_caption()));
+        let sep = || div().mx(px(3.)).flex_none().child(icon("chevron-right", 12., crate::ui::crumb_ink()));
         // A top-level folder's own row (two or more top-level folders) is the first crumb, by name.
         let path: Vec<_> = self.ancestors(&id).into_iter().filter(|e| crate::shared_store::top_of_row(&e.id).is_none()).collect();
         // a long path folds its middle into a "…" that opens the folded crumbs
-        let mut more = (path.len() > 2).then(|| {
-            let hidden: Vec<Crumb> = path[1..path.len() - 1].iter().map(|e| (display_title(&e.title), Some(e.id.clone()))).collect();
+        // `fold` (a tight header): every crumb between the top-level folder and this one folds.
+        let (from, to) = if fold { (0, path.len()) } else { (1, path.len().saturating_sub(1)) };
+        let folds = if fold { !path.is_empty() } else { path.len() > 2 };
+        let mut more = folds.then(|| {
+            let hidden: Vec<Crumb> = path[from..to].iter().map(|e| (display_title(&e.title), Some(e.id.clone()))).collect();
             self.crumb_more("folder-crumb-more", hidden, cx)
         });
         let link = |key: String, label: String, target: Option<String>| {
             div().id(SharedString::from(format!("folder-crumb-{key}"))).no_drag().flex_none().max_w(px(220.)).px(px(4.)).rounded(px(6.))
                 .overflow_hidden().whitespace_nowrap().text_ellipsis().cursor_pointer()
-                .text_color(Theme::text_caption()).hover(|s| s.text_color(Theme::text()))
+                .text_color(crate::ui::crumb_ink()).hover(|s| s.text_color(crate::ui::crumb_page()))
                 .when(key == "home" && cfg!(all(target_os = "macos", feature = "devtools")), |d| {
                     d.relative().child(self.home.track("folder-breadcrumb-root"))
                 })
@@ -411,8 +421,6 @@ impl Workspace {
                     None => w.navigate_breadcrumb_library(window, cx),
                 }))
         };
-        // A root's own row (two or more roots) is the first crumb, by name.
-        let path: Vec<_> = self.ancestors(&id).into_iter().filter(|e| crate::shared_store::root_of_row(&e.id).is_none()).collect();
         // The path starts at its root folder, by that folder's name (W5).
         let root = self.entries.iter().find(|e| e.id == id).map(|e| e.top.clone()).unwrap_or_default();
         let root_title = if crate::FEI_NOTES { self.breadcrumb_library_title().to_string() } else { self.folder_name(&root) };
@@ -424,14 +432,22 @@ impl Workspace {
             .when(!self.store.is_session(), |d| d.child(home).when(!own, |d| d.child(sep())))
             .when(!own, |d| d.child(first));
         for (i, e) in path.iter().enumerate() {
-            if path.len() > 2 && i > 0 && i < path.len() - 1 {
+            if folds && i >= from && i < to {
                 if let Some(m) = more.take() { crumbs = crumbs.child(sep()).child(m); }
                 continue;
             }
             crumbs = crumbs.child(sep()).child(link(e.id.clone(), display_title(&e.title), Some(e.id.clone())));
         }
-        crumbs = crumbs.child(sep()).child(div().min_w_0().px(px(4.)).overflow_hidden().whitespace_nowrap().text_ellipsis()
-            .text_color(Theme::text_caption()).child(ui_text(title)));
+        crumbs.child(sep()).child(div().min_w_0().px(px(4.)).overflow_hidden().whitespace_nowrap().text_ellipsis()
+            .text_color(crate::ui::crumb_page()).child(ui_text(title)))
+    }
+
+    pub(crate) fn render_folder(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let id = self.folder_current.clone().unwrap_or_default();
+        let crumbs = self.folder_crumbs(&id, false, cx);
+        let (header, children) = if !self.store.is_session() {
+            (self.topbar(Some(&id), window, cx), self.page_entries(Some(&id), cx))
+        } else {
         let doc = id.clone();
         let header = crate::trash::page_header_with(self, crumbs, if crate::FEI_NOTES { 26. } else { 18. }, cx);
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -464,13 +480,12 @@ impl Workspace {
             }
             entry
         }).collect::<Vec<_>>());
-        let body = if children.is_empty() {
-            crate::trash::empty_state("illus/empty-list.svg", tr("这个文件夹还是空的", "This folder is empty")).into_any_element()
-        } else if self.home.grid {
-            self.render_home_grid(&children, true, window, cx)
-        } else {
-            self.render_home_list(&children, true, cx)
+            (header.into_any_element(), children)
         };
+        let body = if children.is_empty() {
+            let empty = if self.home.tab == crate::home::HomeTab::Starred { tr("这里还没有收藏的文档", "Nothing starred here yet") } else { tr("这个文件夹还是空的", "This folder is empty") };
+            crate::trash::empty_state("illus/empty-list.svg", empty).into_any_element()
+        } else if self.home.grid { self.render_home_grid(&children, true, window, cx) } else { self.render_home_list(&children, true, cx) };
         div().size_full().flex().flex_col().child(header).child(div().h(px(8.)).flex_none()).child(body).into_any_element()
     }
 
@@ -481,7 +496,8 @@ impl Workspace {
         let row = |id: &'static str, glyph: &'static str, label: &'static str| crate::design::MenuItem::new(id).icon(glyph).label(label);
         let pos = m.pos;
         // The row's "…" only manages the folder (新建 is the "+" beside it); a
-        // right-click still creates straight from the menu.
+        // right-click still creates straight from the menu. The folder page's header "…"
+        // is this same menu, its "+" the same 新建 menu.
         let create = m.from.is_none();
         vec![deferred(anchored().anchor(m.corner).position(pos).snap_to_window_with_margin(px(8.)).child(crate::design::Popover::new("folder-row-menu").menu().fit(crate::design::room(pos, m.corner)).min_w(px(190.))
             .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.row_menu = None; cx.notify(); }))
@@ -540,7 +556,7 @@ impl Workspace {
         let path = hidden.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join(" / ");
         let open = self.crumb_menu.is_some();
         div().id(key).no_drag().relative().flex_none().size(px(20.)).flex().items_center().justify_center().rounded(px(4.)).cursor_pointer()
-            .text_color(Theme::text_caption()).hover(|s| s.text_color(Theme::text())).when(open, |d| d.text_color(Theme::text()))
+            .text_color(crate::ui::crumb_ink()).hover(|s| s.text_color(crate::ui::crumb_page())).when(open, |d| d.text_color(crate::ui::crumb_page()))
             .child(self.home.track(key)).child("…")
             .when(!open, |d| d.tip(&path, None))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

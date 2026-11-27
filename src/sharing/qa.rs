@@ -295,7 +295,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
                 ws.store.update_meta(id, |meta| meta.top_order = Some(i as u64 + 1))?;
             }
             std::fs::write(root.join("qa-sidebar-original-ids"), serde_json::to_vec(&[original, previous.clone(), same_title])?)?;
-            ws.entries = ws.store.list(); ws.sort();
+            ws.entries.set(ws.store.list()); ws.sort();
             ws.sidebar_open = true; ws.folded[1] = false; ws.sharing.folded = false;
             ws.open(&previous, window, cx);
             Ok(())
@@ -482,7 +482,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
             let nested = ws.folder_current.clone().context("Missing new My Documents subfolder")?;
             ensure!(ws.entries.iter().any(|entry| entry.id == nested && entry.title == "会议" && entry.meta.parent.as_ref() == Some(&folder)), "My Documents folder creation failed");
             let doc = ws.store.create_from(&crate::model::Document { title: crate::model::RichText::plain("议程"), ..Default::default() })?;
-            ws.store.set_parent(&doc, Some(&nested))?; ws.entries = ws.store.list();
+            ws.store.set_parent(&doc, Some(&nested))?; ws.entries.set(ws.store.list());
             ws.show_view(View::Shared, cx);
             ws.sharing.expanded.insert(parent.clone()); ws.sharing.expanded.insert(child); ws.sharing.collection = Some(parent); ws.sharing.folded = false; cx.notify();
             std::fs::write(root.join("qa-team-folder"), &folder)?;
@@ -517,7 +517,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
             ws.store.set_parent(&child, Some(&folder))?; ws.expanded.insert(folder);
             let mut entries = ws.store.list(); entries.sort_by(|a, b| b.id.cmp(&a.id));
             for (i, entry) in entries.iter().enumerate() { ws.store.update_meta(&entry.id, |meta| meta.top_order = Some(i as u64 + 1))?; }
-            ws.entries = ws.store.list(); ws.sort();
+            ws.entries.set(ws.store.list()); ws.sort();
             let rows = crate::tree::Tree::new(&ws.entries).rows(|id| ws.expanded.contains(id)).into_iter().map(|(entry, depth)| (entry.id.clone(), depth)).collect::<Vec<_>>();
             std::fs::write(root.join("qa-personal-sidebar.json"), serde_json::to_vec(&rows)?)?;
             if name == "sidebar-scope-setup" {
@@ -591,7 +591,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
             ws.store.set_parent(&child, Some(&folder))?;
             let disposable = ws.store.create_from(&crate::model::Document::default())?;
             ws.store.update_meta(&folder, |meta| meta.top_order = Some(0))?;
-            ws.entries = ws.store.list(); ws.sort(); ws.open(&disposable, window, cx);
+            ws.entries.set(ws.store.list()); ws.sort(); ws.open(&disposable, window, cx);
             ws.expanded.remove(&folder);
             std::fs::write(root.join("qa-folded-folder"), &folder)?;
             ws.delete_docs(&[disposable], window, cx); Ok(())
@@ -645,7 +645,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
             let room = ws.sharing.prepared.clone().context("Failed public link lost its prepared room")?;
             ensure!(room.scope.note == id && shared::public_link_pending(&personal, &room), "Public intent or original document ID changed");
             ws.close_sharing(window, cx);
-            ws.entries = ws.store.list();
+            ws.entries.set(ws.store.list());
             ws.create_shared_note(&id, window, cx);
             ensure!(ws.sharing.public_link && !ws.can_choose_sharing_audience(cx), "Reopening lost the prepared link scope");
             ws.submit_sharing(window, cx);
@@ -786,7 +786,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
         "public-link-open-reattached-original" => primary.update(cx, |ws, window, cx| -> Result<()> {
             let id = std::fs::read_to_string(root.join("qa-public-note"))?;
             ws.store.update_meta(&id, |meta| meta.share_root = Some(id.clone()))?;
-            ws.entries = ws.store.list();
+            ws.entries.set(ws.store.list());
             ws.show_view(View::Home, cx);
             ws.home_click(&id, window, cx);
             Ok(())
@@ -1400,7 +1400,7 @@ fn folder_sidebar_step(name: &str, root: &std::path::Path, primary: WindowHandle
             let document = ws.store.create_from_in(&crate::model::Document { title: crate::model::RichText::plain("已有的议程"), ..Default::default() }, Some(&nested))?;
             let (received, readonly, empty) = shared::session_qa::readonly_folder(root, &crate::store::Store::root_dir())?;
             std::fs::write(&ids, serde_json::to_vec(&[owner.clone(), nested.clone(), document, received, readonly, empty])?)?;
-            ws.entries = ws.store.list(); ws.sort();
+            ws.entries.set(ws.store.list()); ws.sort();
             ws.sidebar_open = true; ws.sharing.folded = false; ws.folded[1] = false;
             ws.expanded.extend([owner.clone(), nested]);
             ws.create_shared_note(&owner, window, cx);
@@ -1582,7 +1582,7 @@ fn folder_sidebar_step(name: &str, root: &std::path::Path, primary: WindowHandle
                 let child = ws.store.create_from_in(&crate::model::Document { title: crate::model::RichText::plain("恢复用测试文档"), ..Default::default() }, Some(&made))?;
                 std::fs::write(root.join("qa-consistency-folder"), &made)?;
                 std::fs::write(root.join("qa-consistency-child"), &child)?;
-                ws.entries = ws.store.list();
+                ws.entries.set(ws.store.list());
                 ws.publish_shared_folder_change(cx);
             }
             #[cfg(target_os = "macos")]
@@ -1861,7 +1861,7 @@ fn folder_sidebar_step(name: &str, root: &std::path::Path, primary: WindowHandle
                 let ordinary = ws.store.create_folder("Personal folder fixture", None)?;
                 ws.store.create_from_in(&crate::model::Document::default(), Some(&ordinary))?;
                 std::fs::write(root.join("qa-ordinary-folder"), &ordinary)?;
-                ws.entries = ws.store.list(); ws.sort();
+                ws.entries.set(ws.store.list()); ws.sort();
                 ws.expanded.remove(&owner);
                 ws.sharing.expanded.remove(&owner);
                 ws.home.tab = crate::home::HomeTab::Recent;

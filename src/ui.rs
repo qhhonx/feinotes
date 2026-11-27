@@ -202,10 +202,17 @@ pub fn list_line() -> Hsla {
     theme::ca(craft::N1000, 0.045)
 }
 
-/// The quiet list hover: a rounded fill that also hides the row's
-/// hairline above it.
+/// The quiet list hover: a rounded fill that hides the row's own hairline
+/// at once (the one below follows `Home::list_hover`, see [`row_line`]).
 pub fn row_hover(s: StyleRefinement) -> StyleRefinement {
     s.bg(Theme::fill_hover()).border_color(transparent_black()).rounded(px(ROW_RADIUS))
+}
+
+/// A list hairline (the header's foot, or the line above a row), hidden
+/// when a row it touches is lit (hovered, or holding its menu): a lit
+/// row's rounded fill would otherwise leave the line's ends at its corners.
+pub fn row_line(touches_lit: bool) -> Hsla {
+    if touches_lit { transparent_black() } else { list_line() }
 }
 
 
@@ -451,14 +458,12 @@ pub trait TitleBarExt: InteractiveElement + Sized {
 
 impl<E: InteractiveElement> TitleBarExt for E {}
 
-/// Windows has a fourth button, 窗口保持在最前 (`on_top::title_button`).
-pub(crate) const WINDOW_CONTROLS_W: f32 = if cfg!(target_os = "windows") { 209. } else if cfg!(target_os = "linux") { 163. } else { 0. };
+pub(crate) const WINDOW_CONTROLS_W: f32 = if cfg!(any(target_os = "windows", target_os = "linux")) { 163. } else { 0. };
 pub(crate) fn header_right_inset() -> f32 {
     if cfg!(any(target_os = "windows", target_os = "linux")) { WINDOW_CONTROLS_W } else { (crate::app::HEADER_H - crate::app::HEADER_ACTIONS_H) / 2. }
 }
 
-/// `extra` goes left of minimize.
-pub(crate) fn window_controls(window: &Window, extra: Option<AnyElement>) -> Option<Div> {
+pub(crate) fn window_controls(window: &Window) -> Option<Div> {
     if !cfg!(any(target_os = "windows", target_os = "linux")) { return None; }
     // Windows must receive mouse-down to arm its native caption buttons.
     let button = |id: &'static str, area: WindowControlArea, label: &'static str| {
@@ -477,7 +482,6 @@ pub(crate) fn window_controls(window: &Window, extra: Option<AnyElement>) -> Opt
     // Native hit-test areas preserve Snap Layouts and the normal WM_CLOSE save guard.
     Some(div().absolute().top_0().right_0().h(px(crate::app::HEADER_H)).flex().items_center().title_bar()
         .child(div().mx(px(12.)).w(px(1.)).h(px(18.)).bg(Theme::line_divider()))
-        .children(extra)
         .child(button("window-minimize", WindowControlArea::Min, crate::settings::tr("最小化", "Minimize"))
             .child(icon("minus", 18., Theme::icon())))
         .child(button("window-maximize", WindowControlArea::Max, if maximized { crate::settings::tr("还原", "Restore") } else { crate::settings::tr("最大化", "Maximize") }).child(icon(if maximized { "copy" } else { "expand" }, 18., Theme::icon())))
@@ -972,9 +976,23 @@ pub(crate) fn toolbar_icon(name: &str, size: f32) -> Svg {
     icon(name, size, toolbar_color("toolbar.button.color").unwrap_or_else(Theme::icon))
 }
 
+/// A path as people read it: the home folder as "~".
+pub(crate) fn tilde(p: &std::path::Path) -> String {
+    match dirs::home_dir().and_then(|h| p.strip_prefix(&h).ok().map(|r| r.to_path_buf())) {
+        Some(r) => format!("~/{}", r.display()),
+        None => p.display().to_string(),
+    }
+}
+
 /// The breadcrumbs' size in every page header (a document's, a folder's, 主页's): shadcn's
 /// Breadcrumb, text-sm.
 pub const CRUMB_SIZE: f32 = 14.;
+
+/// shadcn's Breadcrumb (the user's call, 2026-11-25): the crumbs before the page, their separators
+/// and the "…" in `muted-foreground` (BreadcrumbLink), `foreground` under the pointer; the current
+/// page in `foreground` (BreadcrumbPage), the same weight.
+pub fn crumb_ink() -> Hsla { crate::design::color::muted_foreground() }
+pub fn crumb_page() -> Hsla { crate::design::color::foreground() }
 
 /// A page header's icon button (search, new, more): `Button::ghost`, header-tall.
 pub fn header_icon(id: &'static str, name: &'static str) -> crate::design::Button {

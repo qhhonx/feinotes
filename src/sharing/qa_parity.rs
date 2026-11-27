@@ -34,7 +34,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
                 store.save(&rooms[0].scope.note, &doc)?;
                 let entry = store.list().into_iter().find(|entry| entry.id == rooms[0].scope.note).context("Missing shared fixture")?;
                 cloud_sync::activity::update_entry(&rooms[0].scope, &entry, cx);
-                ws.entries = ws.store.list(); ws.sort(); ws.folded[0] = false; ws.folded[1] = false; ws.sharing.folded = false;
+                ws.entries.set(ws.store.list()); ws.sort(); ws.folded[0] = false; ws.folded[1] = false; ws.sharing.folded = false;
                 ws.home.grid = false; ws.navigate_home(window, cx);
             }
             "parity-pinned-opened" | "parity-pinned-returned" => {

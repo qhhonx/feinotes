@@ -131,7 +131,7 @@ impl Workspace {
                 return;
             }
         } else {
-            if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) { e.meta.reading = reading; }
+            if let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == id) { e.meta.reading = reading; }
             let _ = self.store.update_meta(&id, |m| m.reading = reading);
         }
         if let Some(ed) = &self.editor {
@@ -145,7 +145,7 @@ impl Workspace {
 
     pub fn set_info_row(&mut self, info: crate::store::InfoRow) {
         let Some(id) = self.current.clone() else { return };
-        if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) {
+        if let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == id) {
             e.meta.info = info;
         }
         let _ = self.store.update_meta(&id, |m| m.info = info);

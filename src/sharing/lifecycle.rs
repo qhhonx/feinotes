@@ -49,7 +49,7 @@ impl Workspace {
     pub(crate) fn ask_delete_shared_descendant(&mut self, room: &Room, id: &str, folder: bool, cx: &mut Context<Self>) {
         self.row_menu = None;
         if id == room.scope.note || !self.shared_sidebar_folder_writable(room, cx) { cx.notify(); return; }
-        let entries = if shared::scope(&self.store, cx) == Some(&room.scope) { self.entries.clone() }
+        let entries = if shared::scope(&self.store, cx) == Some(&room.scope) { self.entries.to_vec() }
             else { self.shared_sidebar_entries(cx) };
         let tree = crate::tree::Tree::new(&entries);
         let Some(entry) = entries.iter().find(|entry| entry.id == id && entry.meta.folder.is_some() == folder
@@ -233,7 +233,7 @@ impl Workspace {
                     if removed_current && w.current.as_ref() == Some(&original)
                         && w.restore_stopped_original(original, window, cx) { return; }
                     if !removed_current && !w.is_shared() && !w.home.shared() {
-                        w.entries = w.store.list();
+                        w.entries.set(w.store.list());
                         w.sort();
                         w.close_sharing(window,cx);
                         return;
@@ -248,7 +248,7 @@ impl Workspace {
                 w.close_sharing(window, cx);
                 if personal_ids.is_empty() { w.navigate_personal(View::Shared, None, window, cx); }
                 else { w.personal_action(window, cx, move |w, window, cx| {
-                    w.entries = w.store.list();
+                    w.entries.set(w.store.list());
                     w.delete_docs(&personal_ids, window, cx);
                 }); }
             });

@@ -395,7 +395,8 @@ impl Store {
         let key = library_key(&root);
         let mut store = Self { sqlite: Some(sqlite), flat: true, migrated: None, batch: Default::default(), file_changes: vec![], top_dir: root, index, foreign: Default::default(), trash, warnings: vec![],
             loaded: Default::default(), copied: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), writes: Default::default(), view: Default::default(),
-            v5: false, me: Default::default(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key, place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default() };
+            v5: false, me: Default::default(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key, place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(),
+            name_later: Default::default(), here: Default::default(), clean_due: None };
         store.restore_recoveries();
         Ok(store)
     }
@@ -1197,14 +1198,22 @@ mod tests {
         source.delete(&deleted, None)?;
         std::fs::create_dir_all(input.0.join(".assets/files"))?;
         std::fs::write(input.0.join(".assets/files/test.txt"), "合成附件")?;
-        let index_path = if format == 4 { input.0.join(".quiet/index.json") }
-            else { meta::dir(&input.0).join(format!("{}.json", source.me.id)) };
-        let index = std::fs::read(&index_path)?;
+        let index_files = || -> Result<std::collections::BTreeMap<PathBuf, Vec<u8>>> {
+            let paths = match format {
+                4 => vec![input.0.join(".quiet/index.json")],
+                5 => vec![meta::dir(&input.0).join(format!("{}.json", source.me.id))],
+                _ => std::fs::read_dir(meta::dir(&input.0).join(&source.me.id))?
+                    .map(|entry| entry.map(|entry| entry.path())).collect::<std::io::Result<Vec<_>>>()?,
+            };
+            assert!(!paths.is_empty());
+            paths.into_iter().map(|path| Ok((path.clone(), std::fs::read(path)?))).collect()
+        };
+        let index = index_files()?;
         let body = std::fs::read(source.file_path(&id).unwrap())?;
         assert_eq!(Store::import_legacy_copy(&temp.0, &input.0)?, 4);
         assert!(Store::import_legacy_copy(&temp.0, &input.0).is_err());
         assert_eq!(Store::format_at(&input.0), format);
-        assert_eq!(std::fs::read(&index_path)?, index);
+        assert_eq!(index_files()?, index);
         assert_eq!(std::fs::read(source.file_path(&id).unwrap())?, body);
         let mut store = Store::open_sqlite_at(temp.0.clone())?;
         assert_eq!(store.list().len(), 3);

@@ -81,7 +81,7 @@ impl Workspace {
         match super::copy_conflict_versions(&root, &id, &chosen, cx) {
             Ok(copies) if !copies.is_empty() => {
                 self.conflict_review = None;
-                self.entries = self.store.list();
+                self.entries.set(self.store.list());
                 self.sort();
                 self.open(&copies[0], window, cx);
                 self.show_toast(tr("已保存恢复副本，原文档仍保留。", "Recovery copies saved. The original is still available."), cx);

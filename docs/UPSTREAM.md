@@ -21,6 +21,8 @@ Keep product additions separate when importing upstream changes. Preserve origin
 
 ## Imported upstream updates
 
+- 2026-11-27, through `ed822184a0bfee8ee23a3abfaa162ef43b9ffcee`: merged 106 upstream commits. Adopted file-library metadata shards and background filesystem moves, and integrated common editor, scroll and appearance changes. Fei Notes retains SQLite-backed document and folder operations, shared access checks, native mobile navigation, and its current personal and shared Home controls. Data-table creation stays outside Fei Notes.
+
 - 2026-11-25, candidate through `c07642ef42b90b32e11d02b0de64f8b1219cc38f`: imports 22 pending upstream commits, including measured and scrolling menus, asynchronous file-library listings, import sources, block drag slots, in-place board text editing, breadcrumbs and the desktop Keep Window on Top action. Background file writers are adopted only by the intended file library. Fei Notes refreshes its existing SQLite store after imports and preserves CloudKit/Loro, sharing permission checks, local version history, and the UIKit mobile host. Mac menus use shared upstream components with product actions and attribution intact.
 
 - 2026-11-24, candidate through `610215280b686270a6391d32a22867a1f6043cc7`: brings in the new Quiet.md desktop controls, document and folder menus, quick-note destination and FORMAT 5 file-library updates. FORMAT 5 stays in the file backend. The Fei Notes account library retains SQLite schema 7 and its CloudKit protocol, local-history backup and restore, and sharing access checks. Fei Notes extends the upstream sidebar order with product-specific actions and retains the existing native mobile menus.
