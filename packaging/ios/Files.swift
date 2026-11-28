@@ -2,40 +2,108 @@ import UIKit
 import UniformTypeIdentifiers
 
 @MainActor
-final class FeiFileExporter: NSObject, UIDocumentPickerDelegate {
+final class FeiFileExporter: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
     static let shared = FeiFileExporter()
-    private var source: URL?
+    private var stagingFolder: URL?
+    private weak var activePicker: UIDocumentPickerViewController?
+    private weak var activeActivity: UIActivityViewController?
 
-    func present(_ url: URL) {
-        guard source == nil, let controller = EditorHost.active?.navigationController?.topViewController else { return }
-        source = url
-        let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
-        picker.delegate = self
-        let open = { controller.present(picker, animated: true) }
-        if let presented = controller.presentedViewController { presented.dismiss(animated: true, completion: open) }
-        else { open() }
+    func present(_ url: URL,sharing: Bool) {
+        // Shared Markdown folders are nested inside their per-export staging folder.
+        let folder = url.hasDirectoryPath && !sharing ? url : url.deletingLastPathComponent()
+        guard stagingFolder == nil,let host = EditorHost.active,let navigation = host.navigationController,
+              let controller = navigation.topViewController,let window = controller.viewIfLoaded?.window,
+              let presenter = window.rootViewController else {
+            discardExportFolder(folder)
+            return
+        }
+        stagingFolder = folder
+        // Wait for the initiating menu to settle before presenting a system sheet.
+        Task { @MainActor [weak self,weak controller,weak host,weak navigation,weak presenter,weak window] in
+            guard let self else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            for _ in 0..<30 {
+                guard let host,let navigation,let controller,let presenter,let window,
+                      host.navigationController === navigation,navigation.topViewController === controller,
+                      controller.viewIfLoaded?.window === window,window.rootViewController === presenter else { self.finish(); return }
+                if presenter.presentedViewController == nil,controller.presentedViewController == nil,
+                   navigation.transitionCoordinator == nil,presenter.transitionCoordinator == nil {
+                    if sharing { self.openShareSheet(url,from: presenter) }
+                    else { self.openPicker(url,from: presenter,appearance: host.navigationCoordinator?.interfaceAppearance ?? .unspecified) }
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            self.finish()
+        }
     }
 
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { finish() }
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish() }
+    private func openPicker(_ url: URL,from presenter: UIViewController,appearance: UIUserInterfaceStyle) {
+        let picker = UIDocumentPickerViewController(forExporting: [url],asCopy: true)
+        picker.delegate = self
+        picker.overrideUserInterfaceStyle = appearance
+        picker.modalPresentationStyle = presenter.traitCollection.horizontalSizeClass == .regular ? .formSheet : .pageSheet
+        picker.sheetPresentationController?.prefersGrabberVisible = true
+        activePicker = picker
+        presenter.present(picker,animated: true) { [weak self,weak picker] in
+            guard let self,let picker,self.activePicker === picker else { return }
+            if picker.presentingViewController == nil { self.finish() }
+        }
+        picker.presentationController?.delegate = self
+    }
+
+    private func openShareSheet(_ url: URL,from presenter: UIViewController) {
+        let activity = UIActivityViewController(activityItems: [url],applicationActivities: nil)
+        if let popover = activity.popoverPresentationController,let view = presenter.viewIfLoaded {
+            popover.sourceView = view
+            popover.sourceRect = CGRect(x: view.bounds.midX,y: view.bounds.midY,width: 1,height: 1)
+            popover.permittedArrowDirections = []
+        }
+        activeActivity = activity
+        activity.completionWithItemsHandler = { [weak self,weak activity] _,_,_,_ in
+            guard let self,let activity,self.activeActivity === activity else { return }
+            self.finish()
+        }
+        presenter.present(activity,animated: true) { [weak self,weak activity] in
+            guard let self,let activity,self.activeActivity === activity else { return }
+            if activity.presentingViewController == nil { self.finish() }
+        }
+        activity.presentationController?.delegate = self
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController,didPickDocumentsAt urls: [URL]) {
+        if controller === activePicker { finish() }
+    }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        if controller === activePicker { finish() }
+    }
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        if presentationController.presentedViewController === activePicker
+            || presentationController.presentedViewController === activeActivity { finish() }
+    }
+
     private func finish() {
-        guard let source else { return }
-        let root = FileManager.default.temporaryDirectory.appending(path: "FeiNotesExports", directoryHint: .isDirectory)
-        let folder = source.hasDirectoryPath ? source : source.deletingLastPathComponent()
+        if let stagingFolder { discardExportFolder(stagingFolder) }
+        stagingFolder = nil
+        activePicker = nil
+        activeActivity = nil
+    }
+
+    private func discardExportFolder(_ folder: URL) {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FeiNotesExports",directoryHint: .isDirectory)
         if folder.deletingLastPathComponent().standardizedFileURL == root.standardizedFileURL {
             try? FileManager.default.removeItem(at: folder)
         }
-        self.source = nil
     }
 }
 
 @_cdecl("fei_ios_present_export")
-func feiIOSPresentExport(_ path: UnsafePointer<CChar>) {
+func feiIOSPresentExport(_ path: UnsafePointer<CChar>,_ sharing: Bool) {
     let path = String(cString: path)
     var directory: ObjCBool = false
     guard FileManager.default.fileExists(atPath: path, isDirectory: &directory) else { return }
     let url = URL(fileURLWithPath: path, isDirectory: directory.boolValue)
-    Task { @MainActor in FeiFileExporter.shared.present(url) }
+    Task { @MainActor in FeiFileExporter.shared.present(url,sharing: sharing) }
 }
 
 @MainActor

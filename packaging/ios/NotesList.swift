@@ -36,15 +36,18 @@ final class FeiToastView: UIVisualEffectView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func attach(to host: UIView,bottomInset: CGFloat? = nil) {
-        if superview === host {
+    private var anchorInsets: (bottom: CGFloat?,top: CGFloat)?
+
+    func attach(to host: UIView,bottomInset: CGFloat? = nil,topInset: CGFloat = 8) {
+        if superview === host,anchorInsets?.bottom == bottomInset,anchorInsets?.top == topInset {
             host.bringSubviewToFront(self)
             return
         }
+        anchorInsets = (bottomInset,topInset)
         removeFromSuperview()
         host.addSubview(self)
         let vertical = bottomInset.map { bottomAnchor.constraint(equalTo: host.keyboardLayoutGuide.topAnchor,constant: -$0) }
-            ?? topAnchor.constraint(equalTo: host.safeAreaLayoutGuide.topAnchor,constant: 8)
+            ?? topAnchor.constraint(equalTo: host.safeAreaLayoutGuide.topAnchor,constant: topInset)
         NSLayoutConstraint.activate([
             vertical,
             centerXAnchor.constraint(equalTo: host.safeAreaLayoutGuide.centerXAnchor),
@@ -155,6 +158,8 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
     private let compactSearchRow = UIStackView()
     private let composeButton = UIButton(type: .system)
     private var compactSearchHeight: NSLayoutConstraint?
+    private var listBottom: NSLayoutConstraint?
+    private var listKeyboardBottom: NSLayoutConstraint?
     private var usesLocalSearch = false
     private lazy var compose: UIBarButtonItem = {
         let item = UIBarButtonItem(systemItem: .compose,primaryAction: nil)
@@ -306,9 +311,9 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
                     return
                 }
                 var content = baseContent
-                let highlight = state.isSelected && !self.isSelecting
+                let highlight = !self.isSelecting && (self.browsesWorkspace ? self.selectedNote == id : state.isSelected)
                 content.textProperties.color = highlight ? self.palette.selectedTextColor : self.palette.textColor
-                content.secondaryTextProperties.color = highlight ? self.palette.selectedTextColor.withAlphaComponent(0.75) : .secondaryLabel
+                content.secondaryTextProperties.color = highlight ? self.palette.selectedTextColor : .secondaryLabel
                 content.imageProperties.tintColor = highlight ? self.palette.selectedTextColor : row.folder ? self.palette.folderColor : self.palette.textColor
                 var background = UIBackgroundConfiguration.listGroupedCell()
                 background.backgroundColor = highlight ? self.palette.selectedColor : self.palette.rowColor
@@ -319,11 +324,14 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
                 cell.accessibilityValue = [isTrash ? self.labels[row.folder ? "trash-folder-kind" : "trash-document-kind"] : nil,
                     row.shared_folder ? self.labels["already-shared-folder"] : row.shared_badge ? self.labels["already-shared"] : nil,
                     row.unread_update ? self.labels["unread-update"] : nil].compactMap { $0 }.joined(separator: ", ")
-                let image: UIImage?
+                var image: UIImage?
                 let tint: UIColor
                 let size: CGSize
                 if self.isSelecting && self.listing?.selection?.ids.contains(id) == true {
                     image = UIImage(systemName: state.isSelected ? "checkmark.circle.fill" : "circle",withConfiguration: UIImage.SymbolConfiguration(pointSize: 20))
+                    if state.isSelected {
+                        image = image?.applyingSymbolConfiguration(.init(paletteColors: [.white,self.palette.accentColor]))?.withRenderingMode(.alwaysOriginal)
+                    }
                     tint = state.isSelected ? self.palette.accentColor : .tertiaryLabel
                     size = CGSize(width: 24,height: 24)
                 } else if row.shared_badge && !self.isSelecting && !self.isReordering {
@@ -385,10 +393,20 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
         NSLayoutConstraint.activate([empty.leadingAnchor.constraint(equalTo: emptyBackground.leadingAnchor,constant: 20),empty.trailingAnchor.constraint(equalTo: emptyBackground.trailingAnchor,constant: -20),empty.centerYAnchor.constraint(equalTo: emptyBackground.centerYAnchor)])
         tableView.backgroundView = emptyBackground
         view.addSubview(tableView)
-        // Rest at the view edge under the system toolbar, then follow a docked keyboard.
-        view.keyboardLayoutGuide.usesBottomSafeArea = false
-        view.keyboardLayoutGuide.followsUndockedKeyboard = false
-        NSLayoutConstraint.activate([tableView.topAnchor.constraint(equalTo: view.topAnchor),tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),tableView.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)])
+        // Behind the floating controls the list fills its entire viewport. The keyboard guide
+        // can still sit at the safe-area edge when hidden, so use it only for a docked keyboard.
+        let guide = view.keyboardLayoutGuide
+        guide.usesBottomSafeArea = false
+        guide.followsUndockedKeyboard = false
+        let bottom = tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        listBottom = bottom
+        listKeyboardBottom = tableView.bottomAnchor.constraint(equalTo: guide.topAnchor)
+        NSLayoutConstraint.activate([
+            tableView.topAnchor.constraint(equalTo: view.topAnchor),
+            tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            bottom
+        ])
         notice.message.numberOfLines = 2
         if #available(iOS 26.0, *) { installCompactSearchRow() }
         notice.attach(to: view)
@@ -480,10 +498,10 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
         let background = browsesWorkspace ? theme.workspaceListColor : theme.listColor
         view.tintColor = theme.accentColor; view.backgroundColor = background
         tableView.backgroundColor = background
-        searchController.searchBar.tintColor = theme.accentColor
-        compactSearch.tintColor = theme.accentColor
-        compose.tintColor = theme.accentColor
-        composeButton.tintColor = theme.accentColor
+        searchController.searchBar.tintColor = theme.toolbarColor
+        compactSearch.tintColor = theme.toolbarColor
+        compose.tintColor = theme.toolbarColor
+        composeButton.tintColor = theme.toolbarColor
         applyPinnedHeader()
         if changed {
             UIView.performWithoutAnimation {
@@ -491,7 +509,9 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
             }
         }
     }
-    func update(_ next: FeiNavigationState.Listing,labels: [String:String],busy: Bool,canCompose: Bool,theme: FeiMobileTheme) {
+    func update(_ next: FeiNavigationState.Listing,labels: [String:String],busy: Bool,canCompose: Bool,theme: FeiMobileTheme,selectedNote: String?) {
+        let previousNote = self.selectedNote
+        self.selectedNote = selectedNote
         applyTheme(theme)
         let labelsChanged = self.labels != labels
         self.labels = labels; isBusy=busy; self.canCompose=canCompose
@@ -556,6 +576,11 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
             }
         }
         restoreSelection()
+        if previousNote != selectedNote {
+            for id in [previousNote,selectedNote].compactMap({ $0 }) {
+                if let path = source.indexPath(for: id) { tableView.cellForRow(at: path)?.setNeedsUpdateConfiguration() }
+            }
+        }
         let message = next.notice
         notice.update(message,kind: next.notice_kind,accent: palette.accentColor)
         if message != nil && message != previous?.notice { UIAccessibility.post(notification: .announcement,argument: message) }
@@ -576,7 +601,6 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
         view.setNeedsLayout()
     }
 
-    func selectNote(_ id: String?) { selectedNote = id; restoreSelection() }
     private func restoreSelection() {
         guard isViewLoaded else { return }
         if let selection=listing?.selection {
@@ -585,8 +609,10 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
             return
         }
         guard browsesWorkspace else { return }
-        for path in tableView.indexPathsForSelectedRows ?? [] { tableView.deselectRow(at: path,animated: false) }
-        if let selectedNote,let path = source.indexPath(for: selectedNote) { tableView.selectRow(at: path,animated: false,scrollPosition: .none) }
+        let selectedPath = selectedNote.flatMap { source.indexPath(for: $0) }
+        if tableView.indexPathForSelectedRow == selectedPath { return }
+        if let selectedPath { tableView.selectRow(at: selectedPath,animated: false,scrollPosition: .none) }
+        else if let path = tableView.indexPathForSelectedRow { tableView.deselectRow(at: path,animated: false) }
     }
     func deactivate() {
         finishRowDrag()
@@ -656,7 +682,9 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
         }
         updateCloudResumeProbe()
         if compactToolbar && showCompose { coordinator?.configureListCompose(compose) }
-        controller.navigationItem.rightBarButtonItems?.filter { $0.accessibilityIdentifier == "fei.new" }.forEach { $0.isHidden = searchController.isActive }
+        controller.navigationItem.rightBarButtonItems?.filter {
+            $0.accessibilityIdentifier == "fei.new"
+        }.forEach { $0.isHidden = searchController.isActive }
         let key = "\(compactToolbar)-\(showCompose)"
         if key != searchLayout {
             searchLayout = key
@@ -704,6 +732,12 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
     }
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        let keyboard = view.keyboardLayoutGuide.layoutFrame
+        let docked = keyboard.width > 0 && keyboard.height > view.safeAreaInsets.bottom + 1
+        if let listBottom, let listKeyboardBottom, listKeyboardBottom.isActive != docked {
+            (docked ? listBottom : listKeyboardBottom).isActive = false
+            (docked ? listKeyboardBottom : listBottom).isActive = true
+        }
         let size = headerStack.systemLayoutSizeFitting(CGSize(width: max(0,tableView.bounds.width-40),height: UIView.layoutFittingCompressedSize.height),withHorizontalFittingPriority: .required,verticalFittingPriority: .fittingSizeLevel)
         let height = ceil(size.height)+26
         if header.frame.size != CGSize(width: tableView.bounds.width,height: height) {
@@ -1042,6 +1076,8 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
         view.endEditing(true)
         reorderButtons = parent.navigationItem.rightBarButtonItems
         let done=UIBarButtonItem(title: labels["done"],style: .done,target: self,action: #selector(endReordering))
+        done.tintColor = palette.accentColor
+        done.setTitleTextAttributes([.foregroundColor: UIColor.white],for: .normal)
         done.accessibilityIdentifier = "fei.notes.reorder.done"
         parent.navigationItem.rightBarButtonItems = [done]
         isReordering = true

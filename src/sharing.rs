@@ -1,7 +1,7 @@
 //! Shared-note navigation, creation and contextual access management.
 //! Cloud libraries and invitation permissions remain owned by cloud_sync::shared.
 
-use crate::{app::{View, Workspace}, cloud_sync::{self, shared::{self, Access, Audience, Reply, Room}},
+use crate::{app::{View, Workspace}, cloud_sync::{self, shared::{self, Access, Audience, NewSharedItem, Reply, Room}},
     input::{TextField, TextFieldEvent}, settings::{self, tr, display_title}, theme::Theme, ui::{self, TipExt, TitleBarExt}};
 use gpui::{prelude::FluentBuilder, *};
 #[cfg(target_os = "ios")]
@@ -27,14 +27,17 @@ mod actions;
 pub(crate) mod links;
 
 #[derive(Clone)]
-pub(crate) enum Sheet { MoveInto(Vec<String>, String, Room), RenameCollection(String), Create(String), CreateNew(bool, Option<String>), Accept, Access(Room), Members(Room), Invite(Room), End(Room), EndMany(Vec<Room>, Vec<String>) }
+pub(crate) enum Sheet { MoveInto(Vec<String>, String, Room), RenameCollection(String), Create(String), CreateNew(NewSharedItem, Option<String>), Accept, Access(Room), Members(Room), Invite(Room), End(Room), EndMany(Vec<Room>, Vec<String>) }
 
 #[cfg(target_os = "ios")]
 pub(crate) struct OpeningShared { pub target: String, pub title: String }
 
-pub(crate) fn new_shared_title(folder: bool) -> &'static str {
-    if folder { tr("新建共享文件夹", "New shared folder") }
-    else { tr("新建共享文档", "New shared document") }
+pub(crate) fn new_shared_title(kind: NewSharedItem) -> &'static str {
+    match kind {
+        NewSharedItem::Document => tr("新建共享文档", "New shared document"),
+        NewSharedItem::Board => tr("新建共享画板", "New shared board"),
+        NewSharedItem::Folder => tr("新建共享文件夹", "New shared folder"),
+    }
 }
 
 pub(crate) fn shared_access_title(folder: bool) -> &'static str {
@@ -227,14 +230,18 @@ fn action(id: impl Into<ElementId>, label: &'static str, enabled: bool) -> crate
     crate::design::Button::outline(id).sized(crate::design::ButtonSize::Sm).label(label).disabled(!enabled)
 }
 
-/// Sharing control used by the Lark interface.
-fn feishu_share_button(window: &Window, id: &'static str, glyph: &'static str, label: Option<&'static str>, open: bool) -> Stateful<Div> {
-    use crate::feishu_theme::ud;
-    let ink = white();
+/// Sharing toolbar control for both interface styles.
+fn sharing_toolbar_button(window: &Window, id: &'static str, glyph: &'static str, label: Option<&'static str>, open: bool, primary: bool) -> Stateful<Div> {
+    let accent = invitation_accent();
+    let (fill, hover, pressed, ink) = if primary {
+        (accent, accent.blend(gpui::black().opacity(0.09)), accent.blend(gpui::black().opacity(0.16)), white())
+    } else {
+        (Theme::fill_hover(), Theme::fill_pressed(), Theme::fill_pressed(), Theme::text())
+    };
     let size = px(crate::app::HEADER_ACTIONS_H);
     div().id(id).no_drag().flex_none().h(size).min_w(size).rounded(px(6.))
         .flex().items_center().justify_center().gap(px(5.))
-        .bg(rgb(if open { ud::B700 } else { ud::B600 })).text_color(ink)
+        .bg(if open { hover } else { fill }).text_color(ink)
         .text_size(px(14.)).font_weight(FontWeight::NORMAL).line_height(px(20.))
         .child(ui::icon(glyph, 16., ink))
         .when_some(label, |d, label| {
@@ -244,13 +251,10 @@ fn feishu_share_button(window: &Window, id: &'static str, glyph: &'static str, l
                 .fold(px(0.), Pixels::max);
             d.w(label_width + px(35.)).whitespace_nowrap().child(label)
         })
-        .cursor_pointer().hover(|s| s.bg(rgb(ud::B700))).active(|s| s.bg(rgb(ud::B800)))
+        .cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed))
 }
 
-fn invitation_accent() -> Hsla {
-    if settings::interface_feishu() { rgb(crate::feishu_theme::ud::B600).into() }
-    else { crate::themes::interface().token("primary_500") }
-}
+fn invitation_accent() -> Hsla { crate::design::color::control_fill() }
 
 fn sharing_panel_title(title: &'static str) -> Div {
     div().min_w_0().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(ui::ui_para(title))
@@ -520,21 +524,14 @@ impl Workspace {
         if !self.is_shared() {
             let id = self.current.clone()?;
             if self.store.local_path(&id).is_some() { return None; }
-            let button = if settings::interface_feishu() {
-                feishu_share_button(window, "doc-create-share", "share",
-                    self.header_action_labels(window).then(|| tr("共享", "Share")), false)
-            } else {
-                ui::grouped_toolbar_control(div().id("doc-create-share").no_drag().size(px(crate::app::HEADER_ACTIONS_H))
-                    .flex().items_center().justify_center().cursor_pointer(), 8., Theme::fill_hover, Some(Theme::fill_pressed))
-                    .child(ui::share_toolbar_icon())
-            };
+            let button = sharing_toolbar_button(window, "doc-create-share", "share",
+                self.header_action_labels(window).then(|| tr("共享", "Share")), false, true);
             return Some(self.anchor_share_control(button.tip(tr("共享", "Share"), None)
                 .on_click(cx.listener(move |w, _, window, cx| w.create_shared_note(&id, window, cx)))));
         }
         let people = self.online_collaborators(cx);
         let cap = if window.viewport_size().width < px(500.) { 0 } else { 2 };
         let bounds = self.sharing.toolbar_bounds.clone();
-        let feishu = settings::interface_feishu();
         let presence = ui::grouped_toolbar_control(div().id("doc-share").no_drag().flex_none().min_w(px(crate::app::HEADER_ACTIONS_H)).h(px(crate::app::HEADER_ACTIONS_H))
             .px(px(5.)).flex().items_center().justify_center().gap(px(8.)).cursor_pointer(), 8., Theme::fill_hover, Some(Theme::fill_pressed))
             .when(self.sharing.panel_open && !self.sharing.permissions_only, |d| d.bg(Theme::fill_hover()))
@@ -559,27 +556,17 @@ impl Workspace {
                 crate::gpui_compat::focus(window,&w.focus,cx);
                 cx.notify();
             }));
-        Some(div().flex().flex_none().items_center().gap(px(if feishu { 10. } else { 4. }))
-            .when(feishu && !people.is_empty(), |d| d.child(anchor_control(presence, bounds)))
+        Some(div().flex().flex_none().items_center().gap(px(10.))
+            .when(!people.is_empty(), |d| d.child(anchor_control(presence, bounds)))
             .children(self.shared_access_button(window, cx)))
     }
 
     pub(crate) fn shared_access_button(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let owner = self.current_room(cx)?.scope.owner.is_none();
-        let feishu = settings::interface_feishu();
         let attention = settings::sync_status::needs_attention(self,cx);
         let open = self.sharing.sync_panel_open || self.sharing.panel_open && self.sharing.permissions_only;
-        let button = if feishu {
-            feishu_share_button(window, "doc-share-invite", "shared-document",
-                self.header_action_labels(window).then(|| tr("已共享", "Shared")), open)
-        } else {
-            let button = div().id("doc-share-invite").no_drag().flex_none()
-                .h(px(crate::app::HEADER_ACTIONS_H)).min_w(px(crate::app::HEADER_ACTIONS_H))
-                .flex().items_center().justify_center().gap(px(5.)).cursor_pointer();
-            ui::grouped_toolbar_control(button, 8., Theme::fill_hover, Some(Theme::fill_pressed))
-                .when(open, |d| d.bg(ui::toolbar_color("toolbar.button.hover").unwrap_or_else(Theme::fill_hover)))
-                .child(ui::participants_icon(false))
-        };
+        let button = sharing_toolbar_button(window, "doc-share-invite", "shared-document",
+            self.header_action_labels(window).then(|| tr("已共享", "Shared")), open, false);
         let share = button
             .when(attention, |d| d.relative().child(sync_badge()))
             .on_click(cx.listener(|w, _, window, cx| {
@@ -621,16 +608,14 @@ impl Workspace {
             else if status.is_some_and(|s| s.phase == cloud_sync::SyncPhase::Ready && s.downloads == 0 && s.uploads == 0 && s.held == 0 && s.attachments == 0) {
                 tr("内容已同步", "Content is synced")
             } else { tr("正在获取或同步更新", "Checking or syncing updates") };
-        let feishu = settings::interface_feishu();
         let owner = room.scope.owner.is_none();
         let heading = if !permissions_only { tr("在线协作者", "Online collaborators") }
             else if owner { tr("成员与权限", "Members and access") }
             else { tr("共享权限", "Sharing access") };
         let mut body = div().flex().flex_col().p(px(14.)).gap(px(8.))
             .child(div().flex().items_center().gap(px(7.))
-                .when(!feishu, |d| d.child(ui::participants_icon(false)))
                 .child(sharing_panel_title(heading))
-                .when(feishu && !permissions_only, |d| d.child(div().rounded(px(5.)).px(px(5.)).bg(Theme::fill_hover()).text_size(px(12.)).child(people.len().to_string())))
+                .when(!permissions_only, |d| d.child(div().rounded(px(5.)).px(px(5.)).bg(Theme::fill_hover()).text_size(px(12.)).child(people.len().to_string())))
                 .child(div().flex_1())
                 .child(crate::design::Button::close("collab-close")
                     .on_click(cx.listener(|w, _, _, cx| { w.sharing.panel_open = false; cx.notify(); }))))
@@ -648,20 +633,15 @@ impl Workspace {
         } else {
             body = body.child(caption(format!("{} · {state}", role(access))));
         }
-        if !people.is_empty() && (!feishu || !permissions_only) {
-            if permissions_only { body = body.child(caption(tr("在线协作者", "Online collaborators"))); }
-            let row_height = if feishu { 36. } else { 28. };
+        if !people.is_empty() && !permissions_only {
+            let row_height = 36.;
             let list_height = (row_height * people.len() as f32).min(row_height * 5.5);
             let list = div().id("sharing-present-people").h(px(list_height))
                 .max_h((window.viewport_size().height - anchor.bottom() - px(210.)).max(px(row_height)))
                 .overflow_y_scroll().children(people.iter().enumerate().map(|(index, person)| {
                     let name = person.name.as_ref().map_or("", |s| s.as_ref());
-                    let mark = if feishu {
-                        div().size(px(26.)).rounded_full().flex().items_center().justify_center()
-                            .bg(person.color().opacity(0.14)).text_size(px(12.)).child(person.initials.clone())
-                    } else {
-                        div().size(px(8.)).rounded_full().bg(person.color())
-                    };
+                    let mark = div().size(px(26.)).rounded_full().flex().items_center().justify_center()
+                        .bg(person.color().opacity(0.14)).text_size(px(12.)).child(person.initials.clone());
                     div().h(px(row_height)).flex_none().flex().items_center().gap(px(9.))
                         .child(mark.flex_none()).child(div().min_w_0().flex_1().truncate().text_size(px(13.)).child(member_label(name, "", index)))
                         .child(div().text_size(px(12.)).text_color(Theme::text_caption()).child(tr("在线", "Online")))
@@ -691,7 +671,7 @@ impl Workspace {
                 .on_click(cx.listener(move |w, _, window, cx| w.open_end_shared(room.clone(), window, cx)))));
         Some(deferred(anchored().anchor(Anchor::TopRight).position(point(anchor.right(), anchor.bottom() + px(4.)))
             .snap_to_window_with_margin(px(8.)).child(sharing_popover("doc-sharing-panel")
-                .w((window.viewport_size().width - px(16.)).min(px(if feishu { 340. } else { 300. })))
+                .w((window.viewport_size().width - px(16.)).min(px(340.)))
                 .max_h((window.viewport_size().height - anchor.bottom() - px(12.)).max(px(100.)))
                 .overflow_y_scroll().child(body).on_mouse_down_out(cx.listener(move |w, event: &MouseDownEvent, _, cx| {
                     if !anchor.contains(&event.position) { w.sharing.panel_open = false; cx.notify(); }
@@ -755,34 +735,34 @@ impl Workspace {
                 })))).with_priority(5).into_any_element())
     }
 
-    pub(crate) fn new_and_share(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_and_share(&mut self, kind: NewSharedItem, window: &mut Window, cx: &mut Context<Self>) {
         if self.sharing.busy || !self.home.shared() || self.sharing.collection.is_some() || crate::cloud_restore::local_only() { return; }
         #[cfg(target_os = "ios")]
         if self.is_shared() && self.mobile_personal_browser(cx) {
-            self.personal_action(window, cx, move |w, window, cx| w.new_and_share(folder, window, cx));
+            self.personal_action(window, cx, move |w, window, cx| w.new_and_share(kind, window, cx));
             return;
         }
-        self.open_new_shared_item(folder, window, cx);
+        self.open_new_shared_item(kind, window, cx);
     }
 
-    pub(crate) fn open_new_shared_item(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_new_shared_item(&mut self, kind: NewSharedItem, window: &mut Window, cx: &mut Context<Self>) {
         if self.sharing.busy || crate::cloud_restore::local_only() || !self.flush(cx) { return; }
         #[cfg(target_os = "ios")]
         if self.is_shared() { return; }
         self.create_menu = None;
         self.row_menu = None;
         self.sharing.folder_name.update(cx, |field, cx| field.set_text("", cx));
-        self.sharing_sheet(Sheet::CreateNew(folder, None), window, cx);
+        self.sharing_sheet(Sheet::CreateNew(kind, None), window, cx);
     }
 
-    fn submit_new_shared_item(&mut self, folder: bool, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn submit_new_shared_item(&mut self, kind: NewSharedItem, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let email = self.sharing.email.read(cx).text.trim().to_owned();
         let title = self.sharing.folder_name.read(cx).text.trim().to_owned();
         let permission = self.sharing.permission;
         let public = self.sharing.public_link.then_some(permission);
         if (public.is_none() && email.is_empty()) || title.is_empty() || !self.flush(cx) { return; }
         let id = id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        self.sharing.sheet = Some(Sheet::CreateNew(folder, Some(id.clone())));
+        self.sharing.sheet = Some(Sheet::CreateNew(kind, Some(id.clone())));
         let personal = crate::store::Store::root_dir();
         let revision = cloud_sync::account_revision();
         let origin = (self.view, self.settings_page);
@@ -790,7 +770,7 @@ impl Workspace {
         enum Invitation { Named(Reply), Public(shared::LinkPublication) }
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move {
-                let room = shared::original::prepare_new(&personal, id, title, folder, public)?;
+                let room = shared::original::prepare_new(&personal, id, title, kind, public)?;
                 cloud_sync::check_account_revision(revision)?;
                 anyhow::ensure!(shared::pending_public_access(&personal, &room) == public,
                     "{}", tr("共享范围已改变，请重新打开共享面板。", "The access scope changed. Reopen the sharing panel."));
@@ -1034,10 +1014,11 @@ impl Workspace {
         let sheet = self.sharing.sheet.as_ref()?;
         let busy = self.sharing.busy;
         let invitation = matches!(sheet, Sheet::Create(_) | Sheet::CreateNew(..) | Sheet::Invite(_));
-        let feishu = settings::interface_feishu();
         let accent = invitation_accent();
-        let title = match sheet { Sheet::MoveInto(..) => tr("移入共享文件夹", "Move into shared folder"), Sheet::RenameCollection(_) => tr("重命名个人文件夹", "Rename personal folder"), Sheet::Create(id) if self.entries.iter().any(|e| &e.id == id && e.meta.folder.is_some()) => tr("共享文件夹", "Share folder"), Sheet::Create(_) => tr("共享文档", "Share document"), Sheet::Accept => tr("接受邀请", "Accept invitation"),
-            Sheet::CreateNew(folder, _) => new_shared_title(*folder),
+        let title = match sheet { Sheet::MoveInto(..) => tr("移入共享文件夹", "Move into shared folder"), Sheet::RenameCollection(_) => tr("重命名个人文件夹", "Rename personal folder"), Sheet::Create(id) if self.entries.iter().any(|e| &e.id == id && e.meta.folder.is_some()) => tr("共享文件夹", "Share folder"),
+            Sheet::Create(id) if self.entries.iter().any(|e| &e.id == id && e.meta.kind == crate::store::DocKind::Board) => tr("共享画板", "Share board"),
+            Sheet::Create(_) => tr("共享文档", "Share document"), Sheet::Accept => tr("接受邀请", "Accept invitation"),
+            Sheet::CreateNew(kind, _) => new_shared_title(*kind),
             Sheet::Access(room) => shared_access_title(room.scope.folder),
             Sheet::Members(_) => tr("成员与权限", "Members and access"),
             Sheet::Invite(_) => tr("邀请参与者", "Invite participant"),
@@ -1080,18 +1061,18 @@ impl Workspace {
                 if !self.stopping_original(room, cx) && !room.scope.folder { details.push(shared_trash_description().to_owned()); }
                 return Some(self.render_shared_end_confirmation(title, title, details.join("\n"), window, cx));
             }
-            Sheet::CreateNew(folder, id) => {
-                body = body.child(caption(if *folder {
-                    tr("受邀成员可以访问文件夹及以后添加的内容。", "Invited members can access this folder and anything added later.")
-                } else {
-                    tr("受邀成员可以访问这篇新文档。", "Invited members can access this new document.")
+            Sheet::CreateNew(kind, id) => {
+                body = body.child(caption(match kind {
+                    NewSharedItem::Folder => tr("受邀成员可以访问文件夹及以后添加的内容。", "Invited members can access this folder and anything added later."),
+                    NewSharedItem::Board => tr("受邀成员可以访问这张新画板。", "Invited members can access this new board."),
+                    NewSharedItem::Document => tr("受邀成员可以访问这篇新文档。", "Invited members can access this new document."),
                 })).child(if id.is_some() {
                     caption(self.sharing.folder_name.read(cx).text.clone()).into_any_element()
                 } else {
                     crate::design::Field::new("new-shared-name").w_full().focus_color(accent)
                         .focused(self.sharing.folder_name.read(cx).is_focused(window)).child(self.sharing.folder_name.clone()).into_any_element()
                 }).children(self.can_choose_sharing_audience(cx).then(|| self.sharing_audience_fields(cx)))
-                    .child(if self.sharing.public_link { self.public_link_fields(*folder, cx) } else { self.invitation_fields(window, cx) });
+                    .child(if self.sharing.public_link { self.public_link_fields(kind.is_folder(), cx) } else { self.invitation_fields(window, cx) });
             }
             Sheet::Create(id) => {
                 let entry = self.entries.iter().find(|entry| &entry.id == id);
@@ -1266,15 +1247,15 @@ impl Workspace {
                     Sheet::RenameCollection(_) => true,
                     _ => self.sharing_allowed(cx),
                 };
-                crate::design::Button::primary("sharing-submit").accent(accent, cloud_sync::presence::badge_ink(accent)).sized(crate::design::ButtonSize::Sm).label(label).disabled(busy || !input_ok || !allowed)
+                crate::design::Button::primary("sharing-submit").accent(accent, white()).sized(crate::design::ButtonSize::Sm).label(label).disabled(busy || !input_ok || !allowed)
                     .on_click(cx.listener(|w, _, window, cx| w.submit_sharing(window, cx)))
             }));
         let header = div().flex_none().px(px(24.)).py(px(if members || inviting { 14. } else if accepting { 20. } else { 18. })).flex().items_center().gap(px(9.))
             .children(inviting.then(|| crate::design::Button::ghost("invite-back").icon("chevron-left")
                 .tip(tr("返回成员与权限", "Back to members and access"),None).disabled(busy)
                 .on_click(cx.listener(|w, _, window, cx| w.return_to_member_management(window, cx)))))
-            .when(invitation && !feishu && !inviting, |d| d.child(div().size(px(30.)).rounded(px(8.)).bg(accent.opacity(0.16))
-                .flex().items_center().justify_center().child(ui::icon("share", 18., Theme::text()))))
+            .when(invitation && !inviting, |d| d.child(div().size(px(30.)).rounded(px(8.)).bg(accent)
+                .flex().items_center().justify_center().child(ui::icon("share", 18., white()))))
             .child(sharing_panel_title(title).flex_1())
             .when(header_close, |d| d.child(crate::design::Button::close("sharing-close").disabled(busy)
                 .on_click(cx.listener(|w, _, window, cx| w.close_sharing(window, cx)))));
@@ -1309,7 +1290,7 @@ impl Workspace {
         let max_height = window.viewport_size().height - px(40.);
         let modal = crate::design::Dialog::new("sharing-sheet")
             .bg(crate::theme::raised(Theme::bg_body())).text_color(Theme::text()).p(px(0.)).gap(px(0.)).when(!members, |d| d.h(max_height.min(px(height))))
-            .w((window.viewport_size().width - px(32.)).min(px(if invitation && !feishu { 440. } else { 520. })))
+            .w((window.viewport_size().width - px(32.)).min(px(520.)))
             .max_h(if members { max_height.min(px(height)) } else { max_height }).flex().flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -1456,7 +1437,7 @@ impl Workspace {
         if !self.sharing_allowed(cx) { return; }
         match self.sharing.sheet.clone() {
             Some(Sheet::Create(id)) => self.publish_shared_copy(&id, window, cx),
-            Some(Sheet::CreateNew(folder, id)) => self.submit_new_shared_item(folder, id, window, cx),
+            Some(Sheet::CreateNew(kind, id)) => self.submit_new_shared_item(kind, id, window, cx),
             Some(Sheet::Accept) => self.accept_shared_note(window, cx),
             Some(Sheet::Invite(_)) => {
                 let email = self.sharing.email.read(cx).text.trim().to_string();
@@ -1469,8 +1450,9 @@ impl Workspace {
     fn begin_sharing_request(&mut self, cx: &mut Context<Self>) -> u64 {
         self.sharing.public_link_failure = None;
         let message = match self.sharing.sheet.as_ref() {
-            Some(Sheet::CreateNew(true, _)) => tr("正在新建共享文件夹…", "Creating shared folder…"),
-            Some(Sheet::CreateNew(false, _)) => tr("正在新建共享文档…", "Creating shared document…"),
+            Some(Sheet::CreateNew(NewSharedItem::Folder, _)) => tr("正在新建共享文件夹…", "Creating shared folder…"),
+            Some(Sheet::CreateNew(NewSharedItem::Board, _)) => tr("正在新建共享画板…", "Creating shared board…"),
+            Some(Sheet::CreateNew(NewSharedItem::Document, _)) => tr("正在新建共享文档…", "Creating shared document…"),
             Some(Sheet::Create(id)) => {
                 if self.personal_navigation_entries(cx).iter().any(|e| &e.id == id && e.meta.folder.is_some()) {
                     tr("正在共享文件夹…", "Sharing folder…")

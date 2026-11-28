@@ -82,9 +82,11 @@ final class EditorProbeTests: XCTestCase {
         app.cells.staticTexts[folderText].tap()
         XCTAssertTrue(app.buttons["fei.more"].waitForExistence(timeout: 5))
         app.buttons["fei.more"].tap()
-        app.sheets.buttons["导出 Markdown"].tap()
-        XCTAssertTrue(app.sheets.buttons["仅文本"].waitForExistence(timeout: 5))
-        app.sheets.buttons["仅文本"].tap()
+        app.buttons["导出文档"].tap()
+        app.buttons["导出为 Markdown"].tap()
+        XCTAssertTrue(app.buttons["仅文本"].waitForExistence(timeout: 5))
+        app.buttons["仅文本"].tap()
+        app.openDocumentExportInFiles()
         XCTAssertTrue(app.buttons["DOCPicker.actionButton"].waitForExistence(timeout: 10))
         shot("04-native-export")
         app.buttons["DOCPicker.actionButton"].tap()
@@ -229,9 +231,7 @@ final class EditorProbeTests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.3,dy: 0.28)).press(forDuration: 0.8)
         XCTAssertTrue(app.menuItems["粘贴"].waitForExistence(timeout: 5))
         app.menuItems["粘贴"].tap()
-        app.buttons["fei.more"].tap()
-        app.sheets.buttons["文档选项"].tap()
-        app.sheets.buttons["阅读模式"].tap()
+        app.switchToReadingMode()
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.1,dy: 0.28)).press(forDuration: 0.8)
         XCTAssertTrue(app.menuItems["复制"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.menuItems["剪切"].exists)
@@ -342,12 +342,14 @@ final class EditorProbeTests: XCTestCase {
         more.tap()
         let statusEntry = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Sync status")).firstMatch
         XCTAssertTrue(statusEntry.waitForExistence(timeout: 5)); statusEntry.tap()
-        let status = app.staticTexts["fei.shared-sync.status"]
+        let status = app.cells["fei.shared-sync.status"]
         XCTAssertTrue(status.waitForExistence(timeout: 5))
-        XCTAssertEqual(status.label,"Upload stalled")
+        XCTAssertTrue(status.label.contains("Upload stalled") || status.staticTexts["Upload stalled"].exists)
         XCTAssertFalse(app.tables["fei.settings.list"].exists)
         shot("sync-detail")
-        let recovered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Up to date"),object: status)
+        let recovered = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in
+            status.label.contains("Up to date") || status.staticTexts["Up to date"].exists
+        },object: status)
         XCTAssertEqual(XCTWaiter.wait(for: [recovered],timeout: 24),.completed)
         app.buttons["fei.shared-sync.done"].tap()
         XCTAssertEqual(more.frame,buttonFrame)
@@ -673,11 +675,11 @@ final class EditorProbeTests: XCTestCase {
         XCTAssertTrue(more.waitForExistence(timeout: 10))
         shot("feedback-emoji-and-photo")
         more.tap()
-        let export = app.buttons["Export and print"]
+        let export = app.buttons["Export document"]
         XCTAssertTrue(export.waitForExistence(timeout: 5))
         export.tap()
-        XCTAssertTrue(app.buttons["Export Markdown"].exists)
-        shot("feedback-export-and-print")
+        XCTAssertTrue(app.buttons["Export as Markdown"].exists)
+        shot("feedback-document-export")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.1,dy: 0.6)).tap()
         more.tap()
         let editing = app.buttons["Editing and formatting"]
@@ -717,7 +719,7 @@ final class EditorProbeTests: XCTestCase {
         XCTAssertGreaterThan(list.cells.count, 1)
 
         note.press(forDuration: 0.8)
-        let share = app.buttons["Share"]
+        let share = app.buttons["Share document"]
         let manage = app.buttons["Members and access"]
         if share.waitForExistence(timeout: 3) {
             share.tap()
@@ -925,7 +927,7 @@ final class EditorProbeTests: XCTestCase {
             XCTAssertTrue(sharedEditor.exists)
         }
         personal.press(forDuration: 0.8)
-        let share = app.buttons["Share"]
+        let share = app.buttons["Share document"]
         XCTAssertTrue(share.waitForExistence(timeout: 5)); share.tap()
         let invitationBar = app.navigationBars["Share document"]
         XCTAssertTrue(invitationBar.waitForExistence(timeout: 8))
@@ -1339,6 +1341,84 @@ final class EditorProbeTests: XCTestCase {
         XCTAssertTrue(app.cells["fei.setting.share-link-permission"].staticTexts["Can view"].exists)
     }
 
+    func testSharedBoardCreationMenus() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        XCUIDevice.shared.orientation = pad ? .landscapeLeft : .portrait
+        app.launchArguments += ["-AppleLanguages","(en)"]
+        app.launchEnvironment["FEI_NOTES_MODE"] = "cloud"
+        app.launchEnvironment["FEI_NOTES_CLOUD_CHANNEL"] = "44ecb219-6dec-4b51-ae62-bcd575b86813"
+        app.launchEnvironment["FEI_QA_SYNC_BADGE"] = "1"
+        app.launchEnvironment["FEI_QA_PERSONAL_SYNC_STATE"] = "ready"
+        app.launchEnvironment["FEI_QA_OFFLINE_INVITATION"] = "1"
+        app.launch()
+        let list = app.tables["fei.notes.list"].firstMatch
+        let more = app.buttons["fei.library-actions"].firstMatch
+        let tabs = app.segmentedControls["fei.notes.tabs"]
+        let boardNavigation = app.standaloneBoardNavigation
+        func tap(_ item: XCUIElement) {
+            XCTAssertTrue(item.waitForExistence(timeout: 12),app.debugDescription)
+            item.tap()
+        }
+        func rowCoordinate(_ item: XCUIElement) -> XCUICoordinate {
+            XCTAssertTrue(item.waitForExistence(timeout: 10),app.debugDescription)
+            let frame = item.frame
+            XCTAssertFalse(frame.isEmpty)
+            return app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                dx: frame.midX - app.frame.minX,dy: frame.midY - app.frame.minY
+            ))
+        }
+        func tapRow(_ title: String) {
+            let item = list.staticTexts[title]
+            if pad { rowCoordinate(item).tap() } else { tap(item) }
+        }
+        func closeBoard() {
+            XCTAssertTrue(boardNavigation.waitForExistence(timeout: 12),app.debugDescription)
+            XCTAssertFalse(app.buttons["fei.board.done"].exists)
+            XCTAssertFalse(app.keyboards.firstMatch.exists)
+            app.showBrowserFromStandaloneBoard()
+        }
+        tap(tabs.buttons["Shared documents"])
+        tap(more)
+        tap(app.buttons["Create and share"])
+        XCTAssertTrue(app.buttons["New shared document"].exists)
+        XCTAssertTrue(app.buttons["New shared folder"].exists)
+        shot("shared-board-overview-menu")
+        tap(app.buttons["New shared board"])
+        XCTAssertTrue(app.navigationBars["New shared board"].waitForExistence(timeout: 8),app.debugDescription)
+        let name = app.textFields["fei.setting.share-new-name"]
+        XCTAssertTrue(name.exists)
+        shot("shared-board-invitation-form")
+        tap(app.buttons["fei.setting.option.share-audience.link"])
+        let title = "Shared board QA " + String(UUID().uuidString.prefix(6))
+        tap(name)
+        name.typeText(title)
+        tap(app.buttons["fei.share.create"])
+        XCTAssertTrue(app.buttons["fei.share.show-members"].waitForExistence(timeout: 12),app.debugDescription)
+        tap(app.buttons["fei.share.done"])
+        tapRow(title)
+        closeBoard()
+
+        let root = list.staticTexts["FEI_SHARED_FOLDER"]
+        XCTAssertTrue(root.waitForExistence(timeout: 10),app.debugDescription)
+        if pad { rowCoordinate(root).press(forDuration: 1) } else { root.press(forDuration: 1) }
+        XCTAssertTrue(app.buttons["New board"].waitForExistence(timeout: 6))
+        shot("shared-board-folder-row-menu")
+        tap(app.buttons["New board"])
+        closeBoard()
+        if root.exists { tapRow("FEI_SHARED_FOLDER") }
+        XCTAssertTrue(list.staticTexts["Untitled board"].waitForExistence(timeout: 10),app.debugDescription)
+        tapRow("FEI_SHARED_CHILD_FOLDER")
+        tap(more)
+        tap(app.buttons["New"])
+        XCTAssertTrue(app.buttons["New board"].waitForExistence(timeout: 6),app.debugDescription)
+        shot("shared-board-folder-menu")
+        tap(app.buttons["New board"])
+        closeBoard()
+        XCTAssertTrue(list.staticTexts["Untitled board"].waitForExistence(timeout: 10),app.debugDescription)
+    }
+
     func testSharedFolderMenuRoundTrip() { checkSharedMenu(folder: true) }
     func testSharedFolderMenuCompactRoundTrip() {
         guard UIDevice.current.userInterfaceIdiom == .pad else { return }
@@ -1401,7 +1481,7 @@ final class EditorProbeTests: XCTestCase {
             XCTAssertFalse(menu("Document sharing access").exists)
             shot("sharing-received-menu")
             tap(menu("Sync status"))
-            XCTAssertTrue(app.staticTexts["fei.shared-sync.status"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.cells["fei.shared-sync.status"].waitForExistence(timeout: 5))
             XCTAssertFalse(app.cells["fei.setting.history-limit"].exists)
             XCTAssertFalse(app.cells["fei.setting.library-switch"].exists)
             shot("sharing-received-sync")
@@ -1425,7 +1505,7 @@ final class EditorProbeTests: XCTestCase {
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "Folder sharing access", "fei.folder.share")).firstMatch.exists)
         shot("sharing-root-menu")
         tap(menu("Sync status"))
-        XCTAssertTrue(app.staticTexts["fei.shared-sync.status"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.cells["fei.shared-sync.status"].waitForExistence(timeout: 5))
         tap(app.buttons["fei.shared-sync.done"])
         tap(row("FEI_SHARED_CHILD_FOLDER"))
         if pad { XCTAssertEqual(folderMore.value as? String,"animated push") }
@@ -1436,7 +1516,7 @@ final class EditorProbeTests: XCTestCase {
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "Folder sharing access", "fei.folder.share")).firstMatch.exists)
         shot("sharing-child-menu")
         tap(menu("Sync status"))
-        XCTAssertTrue(app.staticTexts["fei.shared-sync.status"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.cells["fei.shared-sync.status"].waitForExistence(timeout: 5))
         tap(app.buttons["fei.shared-sync.done"])
         tap(row("FEI_SHARED_FOLDER_DOCUMENT"))
         XCTAssertTrue(app.navigationBars["FEI_SHARED_FOLDER_DOCUMENT"].waitForExistence(timeout: 5))
@@ -1490,7 +1570,7 @@ final class EditorProbeTests: XCTestCase {
         shot("session-03-local-edit")
     }
 
-    func testSharedDocumentPDFExportAndPrintCancellation() {
+    func testSharedDocumentPDFExportAndReturn() {
         continueAfterFailure = false
         let exportName = "FEI-PDF-ACCEPT6-\(Int(Date().timeIntervalSince1970))"
         let app = XCUIApplication()
@@ -1520,7 +1600,13 @@ final class EditorProbeTests: XCTestCase {
         if open.waitForExistence(timeout: 3) { open.tap() }
         XCTAssertTrue(app.navigationBars["FEI-PDF-ACCEPT6"].waitForExistence(timeout: 10), app.debugDescription)
         app.buttons["fei.more"].tap()
-        app.sheets.buttons["导出 PDF"].tap()
+        let export = app.buttons.matching(NSPredicate(format: "label IN %@", ["导出文档","Export document"])).firstMatch
+        XCTAssertTrue(export.waitForExistence(timeout: 5),app.debugDescription)
+        export.tap()
+        let pdf = app.buttons.matching(NSPredicate(format: "label IN %@", ["导出为 PDF","Export as PDF"])).firstMatch
+        XCTAssertTrue(pdf.waitForExistence(timeout: 5),app.debugDescription)
+        pdf.tap()
+        app.openDocumentExportInFiles()
         XCTAssertTrue(app.buttons["DOCPicker.actionButton"].waitForExistence(timeout: 30), app.debugDescription)
         let name = app.textFields.firstMatch
         XCTAssertTrue(name.waitForExistence(timeout: 3))
@@ -1529,17 +1615,11 @@ final class EditorProbeTests: XCTestCase {
         name.typeText(exportName)
         shot("pdf-01-native-file-export")
         app.buttons["DOCPicker.actionButton"].tap()
-        XCTAssertTrue(app.buttons["fei.more"].waitForExistence(timeout: 10))
-        app.buttons["fei.more"].tap()
-        app.sheets.buttons["打印"].tap()
-        let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["取消", "Cancel"])).firstMatch
-        XCTAssertTrue(cancel.waitForExistence(timeout: 30), app.debugDescription)
-        shot("pdf-02-native-print-preview")
-        cancel.tap()
-        XCTAssertTrue(app.buttons["fei.more"].waitForExistence(timeout: 10))
+        let returned = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"),object: app.buttons["fei.more"])
+        XCTAssertEqual(XCTWaiter.wait(for: [returned],timeout: 12),.completed,app.debugDescription)
         XCTAssertEqual(app.state, .runningForeground)
         print("PDF_EXPORT_NAME=\(exportName)")
-        shot("pdf-03-print-cancelled-editor-retained")
+        shot("pdf-02-editor-retained")
     }
 
     func testThemeCSSUsesNativeEditorAndSharedFile() {
@@ -1573,4 +1653,35 @@ final class EditorProbeTests: XCTestCase {
         shot("theme-03-saved-shared-settings")
     }
 
+}
+
+extension XCUIApplication {
+    var standaloneBoardNavigation: XCUIElement {
+        if UIDevice.current.userInterfaceIdiom == .pad { return buttons["fei.ipad.focus"].firstMatch }
+        return navigationBars.buttons.matching(NSPredicate(format: "identifier IN %@",["BackButton","fei.board.back"])).firstMatch
+    }
+
+    func showBrowserFromStandaloneBoard() {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCTAssertFalse(buttons["fei.board.back"].exists)
+            if !tables["fei.notes.list"].firstMatch.isHittable { standaloneBoardNavigation.tap() }
+        } else {
+            standaloneBoardNavigation.tap()
+        }
+    }
+
+    func switchToReadingMode() { chooseNoteMode(["阅读模式", "Reading mode"]) }
+    func switchToEditingMode() { chooseNoteMode(["编辑模式", "Editing mode"]) }
+
+    private func chooseNoteMode(_ titles: [String]) {
+        let mode = buttons["fei.note-mode"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 5))
+        mode.tap()
+        let label = NSPredicate(format: "label IN %@",titles)
+        let menuChoice = menuItems.matching(label).firstMatch
+        if menuChoice.exists { menuChoice.tap(); return }
+        let choice = buttons.matching(label).firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 5))
+        choice.tap()
+    }
 }

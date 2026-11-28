@@ -122,7 +122,7 @@ final class FeiEditorToolbar: UIToolbar {
         self.typing = typing
         let phone = UIDevice.current.userInterfaceIdiom == .phone
         let palette = next.theme ?? .system
-        tintColor = palette.accentColor
+        tintColor = palette.toolbarColor
         let appearance = UIToolbarAppearance()
         appearance.configureWithTransparentBackground()
         if #unavailable(iOS 26.0) {
@@ -130,11 +130,14 @@ final class FeiEditorToolbar: UIToolbar {
             if let color = palette.chromeColor { appearance.backgroundColor = color.withAlphaComponent(0.65) }
         }
         for bar in [self,componentBar] {
-            bar.tintColor = palette.accentColor
+            bar.tintColor = palette.toolbarColor
             bar.standardAppearance = appearance; bar.scrollEdgeAppearance = appearance; bar.compactAppearance = appearance
         }
-        let lockedMode = palette.id == "notes" ? "locked-notes" : "locked"
-        let nextMode = next.kind == "history-preview" ? "preview" : next.can_edit && typing ? "editing" : next.write_allowed && (next.can_edit || next.reading) ? "reading" : lockedMode
+        let nextMode: String
+        if next.kind == "history-preview" { nextMode = "preview" }
+        else if next.reading && next.write_allowed { nextMode = "read-only" }
+        else if next.can_edit { nextMode = typing ? "editing" : "idle" }
+        else { nextMode = "locked" }
         let stacked = needsComponentRow(next)
         let blockTools = next.can_edit && (!phone || nextMode == "editing" || next.block_selected)
         let labelsChanged = labels != next.labels
@@ -161,22 +164,27 @@ final class FeiEditorToolbar: UIToolbar {
                     if bounds.width > 0 { layoutIfNeeded() }
                 }
             }
-            if !phone {
+            navigationItems = []
+            if !phone && next.can_edit {
                 navigationItems = [button("checklist","todo","list",#selector(listCommand)),button("tablecells","table","table",#selector(tableCommand))]
                 navigationItems.append(button("slash.circle","slash","slash",#selector(slashCommand)))
                 navigationItems += [button("textformat.size","format-text","styles",#selector(stylesCommand)),button("paperclip","insert","insert",#selector(insertCommand))]
                 if blockTools { navigationItems.append(button("square.stack","block-actions","block-actions",#selector(blockActions))) }
             }
-            let compose: UIBarButtonItem? = showCompose ? makeComposeItem() : nil
+            let compose = showCompose ? makeComposeItem() : nil
             if nextMode == "preview" {
                 let marks = button("highlighter","history-marks","history-marks",#selector(historyMarks))
                 let restore = button("arrow.counterclockwise","history-restore","history-restore",#selector(historyRestore))
                 var list = [marks,spacer()]
-                commandButtons = [marks,restore]
+                commandButtons = [marks]
                 if next.local_history?.can_copy == true {
                     let copy = button("doc.on.doc","history-copy","history-copy",#selector(historyCopy)); list += [copy,spacer()]; commandButtons.append(copy)
                 }
-                items = list+[restore]
+                if next.local_history?.can_restore == true {
+                    list.append(restore)
+                    commandButtons.append(restore)
+                }
+                items = list
             } else if nextMode == "editing" {
                 let editing = phoneEditingCommands ?? editingCommands(block: block)
                 tableButton = editing.table; slashButton = editing.slash; blockButton = editing.block
@@ -192,9 +200,10 @@ final class FeiEditorToolbar: UIToolbar {
             } else if topTools {
                 setItems(nil,animated: false)
             } else {
-                if nextMode == "reading" {
-                    let edit = next.can_edit ? button("keyboard","keyboard","mode",#selector(editCommand))
-                        : button("pencil","edit-note","mode",#selector(editCommand))
+                if nextMode == "read-only" {
+                    items = compose.map { [$0,spacer()] }
+                    if let compose { commandButtons = [compose] }
+                } else if nextMode == "idle" {
                     let checklist = button("checklist","todo","quick-checklist",#selector(quickChecklist))
                     let insert = button("paperclip","insert","quick-insert",#selector(quickInsert))
                     var list: [UIBarButtonItem] = []
@@ -202,20 +211,17 @@ final class FeiEditorToolbar: UIToolbar {
                     list += [checklist,insert]
                     if blockTools { list.append(block) }
                     list.append(spacer())
-                    commandButtons = [checklist,insert,edit]
+                    commandButtons = [checklist,insert]
                     if phone && next.can_edit {
                         let undo = undoItem()
                         list.append(undo); commandButtons.append(undo)
                     }
-                    list.append(edit)
+                    if next.can_edit {
+                        let keyboard = button("keyboard","keyboard","mode",#selector(keyboardCommand))
+                        list.append(keyboard); commandButtons.append(keyboard)
+                    }
                     if let compose { commandButtons.append(compose) }
                     items = list
-                } else if nextMode == "locked-notes" {
-                    let edit = button("pencil","edit-note","mode",#selector(editCommand))
-                    edit.isEnabled = false
-                    edit.accessibilityIdentifier = "fei.editor.read-only"
-                    commandButtons = compose.map { [$0] } ?? []
-                    items = commandButtons + [spacer(),edit]
                 } else {
                     let status = UILabel()
                     status.font = .preferredFont(forTextStyle: .subheadline)
@@ -230,8 +236,8 @@ final class FeiEditorToolbar: UIToolbar {
                     if let compose {
                         let balance = UIBarButtonItem(barButtonSystemItem: .fixedSpace,target: nil,action: nil)
                         balance.width = compose.width
-                        items = [compose]+message+[balance]
-                        commandButtons.append(compose)
+                        items = [compose] + message + [balance]
+                        commandButtons = [compose]
                     } else { items = message }
                 }
             }
@@ -385,7 +391,6 @@ final class FeiEditorToolbar: UIToolbar {
     @objc private func stylesCommand() { send("styles") }
     @objc private func blockActions() { send("block-actions") }
     @objc private func insertCommand() { send("insert") }
-    @objc private func editCommand() { send(state?.can_edit == true ? "keyboard" : "edit") }
     @objc private func keyboardCommand() {
         updateKeyboardVisibility()
         send(keyboardVisible ? "done" : "keyboard")

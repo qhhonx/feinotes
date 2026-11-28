@@ -4,6 +4,37 @@ final class EditorToolbarUITests: XCTestCase {
     private func shot(_ name:String) {
         let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a)
     }
+    func testIdleCoreActionsStayDirectWithoutBoardShortcut() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages","(en)"]
+        app.launchEnvironment["FEI_NOTES_MODE"] = "local"
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["fei.new"].waitForExistence(timeout: 15)); app.buttons["fei.new"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let key=app.keyboards.keys.matching(NSPredicate(format:"label IN %@",["v","V"])).firstMatch
+        XCTAssertTrue(key.isHittable); key.tap()
+        app.buttons["fei.edit.keyboard"].tap()
+        let bar = app.toolbars["fei.editor.toolbar"]
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in !app.keyboards.firstMatch.exists },object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden],timeout: 6),.completed)
+        XCTAssertTrue(bar.buttons["fei.new.editor"].waitForExistence(timeout:6))
+        XCTAssertFalse(bar.buttons["fei.new-board.editor"].exists)
+        for id in ["fei.new.editor","fei.edit.quick-checklist","fei.edit.quick-insert","fei.edit.undo","fei.edit.mode"] {
+            XCTAssertTrue(bar.buttons[id].isHittable,"A primary action must not be hidden in More: "+id+"\n"+bar.debugDescription)
+        }
+        shot("idle-toolbar-document-and-editing-actions")
+        bar.buttons["fei.edit.mode"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.buttons["fei.edit.keyboard"].tap()
+        app.switchToReadingMode(); app.switchToEditingMode()
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        XCTAssertTrue(bar.buttons["fei.edit.undo"].isHittable)
+        XCTAssertTrue(bar.buttons["fei.edit.mode"].isHittable)
+        shot("idle-toolbar-after-reading-return")
+    }
     func testNativeToolbarKeyboardMenusAndReadingMode() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -39,14 +70,18 @@ final class EditorToolbarUITests: XCTestCase {
         bar.buttons["fei.edit.insert"].tap()
         XCTAssertTrue(app.tables["fei.insert.controls"].waitForExistence(timeout: 5),app.debugDescription)
         app.buttons["fei.insert.done"].tap()
-        app.buttons["fei.more"].tap(); app.sheets.buttons["文档选项"].tap(); app.sheets.buttons["阅读模式"].tap()
-        XCTAssertTrue(bar.buttons["fei.edit.mode"].waitForExistence(timeout: 5),app.debugDescription)
+        app.switchToReadingMode()
+        XCTAssertTrue(app.buttons["fei.note-mode"].waitForExistence(timeout: 5),app.debugDescription)
+        XCTAssertFalse(bar.buttons["fei.edit.mode"].exists)
         XCTAssertFalse(bar.buttons["fei.edit.insert"].exists)
         let settled = Date().addingTimeInterval(2)
         let repaint = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in Date() >= settled },object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [repaint],timeout: 3),.completed)
         shot("toolbar-02-reading-mode")
-        bar.buttons["fei.edit.mode"].tap(); keyboard(true)
+        app.switchToEditingMode(); keyboard(false)
+        let idleKeyboard = bar.buttons["fei.edit.mode"]
+        XCTAssertTrue(idleKeyboard.waitForExistence(timeout: 5))
+        idleKeyboard.tap(); keyboard(true)
         XCTAssertTrue(bar.buttons["fei.edit.insert"].isHittable)
         shot("toolbar-03-return-to-editing")
         bar.buttons["fei.edit.keyboard"].tap(); keyboard(false)

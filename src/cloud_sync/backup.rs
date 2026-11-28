@@ -497,7 +497,7 @@ mod tests {
         fs::write(source.join(asset), &bytes)?;
         let body = Document { title: RichText::plain("离线编辑"),
             blocks: vec![Block::new(BlockKind::Board(std::sync::Arc::new(crate::whiteboard::Board::from_file(include_str!("../../crates/core/tests/fixtures/board/all-elements.excalidraw"))?)), RichText::default()), Block::text("还没上传"), Block::new(BlockKind::File(FileBlock {
-                src_kind: "path".into(), src: asset.into(), name: "sample.bin".into(), view: FileView::Card,
+                src_kind: "path".into(), src: asset.into(), name: "sample.bin".into(), view: FileView::Card, preview: Default::default(),
             }), RichText::default())], ..Default::default() };
         let note = store.create_from(&body)?;
         store.set_parent(&note, Some(&folder))?;
@@ -528,7 +528,7 @@ mod tests {
             title: shared_doc.title.text.clone() };
         fs::write(shared_path.join(shared::MARKER), serde_json::to_vec(&descriptor)?)?;
         let mut shared = Journal::open(&shared_path, None)?;
-        shared.seed_shared(&shared_doc, "")?;
+        shared.seed_shared(&shared_doc, "", crate::store::DocKind::Doc)?;
         let shared_store = Store::open_sqlite_at(shared_path.clone())?;
         shared_store.save_version_now(&shared_id)?;
         shared_store.set_version_label(&shared_id, &shared_store.versions(&shared_id)[0].name, Some("协作初稿"))?;
