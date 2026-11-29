@@ -22,7 +22,7 @@ try {
     clearTimeout(openingTimer);
     openingTimer = setTimeout(() => {
       if (status.textContent === openingText)
-        status.textContent = english ? "If Fei Notes doesn’t open, select the button below." : "若飞记没有自动打开，请点下方按钮。";
+        status.textContent = english ? 'Open the Fei Notes app to accept this invitation.' : '请在飞记 App 接受邀请。';
     }, 1800);
   };
   opening();

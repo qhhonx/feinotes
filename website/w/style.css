@@ -43,9 +43,10 @@ dialog {
   --dialog-button-border: light-dark(rgb(0 0 0 / 7.5%), rgb(255 255 255 / 7.5%));
   --dialog-button-hover: light-dark(#f7f7f7, #242425);
   --dialog-button-pressed: light-dark(#f1f2f3, #292a2b);
-  --dialog-accent: #3a85f7;
-  --dialog-accent-hover: #2f74e0;
-  --dialog-accent-pressed: #2660c0;
+  --dialog-accent: var(--interface-accent, light-dark(#306af2, #80a3e8));
+  --dialog-accent-hover: color-mix(in srgb, var(--dialog-accent) 88%, var(--interface-accent-hover-tone, light-dark(#000, #fff)));
+  --dialog-accent-pressed: color-mix(in srgb, var(--dialog-accent) 76%, var(--interface-accent-hover-tone, light-dark(#000, #fff)));
+  --dialog-accent-foreground: var(--interface-accent-foreground, light-dark(#fff, #000));
   width: min(400px, calc(100% - 32px)); max-width: none;
   max-height: calc(100dvh - 32px); box-sizing: border-box;
   padding: 20px 24px 24px; border: 0; border-radius: 16px;
@@ -82,10 +83,10 @@ dialog button {
 }
 dialog button:not(:disabled):hover { background: var(--dialog-button-hover); }
 dialog button:not(:disabled):active { background: var(--dialog-button-pressed); }
-dialog button.primary-action { border-color: transparent; background: var(--dialog-accent); color: #fff; font-weight: 600; }
+dialog button.primary-action { border-color: transparent; background: var(--dialog-accent); color: var(--dialog-accent-foreground); font-weight: 600; }
 dialog button.primary-action:not(:disabled):hover { background: var(--dialog-accent-hover); }
 dialog button.primary-action:not(:disabled):active { background: var(--dialog-accent-pressed); }
-dialog button:focus-visible { outline: 2px solid var(--dialog-accent); outline-offset: 2px; }
+dialog button:focus-visible { outline: 2px solid var(--interface-accent-focus, var(--dialog-accent)); outline-offset: 2px; }
 dialog button:disabled { opacity: .45; cursor: default; }
 #recovery { width: min(640px, calc(100% - 32px)); }
 #attachment-preview:has(#attachment-preview-content > :is(img, video, embed)) {
