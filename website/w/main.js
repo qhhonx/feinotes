@@ -38,19 +38,24 @@ const englishCloudCopy=new Map([
   ['使用 Apple 账号登录','Sign in with Apple'],
   ['立即同步','Sync now'],
   ['退出 iCloud','Sign out of iCloud'],
-  ['返回','Back'],
-  ['连接 Apple 账号，查看 iCloud 文档。','Connect your Apple Account to view iCloud documents.'],
-  ['使用 Apple 账号读取和同步文档。','Use your Apple Account to read and sync documents.'],
-  ['正在准备 Apple 授权…','Preparing Apple sign-in…'],
-  ['重试 Apple 授权','Retry Apple sign-in'],
+  ['取消','Cancel'],
+  ['关闭','Close'],
+  ['打开 iCloud 文档库？','Open your iCloud library?'],
+  ['开启 iCloud 同步？','Enable iCloud sync?'],
+  ['重新连接 iCloud？','Reconnect to iCloud?'],
+  ['登录后打开 iCloud 文档库。本机文档会保留。','Sign in to open your iCloud library. Documents in this browser will be kept.'],
+  ['登录后打开 iCloud 文档库并同步改动。本机文档会保留。','Sign in to open your iCloud library and sync changes. Documents in this browser will be kept.'],
+  ['请重新登录，继续使用 iCloud 文档库。','Sign in again to continue using your iCloud library.'],
+  ['正在准备登录…','Preparing to sign in…'],
+  ['重试登录','Try signing in again'],
   ['暂时无法打开 Apple 登录。','Apple sign-in is temporarily unavailable.'],
-  ['浏览器未打开 Apple 登录窗口。','Your browser did not open the Apple sign-in window.'],
+  ['请允许弹出窗口，然后重试。','Allow pop-ups, then try again.'],
   ['请在 Apple 窗口完成登录。','Finish signing in in the Apple window.'],
   ['Apple 窗口已关闭，尚未收到授权。','The Apple window closed before authorization was received.'],
   ['Apple 登录等待超时，请重试。','Apple sign-in timed out. Try again.'],
   ['Apple 未返回有效授权。','Apple did not return a valid authorization.'],
-  ['正在读取 iCloud 私有文档库…','Reading your private iCloud library…'],
-  ['无法读取 iCloud 私有文档库，请重试。','Could not read your private iCloud library. Try again.'],
+  ['正在打开 iCloud 文档库…','Opening your iCloud library…'],
+  ['无法打开 iCloud 文档库，请重试。','Could not open your iCloud library. Try again.'],
   ['重新登录 Apple','Sign in with Apple again'],
   ['当前离线，请联网后重新连接 iCloud。','You’re offline. Reconnect to the internet to use iCloud.'],
   ['已连接 iCloud，可查看文档。','Connected to iCloud. You can view your documents.'],
@@ -77,9 +82,11 @@ const englishCloudCopy=new Map([
 const cloudText=text=>document.documentElement.lang==='en'?(englishCloudCopy.get(text)??text):text;
 const cloudLabels={
   'apple-sign-in-button':'使用 Apple 账号登录',sync:'立即同步',
-  signout:'退出 iCloud','cloud-back':'返回',
+  signout:'退出 iCloud',
 };
 let saveStatusText='正在打开文档库…',saveStatusPhase='saving',connectionText='';
+let reconnectingCloud=false;
+let restoringAtStartup=false;
 let ready=false,db,config,transport,authorization,setupPromise,account=null,epoch=0,serial=Promise.resolve(),timer,syncing=false,dirty=false;
 let key='local',writer=false,releaseLock,authGeneration=0;
 let saveRevision=0;
@@ -98,7 +105,7 @@ let shownGuestScopes='[]';
 const parameters = new URLSearchParams(location.search);
 const cloudReadOnly=document.documentElement.dataset.cloudAccess==='read-only';
 const lastLibraryKey=cloudReadOnly?'last-library:cloud-read-only':'last-library';
-const canEdit=()=>writer&&!(cloudReadOnly&&account);
+const canEdit=()=>writer&&!restoringAtStartup&&!(cloudReadOnly&&account);
 const localPreview=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
 const demo=localPreview&&parameters.get('demo')==='1';
 const presencePreview=localPreview&&parameters.get('presence-preview')==='1';
@@ -310,10 +317,17 @@ async function markSynced(){
   updateConnectionState();
 }
 function canLeaveShare(){return !restoredWorkspace&&(demo?!sharedEditPreview:!!transport?.leaveShare&&navigator.onLine);}
+function updateCloudDialogCopy(){
+  const title=transport||demo?'iCloud':account||reconnectingCloud?'重新连接 iCloud？':
+    cloudReadOnly?'打开 iCloud 文档库？':'开启 iCloud 同步？';
+  $('cloud-title').textContent=cloudText(title);
+  $('cloud-back').textContent=cloudText(transport||demo?'关闭':'取消');
+  $('cloud-status').textContent=cloudText(navigator.onLine?connectionText:'当前离线，请联网后重新连接 iCloud。');
+}
 function showConnection(text){
   const online=navigator.onLine;
   connectionText=text;
-  $('cloud-status').textContent=cloudText(online?text:'当前离线，请联网后重新连接 iCloud。');
+  updateCloudDialogCopy();
   $('apple-sign-in-button').hidden=!!transport||!online;
   $('signout').hidden=!account;
   $('sync').hidden=!transport||!online;
@@ -360,6 +374,7 @@ async function changeAccount(nextAccount,cloud=null,firstPage=null){
       }
       await writeLibrary(db,lastLibraryKey,JSON.stringify({key,account}));
       transport=cloud;
+      if(cloud)reconnectingCloud=false;
       if(!account)status('已保存到此浏览器');
       showConnection(account?(cloudReadOnly?'已连接 iCloud，可查看文档。':'已登录 Apple 账号。'):'尚未登录 Apple 账号。');
       if(cloud)void refreshTrial();
@@ -369,6 +384,7 @@ async function changeAccount(nextAccount,cloud=null,firstPage=null){
   });
 }
 function requireSignIn(text,reconnect=true){
+  reconnectingCloud=reconnect&&(!!account||reconnectingCloud);
   authGeneration++;
   sessionVault?.clear(cloudSessionId);
   cloudSessionId=undefined;
@@ -985,7 +1001,9 @@ function openAccount(){
     return;
   }
   showConnection(transport?(cloudReadOnly?'已连接 iCloud，可查看文档。':'已登录 Apple 账号。'):
-    (cloudReadOnly?'连接 Apple 账号，查看 iCloud 文档。':'使用 Apple 账号读取和同步文档。'));
+    account||reconnectingCloud?'请重新登录，继续使用 iCloud 文档库。':
+    cloudReadOnly?'登录后打开 iCloud 文档库。本机文档会保留。':
+      '登录后打开 iCloud 文档库并同步改动。本机文档会保留。');
   if(navigator.onLine)setupCloud().catch(()=>showConnection('暂时无法连接 iCloud，请稍后重试。'));
 }
 function objectStatus(text,canSignIn=false){
@@ -1914,7 +1932,7 @@ let tabItemTitle='', restoredLibraryTitle='';
 function updateTabTitle(){
   const app=document.documentElement.lang==='en'?'Fei Notes':'飞记';
   const title=tabItemTitle||restoredLibraryTitle;
-  document.title=title?title+' · '+app:app;
+  document.title=title?title+' · '+app:app+' · Beta';
 }
 function applyLanguage(language){
   const lang=language==='zh'?'zh-CN':language;
@@ -1927,7 +1945,7 @@ function applyLanguage(language){
   }
   authorization?.refreshLabel();
   status(saveStatusText,saveStatusPhase);
-  $('cloud-status').textContent=cloudText(navigator.onLine?connectionText:'当前离线，请联网后重新连接 iCloud。');
+  updateCloudDialogCopy();
   updateConnectionState();
 }
 function printDocument(html){
@@ -1969,11 +1987,19 @@ window.addEventListener('feinotes',({detail:{type,data}})=>{
     if(account)status('iCloud 离线缓存','offline');
     else status('已保存到此浏览器');
     updateConnectionState();
-    const loading=$('loading'),restoring=restoreCloud();
-    if(restoring&&loading){
-      $('loading-label').textContent=cloudText('正在打开文档库…');
-      void restoring.finally(()=>loading.remove());
-    }else loading?.remove();
+    $('loading')?.remove();
+    const restoring=restoreCloud();
+    if(restoringAtStartup){
+      if(restoring)status('正在连接 iCloud…','saving');
+      void Promise.resolve(restoring).finally(()=>{
+        restoringAtStartup=false;
+        wasm.set_write_access(canEdit());
+        if(!transport&&!account){
+          status(navigator.onLine?'已保存到此浏览器':'离线 · 已保存到此浏览器',navigator.onLine?'saved':'offline');
+          if(!writer)message('文档库已在另一个标签页打开。此标签页可以查看文档。');
+        }
+      });
+    }
     if(pendingObject)queueMicrotask(openPendingObject);
   }
   else if(type==='tab-item-title'){tabItemTitle=data;updateTabTitle();}
@@ -2168,11 +2194,13 @@ try{
     const last=demo?'':await readLibrary(db,lastLibraryKey);
     if(last){
       const previous=JSON.parse(last);
+      reconnectingCloud=!!previous.account;
       if(!cloudReadOnly||!previous.account){key=previous.key;account=previous.account;}
     }
   }
+  restoringAtStartup=navigator.onLine&&!!sessionVault?.read();
   useLock(await acquire(key));
-  if(!writer)message('文档库已在另一个标签页打开。此标签页可以查看文档。');
+  if(!writer&&!restoringAtStartup)message('文档库已在另一个标签页打开。此标签页可以查看文档。');
   let state=await readLibrary(db,key);
   if(recovery&&!state)throw new Error('恢复的文档库数据不可用。');
   let preferences=recovery?.preferences||'';
