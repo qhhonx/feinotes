@@ -1,7 +1,7 @@
 import {invitationAppURL,invitationFromFragment} from './invitation-link.mjs';
 import * as wasm from './wasm/feinotes.js';
 import {loadWorkspaceEngine} from './workspace-engine.js';
-import {openDatabase,readLibrary,writeLibrary,saveRestoredLibrary,listRestoredLibraries,bytesB64,b64Bytes} from './storage.js';
+import {openDatabase,readLibrary,writeLibrary,saveRestoredLibrary,listRestoredLibraries,bytesB64} from './storage.js';
 import {loadCloudKit,createPrivateTransport,isExpiredSession,isProductionLibrary,parseInvitation} from './cloudkit.js';
 import {AppleSignIn} from './cloud-auth.js';
 import {createCloudSessionVault,sessionScope} from './cloud-session.js';
@@ -135,14 +135,11 @@ let boardClipboardMessage = '';
 let attachmentRequest;
 let attachmentRead;
 const attachmentPreview=createAttachmentPreview($('attachment-preview'));
-let closePrintFrame;
 let membersRequest, membersVersion=0, backupVersion=0;
 let leaveShareRequest;
 let verifiedBackup;
 let libraryBackup;
 const demoInvitation='https://feinotes.app/share/?c=0feinotes-demo';
-const markdownExt=/\.(md|mdown|markdown|mark|txt)$/i;
-const xmlExt=/\.xml$/i;
 const libraryScope = new URL('.',location.href).pathname + (sharedConflictPreview?'share-conflict-demo:':sharedEditPreview?'shared-edit-demo:':ownedDemo?'owned-demo:':demo?'demo:':'');
 const preferencesKey = 'feinotes:appearance:' + libraryScope + (restoredWorkspace?'restored:'+restoredId:'');
 const sharedReloadKey = 'feinotes:shared-reload:' + libraryScope;
@@ -359,7 +356,7 @@ async function changeAccount(nextAccount,cloud=null,firstPage=null){
         syncTime=nextAccount?await readSyncTime(nextKey):'';
         if(revision!==epoch)return;
         showShared=!!nextAccount&&wasm.shared_reconnect_waiting();
-        const destination=!switchLock&&showShared?sharedReturn:null;
+        const destination=showShared&&sharedReturn?.key===nextKey?sharedReturn:null;
         wasm.replace_library(raw||'');
         sharedReturn=destination;
         replaced=true;
@@ -406,7 +403,7 @@ function requireSignIn(text,reconnect=true){
   if(reconnect&&$('settings').open)setupCloud().catch(fail);
 }
 function resetShared(rememberDestination=false){
-  closePrintFrame?.();
+  wasm?.cancel_web_print?.();
   clearPresence();
   if(attachmentPreview.isShared())attachmentPreview.close();
   closeShareMembers();
@@ -451,7 +448,9 @@ function sharedReloadTarget(){
     sessionStorage.removeItem(sharedReloadKey);
     if(saved)target=JSON.parse(saved);
   }catch{return;}
-  if(account&&target?.key===key&&typeof target.route==='string'&&sharedRoutePattern.test(target.route))return target;
+  if(typeof target?.key!=='string'||typeof target.route!=='string'||!sharedRoutePattern.test(target.route))return;
+  // Read-only startup uses a local library until CloudKit verifies the session and its owner.
+  if(account?target.key===key:cloudReadOnly&&target.key.startsWith('cloud-read-only:')&&sessionVault?.read())return target;
 }
 const sharedScopeKey=({owner,root,folder,owned})=>JSON.stringify([owner,root,folder,owned===true]);
 const sharedScopeList=scopes=>JSON.stringify(scopes.map(sharedScopeKey).sort());
@@ -963,7 +962,7 @@ function setupCloud({restoreOnly=false}={}){
       if($('invitation').open){
         $('settings').close();
         if(checkInvitationAfterSignIn)void inspectInvitation();
-        else $('invitation-status').textContent='已连接 iCloud，请检查邀请。';
+        else if(!$('invitation-status').textContent)$('invitation-status').textContent='已连接 iCloud，请检查邀请。';
       }
       if(showShared){
         const target=sharedReturn;
@@ -1650,22 +1649,36 @@ restoreConfirm.onclick=async()=>{
   }catch{restoreStatus.textContent='无法保存恢复的文档库，请检查浏览器的可用存储空间后重试。';}
   finally{restoreSaving=false;restoreConfirm.disabled=restoreCancel.disabled=false;}
 };
-function selectImport(data){
+async function selectImport(data){
   if(!canEdit()){message('当前文档库为只读，无法导入。');return;}
   if(importing)return;
   const {kind,parent}=JSON.parse(data);
   const directory=kind==='folder'||kind==='quiet-library';
+  const accept=kind==='xml'?'.xml':kind==='markdown'?'.md,.mdown,.markdown,.mark,.txt':'.md,.mdown,.markdown,.mark,.txt,.xml';
   const input=$(directory?'import-folder':'import-files');
-  input.value='';
-  if(!directory)input.accept=kind==='xml'?'.xml':kind==='markdown'?'.md,.mdown,.markdown,.mark,.txt':'.md,.mdown,.markdown,.mark,.txt,.xml';
-  importRequest={parent,directory,epoch,input,kind};
+  const request={parent,directory,epoch,kind};
+  importRequest=request;
   message('');
-  try{input.showPicker();}
-  catch(error){
-    if(error.name==='NotAllowedError'){input.click();return;}
+  let files;
+  try{files=await wasm.pick_browser_import(accept,directory,input);}
+  catch{
+    if(importRequest!==request)return;
     importRequest=null;
-    message('无法打开文件选择窗口，请重试。');
+    if(request.epoch===epoch&&canEdit())message('无法打开文件选择窗口，请重试。');
+    return;
   }
+  if(importRequest!==request)return;
+  importRequest=null;
+  if(!files.length||importing||request.epoch!==epoch||!canEdit())return;
+  if(kind==='quiet-library'){await migrateQuietLibrary(files,request);return;}
+  const available=new Map();
+  for(const file of files){
+    const path=directory?file.webkitRelativePath:file.name;
+    if(path&&(!directory||!path.split('/').slice(1).some((segment,index)=>hiddenImportPart(segment,index)))){
+      available.set(path,file);
+    }
+  }
+  await importDocuments(available,request);
 }
 async function migrateQuietLibrary(files,request){
   const available=new Map();
@@ -1717,31 +1730,16 @@ async function migrateQuietLibrary(files,request){
     if(!error?.localSaveFailed&&epoch===request.epoch)message('无法读取所选文件夹，请重试。');
   }finally{importing=false;}
 }
-async function importSelection(event){
-  const input=event.currentTarget;
-  const request=importRequest;
-  importRequest=null;
-  if(importing||request?.input!==input||request.epoch!==epoch||!canEdit())return;
-  if(request.kind==='quiet-library'){
-    const files=Array.from(input.files);
-    input.value='';
-    await migrateQuietLibrary(files,request);
-    return;
-  }
-  const available=new Map();
-  for(const file of input.files){
-    const path=request.directory?file.webkitRelativePath:file.name;
-    if(!path)continue;
-    if(!request.directory||!path.split('/').slice(1).some(segment=>segment.startsWith('.')||['node_modules','target'].includes(segment))){
-      available.set(path,file);
-    }
-  }
-  input.value='';
-  await importDocuments(available,request);
+function hiddenImportPart(segment,index){
+  return ['node_modules','target'].includes(segment)||(segment.startsWith('.')&&!(index===0&&segment==='.assets'));
 }
 async function importDocuments(available,request){
   if(!canEdit()||request.epoch!==epoch)return;
-  const documents=[...available].filter(([,file])=>(request.kind!=='xml'&&markdownExt.test(file.name))||(request.kind!=='markdown'&&xmlExt.test(file.name)));
+  const documents=[...available].filter(([path,file])=>{
+    if(path.split('/').slice(1).some(segment=>segment.startsWith('.')))return false;
+    const kind=wasm.browser_import_kind(file.name);
+    return (kind==='markdown'&&request.kind!=='xml')||(kind==='xml'&&request.kind!=='markdown');
+  });
   if(!documents.length){message('请选择 Markdown、文本或 DocxXML 文档。');return;}
   if(documents.length>2000){message('一次最多导入 2,000 份文档。');return;}
   importing=true;
@@ -1763,7 +1761,7 @@ async function importDocuments(available,request){
     const assets=Object.create(null);
     for(const path of paths){
       const file=available.get(path);
-      if(!file||!file.size||file.size>budget)continue;
+      if(!file||file.size>budget)continue;
       try{
         assets[path]=bytesB64(new Uint8Array(await file.arrayBuffer()));
         budget-=file.size;
@@ -1787,46 +1785,20 @@ async function importDocuments(available,request){
     if(epoch===request.epoch&&!error?.localSaveFailed)message(String(error).includes('composition-pending')?'请先完成当前的文字输入，再导入。':'导入未完成，请检查文件和目标文件夹后重试。');
   }finally{importing=false;}
 }
-for(const input of [$('import-files'),$('import-folder')]){
-  input.addEventListener('change',importSelection);
-  input.addEventListener('cancel',()=>{if(importRequest?.input===input)importRequest=null;});
-}
-const dropDialog=$('drop-import');
-let pendingDrop;
 function dropDestination(event){
   if(!ready||!canEdit()||importing||document.querySelector('dialog[open]'))return null;
   const destination=wasm.document_drop_destination(event.offsetX,event.offsetY);
   return destination?JSON.parse(destination):null;
-}
-async function collectDroppedFiles(entries,request){
-  const available=new Map();
-  async function visit(entry,path){
-    if(request.epoch!==epoch||!canEdit())return;
-    if(entry.isDirectory){
-      const reader=entry.createReader();
-      while(request.epoch===epoch&&canEdit()){
-        const children=await new Promise((resolve,reject)=>reader.readEntries(resolve,reject));
-        if(!children.length)break;
-        for(const child of children){
-          if(child.name.startsWith('.')||['node_modules','target'].includes(child.name))continue;
-          await visit(child,path+'/'+child.name);
-        }
-      }
-      return;
-    }
-    const file=entry instanceof File?entry:await new Promise((resolve,reject)=>entry.file(resolve,reject));
-    if(available.has(path))throw new Error('duplicate-drop-path');
-    available.set(path,file);
-  }
-  for(const entry of entries)await visit(entry,entry.name);
-  return available;
 }
 async function importDrop(entries,request){
   if(importing||!canEdit()||request.epoch!==epoch)return;
   importing=true;
   message('正在读取拖入的文件…');
   try{
-    await importDocuments(await collectDroppedFiles(entries,request),request);
+    const files=await wasm.read_browser_drop(entries,{entries:Infinity,depth:Infinity},
+      (name,depth)=>depth>0&&hiddenImportPart(name,depth-1),
+      ()=>request.epoch===epoch&&canEdit());
+    await importDocuments(new Map(files),request);
   }catch(error){
     if(request.epoch===epoch)message(error.message==='duplicate-drop-path'?
       '拖入的文件中有重复路径，请分开导入。':'无法读取拖入的文件，请重试。');
@@ -1847,24 +1819,13 @@ document.addEventListener('drop',event=>{
   let destination;
   try{destination=dropDestination(event);}catch{return;}
   if(!destination)return;
-  // Browser file entries can only be captured while the drop event is running.
-  const transfer=event.dataTransfer;
-  const entries=Array.from(transfer.items).filter(item=>item.kind==='file')
-    .map(item=>item.webkitGetAsEntry?.()??item.getAsFile()).filter(Boolean);
-  const sources=entries.length?entries:Array.from(transfer.files);
+  const sources=wasm.capture_browser_drop(event.dataTransfer);
   if(!sources.length)return;
   const request={parent:destination.parent,kind:'documents',directory:sources.some(entry=>entry.isDirectory),epoch,open:false};
   if(destination.confirm){
-    pendingDrop={sources,request};
-    $('drop-import-destination').textContent='将拖入的文档导入「'+destination.title+'」。';
-    dropDialog.showModal();
+    wasm.confirm_browser_drop(event.offsetX,event.offsetY,request.parent,sources.length,
+      ()=>queueMicrotask(()=>void importDrop(sources,request)));
   }else void importDrop(sources,request);
-});
-dropDialog.addEventListener('close',()=>{pendingDrop=null;});
-$('drop-import-confirm').addEventListener('click',()=>{
-  const selection=pendingDrop;
-  dropDialog.close();
-  if(selection)void importDrop(selection.sources,selection.request);
 });
 const boardPictures=$('board-pictures');
 boardPictures.addEventListener('cancel',()=>{boardPictureRequest=null;});
@@ -1948,37 +1909,6 @@ function applyLanguage(language){
   updateCloudDialogCopy();
   updateConnectionState();
 }
-function printDocument(html){
-  closePrintFrame?.();
-  const frame=document.createElement('iframe');
-  frame.setAttribute('sandbox','allow-same-origin allow-modals');
-  frame.setAttribute('aria-hidden','true');
-  frame.tabIndex=-1;
-  Object.assign(frame.style,{position:'fixed',top:'0',left:'-9999px',width:'668px',height:'1000px',border:'0'});
-  const errorText=()=>document.documentElement.lang.startsWith('en')?'Unable to prepare the document for printing.':'无法准备打印，请重试。';
-  const close=()=>{
-    clearTimeout(timeout);
-    frame.remove();
-    if(closePrintFrame===close)closePrintFrame=undefined;
-  };
-  const timeout=setTimeout(()=>{close();message(errorText(),'error');},20000);
-  closePrintFrame=close;
-  frame.addEventListener('load',async()=>{
-    try{
-      const page=frame.contentDocument, target=frame.contentWindow;
-      if(!page||!target||!page.querySelector('h1.title'))throw new Error('Missing print document');
-      await page.fonts.ready;
-      if(closePrintFrame!==close)return;
-      clearTimeout(timeout);
-      target.addEventListener('afterprint',close,{once:true});
-      target.print();
-    }catch{
-      if(closePrintFrame===close){close();message(errorText(),'error');}
-    }
-  },{once:true});
-  frame.srcdoc=html;
-  document.body.append(frame);
-}
 
 window.addEventListener('feinotes',({detail:{type,data}})=>{
   if(type==='ready'){
@@ -2001,6 +1931,10 @@ window.addEventListener('feinotes',({detail:{type,data}})=>{
       });
     }
     if(pendingObject)queueMicrotask(openPendingObject);
+    if(incomingInvitation)queueMicrotask(()=>{
+      showInvitation(incomingInvitation);
+      void inspectInvitation();
+    });
   }
   else if(type==='tab-item-title'){tabItemTitle=data;updateTabTitle();}
   else if(type==='changed'&&canEdit())scheduleSave();
@@ -2037,7 +1971,7 @@ window.addEventListener('feinotes',({detail:{type,data}})=>{
   });
   else if(type==='cancel-shared-return')sharedReturn=null;
   else if(type==='shared-reload-ready'){
-    if(data==='1'&&account&&reloadDestination?.key===key)sharedReturn=reloadDestination;
+    if(data==='1')sharedReturn=reloadDestination;
     reloadDestination=null;
   }
   else if(type==='sync')queueMicrotask(syncNow);
@@ -2064,18 +1998,12 @@ window.addEventListener('feinotes',({detail:{type,data}})=>{
   }
   else if(type==='preview-attachment')attachmentPreview.show(JSON.parse(data));
   else if(type==='request-cloud-attachment')queueMicrotask(()=>void requestCloudAttachment(JSON.parse(data)));
-  else if(type==='print-document')printDocument(data);
-  else if(type==='close-print-document')closePrintFrame?.();
   else if(type==='board-clipboard-feedback'){
     if(data || $('message').textContent===boardClipboardMessage)message(data);
     boardClipboardMessage=data;
   }
   else if(type==='download'){const {name,content,mime}=JSON.parse(data);download(name,content,mime);}
   else if(type==='download-binary'){const {name,bytes,mime}=data;download(name,bytes,mime);}
-  else if(type==='download-attachment'){
-    const {name,content}=JSON.parse(data);
-    download(name,b64Bytes(content),'application/octet-stream');
-  }
   else if(type==='preferences'){
     applyAppearance(data);
     const {language,english}=JSON.parse(data);
@@ -2227,10 +2155,6 @@ try{
     showConnection('请登录 Apple 账号恢复 iCloud 同步。');
   }
   if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(console.warn);
-  if(incomingInvitation){
-    showInvitation(incomingInvitation);
-    void inspectInvitation();
-  }
 }catch(e){
   if($('loading')){
     $('loading').dataset.error='';
