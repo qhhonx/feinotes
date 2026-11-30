@@ -1,6 +1,6 @@
 import {cloudInvitationURL} from './invitation-link.mjs';
 import {b64Bytes,bytesB64} from './storage.js';
-import {createPresenceReader} from './shared-presence.js';
+import {createPresenceReader,createRecordAuthorReader,displayName} from './shared-presence.js';
 import {commitSharedEdits,retentionFence} from './shared-write.js';
 let loadingSDK;
 export function loadCloudKit() {
@@ -55,6 +55,7 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
   const shareCursors=new Map();
   const shareBodies=new Map();
   const shareTitles=new Map();
+  const authorDirectories=new Map();
   const sharePermissions=new Map();
   // Keep recently opened bodies available without keeping every visited share
   // in memory. The workspace retains its own pending edits independently.
@@ -210,7 +211,7 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
     const zones=(await acceptedSharedZones(container,guard,transport.timeoutMs))
       .filter(zone=>!leftSharedZones.has(zoneKey(zone.zoneID)));
     allowedSharedZones=new Set(zones.map(zone=>zoneKey(zone.zoneID)));
-    for(const cache of [shareCursors,shareBodies,shareTitles,sharePermissions]){
+    for(const cache of [shareCursors,shareBodies,shareTitles,sharePermissions,authorDirectories]){
       for(const key of cache.keys())if(key.startsWith('shared:')&&!allowedSharedZones.has(key.slice(7)))cache.delete(key);
     }
     return zones;
@@ -261,9 +262,27 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
       title=shareTitles.get(key)??'';
     }
     const selection=lazyBodies?{notes:new Set(requested),assetPaths,saved:shareBodies.get(key)??new Map(),active}:null;
+    const authors=createRecordAuthorReader({
+      root:scope.root,owner:id.ownerRecordName,owned:scope.owned,active,async readNames(){
+        const cached=authorDirectories.get(key);
+        if(cached&&cached.until>performance.now())return cached.names;
+        try{
+          const share=await access.share();
+          const names=new Map((share.participants??[]).filter(member=>
+            member?.userIdentity?.userRecordName&&(member.type==='OWNER'||member.acceptanceStatus==='ACCEPTED'))
+            .map(member=>[member.userIdentity.userRecordName,displayName(member)]));
+          authorDirectories.set(key,{names,until:performance.now()+15000});
+          return names;
+        }catch(error){
+          if(!active()||isExpiredSession(error))throw error;
+          return new Map();
+        }
+      }
+    });
     const room=await readShareZone(transport,scope,(cursor)=>{
       if(cursor)shareCursors.set(key,cursor);else shareCursors.delete(key);
-    },selection);
+    },selection,authors.read);
+    if(transport.owner&&room.edits.some(edit=>edit.author))room.local_author=await authors.identity(transport.owner);
     if(!active())throw new Error('共享访问已变更，请刷新后重试');
     if(lazyBodies){
       room.listing=title;
@@ -334,7 +353,7 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
     }
     ownedSharedZones=new Map(result.map(({root,folder})=>[sharedZoneName(root,folder),owner]));
     const keys=new Set(result.map(({root,folder})=>'private:'+zoneKey({zoneName:sharedZoneName(root,folder),ownerRecordName:owner})));
-    for(const cache of [shareCursors,shareBodies,shareTitles,sharePermissions]){
+    for(const cache of [shareCursors,shareBodies,shareTitles,sharePermissions,authorDirectories]){
       for(const key of cache.keys())if(key.startsWith('private:')&&!keys.has(key))cache.delete(key);
     }
     return result;
@@ -626,7 +645,7 @@ function validateSharedRecord(result,matches){
   if(record.zoneID&&!matches(record.zoneID))throw new Error('CloudKit 共享记录归属不一致');
   return record;
 }
-async function readShareZone(transport,{zoneID,root,folder,owner=zoneID.ownerRecordName,owned=false},rememberCursor,selection){
+async function readShareZone(transport,{zoneID,root,folder,owner=zoneID.ownerRecordName,owned=false},rememberCursor,selection,recordAuthor){
   const db=owned?transport.db:transport.container.sharedCloudDatabase;
   const matches=id=>owned?ownedZone(id,zoneID.zoneName,owner):zoneKey(id)===zoneKey(zoneID);
   const {records,cursor,generation}=await sharedRecordInventory(transport,db,zoneID,matches,root,folder);
@@ -649,7 +668,12 @@ async function readShareZone(transport,{zoneID,root,folder,owner=zoneID.ownerRec
   for(let i=0;i<needed.length;i+=4){
     if(!transport.guard()||selection&&!selection.active())throw new Error('账号或共享访问已变化，本次同步已取消');
     const page=needed.slice(i,i+4);
-    const batch=await Promise.all(page.map(record=>transport.download(record,true)));
+    const batch=await Promise.all(page.map(async record=>{
+      const edit=await transport.download(record,true);
+      if(edit.note===catalogueScope||edit.note===assetScope)return edit;
+      const author=await recordAuthor(record);
+      return author?{...edit,author}:edit;
+    }));
     size+=batch.reduce((total,edit)=>total+edit.data.length,0);
     if(size>64*1024*1024)throw new Error('共享记录区超出预览容量');
     edits.push(...batch);

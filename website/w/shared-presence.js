@@ -53,11 +53,36 @@ function activity(record, account, note) {
   }catch{}
 }
 
-function displayName(member) {
+export function displayName(member) {
   const name = [member.userIdentity.nameComponents?.givenName,member.userIdentity.nameComponents?.familyName]
     .filter(part=>typeof part==='string').join(' ').trim();
   if(!name||/[@\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(name))return '';
   return [...segments.segment(name.slice(0,512))].slice(0,20).map(item=>item.segment).join('');
+}
+
+// Use the CloudKit creator and modifier together. Only share-scoped IDs
+// and display names are handed to the editor or kept in its offline cache.
+export function createRecordAuthorReader({root,owner,owned,active,readNames}) {
+  const encode=new TextEncoder();
+  const hash=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',encode.encode(value))),
+    byte=>byte.toString(16).padStart(2,'0')).join('');
+  const keys=new Map();
+  function identity(account) {
+    if(!keys.has(account))keys.set(account,(async()=>(await hash(root+':'+await hash(account))).slice(0,32))());
+    return keys.get(account);
+  }
+  const accountFor=recordName=>recordName==='_defaultOwner'&&owned?owner:recordName;
+  let directory;
+  async function read(record) {
+    const creator=accountFor(record.created?.userRecordName);
+    const modifier=accountFor(record.modified?.userRecordName);
+    if(!active()||typeof creator!=='string'||!creator||creator==='_defaultOwner'||creator!==modifier)return;
+    directory??=Promise.resolve().then(readNames);
+    const id=await identity(creator);
+    const name=(await directory).get(creator)||null;
+    if(active())return {id,name,owner:creator===owner};
+  }
+  return {identity,read};
 }
 
 // Only the display name and native selection payload reach the editor.
