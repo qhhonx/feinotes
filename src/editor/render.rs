@@ -1294,6 +1294,7 @@ pub(super) const TOP: Env = Env { depth: 0, cell: false, color: None, in_callout
 unsafe extern "C" {
     fn fei_ios_editor_top_inset() -> f32;
     fn fei_ios_editor_bottom_inset() -> f32;
+    fn fei_ios_handoff_reading_inset() -> f32;
 }
 
 pub(super) fn editor_chrome_insets() -> (f32, f32) {
@@ -1334,6 +1335,7 @@ impl Editor {
         (self.core.generation, seed, keys[0], links, chrome_bottom.to_bits(), &nonces).hash(&mut fh);
         let frame_key = fh.finish();
         if self.items_key == Some(frame_key) {
+            self.apply_handoff_scroll();
             return;
         }
         self.items_key = Some(frame_key);
@@ -1399,6 +1401,7 @@ impl Editor {
         }
         self.items = items;
         self.item_keys = keys;
+        self.apply_handoff_scroll();
     }
 
     #[cfg(target_os = "ios")]
@@ -1447,6 +1450,23 @@ impl Editor {
             return Some(0);
         }
         super::grid::item_containing(&self.items, &self.core.doc.blocks, id)
+    }
+
+    fn apply_handoff_scroll(&mut self) {
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        if let Some((block, row)) = self.handoff_scroll {
+            #[cfg(target_os = "ios")]
+            let inset = unsafe { fei_ios_handoff_reading_inset() };
+            #[cfg(target_os = "macos")]
+            let inset = 0.;
+            // A cold Handoff may reach the editor before UIKit attaches it
+            // to the document route and lays out the navigation bar.
+            if inset < 0. { return; }
+            self.handoff_scroll = None;
+            let item_ix = block.and_then(|block| self.item_of(block)).unwrap_or_else(|| row.min(self.items.len().saturating_sub(2)));
+            self.list.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
+            if inset > 0. { self.list.scroll_by(-px(inset + 12.)); }
+        }
     }
 
     fn render_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

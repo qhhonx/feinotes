@@ -466,6 +466,24 @@ private func manageShare(_ request: ShareRequest, revision: UInt64, trace: Share
         guard access != .revoked || request.action == "inspectRoomAccess" else { throw ShareError.deniedLink }
         return ShareReply(scope: scope, verifiedAccess: access)
     }
+    if request.action == "resolveHandoffRoom" {
+        guard let scope = request.scope else { throw ShareError.invalid }
+        let share: CKShare
+        do { share = try await getShare(shareDatabase(container, scope), in: scope.zone()) }
+        catch where shareIsGone(error) { return ShareReply(scope: scope, verifiedAccess: .revoked) }
+        try checkCloudAccountRevision(revision)
+        #if FEI_CLOUD_QA
+        let channel = request.accessChannel ?? Bundle.main.object(forInfoDictionaryKey: "FeiLocalAcceptanceCloudChannel") as? String
+        if let channel,let type = share[CKShare.SystemFieldKey.shareType] as? String,
+           type.hasPrefix(qaShareType),type != qaShareType + channel {
+            return ShareReply(scope: scope, verifiedAccess: .revoked)
+        }
+        #endif
+        let access = scope.owner == nil ? ShareAccess.owner : participantAccess(share)
+        guard access != .revoked else { return ShareReply(scope: scope, verifiedAccess: .revoked) }
+        return ShareReply(scope: scope, title: share[CKShare.SystemFieldKey.title] as? String,
+            ownerName: scope.owner == nil ? nil : cloudShareDisplayName(share.owner.userIdentity), verifiedAccess: access)
+    }
     if request.action == "discoverOwned" || request.action == "discoverJoined" {
         let joined = request.action == "discoverJoined"
         let db = joined ? container.sharedCloudDatabase : container.privateCloudDatabase

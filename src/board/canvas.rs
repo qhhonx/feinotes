@@ -65,7 +65,7 @@ pub fn canvas_element(me: &BoardView, cx: &mut Context<BoardView>) -> impl IntoE
         // the first paint
         move |b, _window, cx| {
             bounds.set(b);
-            if let Some(e) = fit.upgrade() { e.update(cx, |v, cx| if !v.fitted { v.fitted = true; v.zoom_to_fit(cx) }); }
+            if let Some(e) = fit.upgrade() { e.update(cx, |v, cx| v.layout_viewport(cx)); }
             #[cfg(target_os = "ios")]
             return _window.insert_hitbox(b, HitboxBehavior::Normal);
         },
@@ -115,7 +115,7 @@ pub fn cursor(me: &BoardView) -> CursorStyle {
         Some(Gesture::Select(s)) if s.resize.is_some() => me.hover_cursor,
         Some(Gesture::Select(s)) if s.arrow_label => CursorStyle::ClosedHand,
         Some(Gesture::Select(s)) if s.dragged => CursorStyle::Arrow,
-        _ if me.space || me.app.active_tool.ty == ToolType::Hand => CursorStyle::OpenHand,
+        _ if me.view_only || me.space || me.app.active_tool.ty == ToolType::Hand => CursorStyle::OpenHand,
         _ => me.hover_cursor,
     }
 }
@@ -162,7 +162,7 @@ fn touch_drag(me: &mut BoardView, ev: &TouchDragEvent, hitbox: &Hitbox, window: 
             window.prevent_default();
             me.touch.active = true;
             me.touch.moved = false;
-            me.touch.double_tap_candidate = me.touch.tap.take().is_some_and(|(at, p)| at.elapsed().as_millis() <= 360 && (p - ev.position).magnitude() <= 22.)
+            me.touch.double_tap_candidate = !me.view_only && me.touch.tap.take().is_some_and(|(at, p)| at.elapsed().as_millis() <= 360 && (p - ev.position).magnitude() <= 22.)
                 && matches!(me.app.active_tool.ty, ToolType::Selection | ToolType::Lasso);
             if super::chrome::pop(cx).is_some() { super::chrome::set_pop(None, cx); }
             down(me, &MouseDownEvent { position: ev.position, click_count: 1, ..Default::default() }, window, cx);
@@ -196,16 +196,8 @@ fn touch_drag(me: &mut BoardView, ev: &TouchDragEvent, hitbox: &Hitbox, window: 
 }
 
 pub fn listeners(d: Stateful<Div>, cx: &mut Context<BoardView>) -> Stateful<Div> {
-    d.on_scroll(cx.listener(wheel))
-        .on_pinch(cx.listener(pinch))
-        .on_mouse_down(MouseButton::Left, cx.listener(down))
-        .on_mouse_down(MouseButton::Middle, cx.listener(down))
+    view_only_listeners(d, cx)
         .on_mouse_down(MouseButton::Right, cx.listener(right_down))
-        .on_mouse_move(cx.listener(moved))
-        .on_mouse_up(MouseButton::Left, cx.listener(up))
-        .on_mouse_up(MouseButton::Middle, cx.listener(up))
-        .on_mouse_up_out(MouseButton::Left, cx.listener(up))
-        .on_mouse_up_out(MouseButton::Middle, cx.listener(up))
         .on_drop(cx.listener(|me, paths: &ExternalPaths, window, cx| tools::image::drop_files(me, paths.paths().to_vec(), window, cx)))
         .on_key_down(cx.listener(|me, ev: &KeyDownEvent, window, cx| {
             // (a space typed in a field isn't panning)
@@ -225,6 +217,18 @@ pub fn listeners(d: Stateful<Div>, cx: &mut Context<BoardView>) -> Stateful<Div>
             let p = me.pointer;
             hover(me, p, Mods::of(&ev.modifiers), window, cx);
         }))
+}
+
+pub fn view_only_listeners(d: Stateful<Div>, cx: &mut Context<BoardView>) -> Stateful<Div> {
+    d.on_scroll(cx.listener(wheel))
+        .on_pinch(cx.listener(pinch))
+        .on_mouse_down(MouseButton::Left, cx.listener(down))
+        .on_mouse_down(MouseButton::Middle, cx.listener(down))
+        .on_mouse_move(cx.listener(moved))
+        .on_mouse_up(MouseButton::Left, cx.listener(up))
+        .on_mouse_up(MouseButton::Middle, cx.listener(up))
+        .on_mouse_up_out(MouseButton::Left, cx.listener(up))
+        .on_mouse_up_out(MouseButton::Middle, cx.listener(up))
 }
 
 /// `handleWheel`: GPUI's deltas point the other way from the DOM's.
@@ -272,7 +276,7 @@ fn down(me: &mut BoardView, ev: &MouseDownEvent, window: &mut Window, cx: &mut C
     if me.frame_name.is_some() { super::frame_name::end(me, cx); }
     if me.gesture.is_some() { return; }
     // panning: middle button, space, the hand tool
-    if ev.button == MouseButton::Middle || me.space || me.app.active_tool.ty == ToolType::Hand {
+    if me.view_only || ev.button == MouseButton::Middle || me.space || me.app.active_tool.ty == ToolType::Hand {
         let v = me.viewport();
         me.gesture = Some(Gesture::Pan { from: ev.position, scroll: (v.scroll_x, v.scroll_y) });
         cx.notify();

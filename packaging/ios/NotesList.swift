@@ -4,6 +4,8 @@ import UIKit
 final class FeiToastView: UIVisualEffectView {
     let message = UILabel()
     private let icon = UIImageView()
+    private let actionButton = UIButton(type: .system)
+    private var action: (() -> Void)?
 
     init(id: String) {
         super.init(effect: UIBlurEffect(style: .systemMaterial))
@@ -11,7 +13,10 @@ final class FeiToastView: UIVisualEffectView {
         message.adjustsFontForContentSizeCategory = true
         message.numberOfLines = 0
         icon.contentMode = .scaleAspectFit
-        let content = UIStackView(arrangedSubviews: [icon,message])
+        actionButton.isHidden = true
+        actionButton.addTarget(self,action: #selector(runAction),for: .touchUpInside)
+        actionButton.setContentCompressionResistancePriority(.required,for: .horizontal)
+        let content = UIStackView(arrangedSubviews: [icon,message,actionButton])
         content.alignment = .center
         content.spacing = 8
         content.translatesAutoresizingMaskIntoConstraints = false
@@ -55,14 +60,23 @@ final class FeiToastView: UIVisualEffectView {
         ])
     }
 
-    func update(_ text: String?,kind: String?,accent: UIColor) {
+    func update(_ text: String?,kind: String?,accent: UIColor,retry: String? = nil,action: (() -> Void)? = nil) {
         message.text = text
         accessibilityLabel = text
         isHidden = text == nil
         icon.image = UIImage(systemName: kind == "error" ? "exclamationmark.circle.fill"
             : kind == "success" ? "checkmark.circle.fill" : "info.circle.fill")
         icon.tintColor = kind == "error" ? .systemRed : accent
+        self.action = action
+        actionButton.setTitle(retry,for: .normal)
+        actionButton.isHidden = retry == nil
+        actionButton.tintColor = accent
+        isUserInteractionEnabled = retry != nil
+        isAccessibilityElement = retry == nil
+        message.isAccessibilityElement = retry != nil
     }
+
+    @objc private func runAction() { action?() }
 }
 import UIKit.UIGestureRecognizerSubclass
 

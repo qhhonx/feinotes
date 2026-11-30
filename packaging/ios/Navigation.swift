@@ -28,6 +28,8 @@ struct FeiNavigationState: Decodable, Equatable, Sendable {
     let sharing_toast: SharingToast?
     struct Notice: Decodable, Equatable, Sendable { let kind: String; let message: String }
     let editor_notice: Notice?
+    struct HandoffNotice: Decodable, Equatable, Sendable { let message: String; let retry: String? }
+    let handoff_notice: HandoffNotice?
     let folder_access: Bool
     let document_needs_attention: Bool
     let conflict_review: Bool
@@ -861,7 +863,8 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
 
     private func syncSharingToast() {
         let toast = state?.sharing_toast
-        let notice = state?.editor_notice
+        let handoff = state?.handoff_notice
+        let notice = handoff.map { FeiNavigationState.Notice(kind: "info", message: $0.message) } ?? state?.editor_notice
         guard let state,let kind = toast?.kind ?? notice?.kind,let message = toast?.message ?? notice?.message else {
             sharingToast.update(nil,kind: nil,accent: .tintColor)
             sharingToast.removeFromSuperview()
@@ -877,7 +880,9 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         } ?? container.safeAreaInsets.top
         let topInset = max(0,chrome - container.safeAreaInsets.top) + 8
         sharingToast.attach(to: container,bottomInset: documentSheet == nil ? nil : 68,topInset: topInset)
-        sharingToast.update(message,kind: kind,accent: (state.theme ?? .system).accentColor)
+        sharingToast.update(message,kind: kind,accent: (state.theme ?? .system).accentColor,retry: toast == nil ? handoff?.retry : nil) { [weak self] in
+            self?.send("retry-handoff")
+        }
         if let toast {
             if announcedSharingToast != toast.id { UIAccessibility.post(notification: .announcement,argument: message) }
             announcedSharingToast = toast.id

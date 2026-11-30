@@ -42,13 +42,14 @@ final class EditorScene: UIResponder, UIWindowSceneDelegate {
         #endif
         if let url = options.urlContexts.first?.url { EditorHost.receiveInvitation(url) }
         if let metadata = options.cloudKitShareMetadata,let url = metadata.share.url { EditorHost.receiveInvitation(url) }
-        for activity in options.userActivities { if let url = activity.webpageURL { EditorHost.receiveInvitation(url) } }
+        for activity in options.userActivities { self.scene(scene, continue: activity) }
     }
 
     func scene(_ scene: UIScene,openURLContexts contexts: Set<UIOpenURLContext>) {
         if let url = contexts.first?.url { EditorHost.receiveInvitation(url) }
     }
     func scene(_ scene: UIScene,continue userActivity: NSUserActivity) {
+        if FeiDocumentHandoff.continueActivity(userActivity) { return }
         if let url = userActivity.webpageURL { EditorHost.receiveInvitation(url) }
     }
     func windowScene(_ windowScene: UIWindowScene,userDidAcceptCloudKitShareWith metadata: CKShare.Metadata) {
@@ -56,12 +57,14 @@ final class EditorScene: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
+        FeiDocumentHandoff.setSceneWindow(window)
         gpui_ios_did_become_active(nil)
         fei_ios_presence_scene_active(true)
         FeiReminderNotifications.shared.refresh()
     }
 
     func sceneWillResignActive(_ scene: UIScene) {
+        FeiDocumentHandoff.setSceneWindow(nil)
         fei_ios_presence_scene_active(false)
         fei_ipad_flush()
         FeiReminderNotifications.shared.refresh()
@@ -377,6 +380,12 @@ final class EditorHost: FeiRouteController {
         let keyboardTop = parent.keyboardLayoutGuide.layoutFrame.minY
         let bottom = min(keyboardTop,safe.maxY) - (editorToolbarHeight?.constant ?? 0)
         return UIEdgeInsets(top: max(0,safe.minY-frame.frame.minY),left: 0,bottom: max(0,frame.frame.maxY-bottom),right: 0)
+    }
+    var handoffReadingInset: Float {
+        guard toolbarState?.kind == "note",let frame = editorView,!frame.isHidden,frame.window != nil,
+              let parent = frame.superview,frame.bounds.height > 0,parent.safeAreaLayoutGuide.layoutFrame.height > 0,
+              editorOverlapsChrome == shouldOverlapChrome else { return -1 }
+        return Float(editorChromeInsets.top)
     }
     func refreshEditorLayout() {
         guard let frameView = editorView,let parent = frameView.controller.parent as? FeiRouteController else { return }
@@ -732,6 +741,10 @@ func feiIOSEditorTopInset() -> Float { Float(EditorHost.active?.editorChromeInse
 @MainActor
 @_cdecl("fei_ios_editor_bottom_inset")
 func feiIOSEditorBottomInset() -> Float { Float(EditorHost.active?.editorChromeInsets.bottom ?? 0) }
+
+@MainActor
+@_cdecl("fei_ios_handoff_reading_inset")
+func feiIOSHandoffReadingInset() -> Float { EditorHost.active?.handoffReadingInset ?? -1 }
 
 private let editorFrameLog = OSLog(subsystem: "app.feinotes",category: "EditorPerformance")
 

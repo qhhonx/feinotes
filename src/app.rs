@@ -415,6 +415,8 @@ pub struct Rename {
 }
 
 pub struct Workspace {
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(crate) handoff: crate::handoff::Handoff,
     pub quick_note: bool,
     pub shortcut_recording: Option<String>,
     pub shortcut_strokes: Vec<String>,
@@ -989,6 +991,8 @@ impl Workspace {
             dirty_since: None,
             unsaved: false,
             after_save: None,
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            handoff: Default::default(),
             editor_sub: None,
             #[cfg(target_os = "ios")]
             mobile_editor_context: None,
@@ -1339,9 +1343,13 @@ impl Workspace {
                 let rejected = this.editor.clone().is_some_and(|ed| ed.update(cx, |e, cx| e.reject_read_only_edit(cx)));
                 let composing = this.editor.as_ref().is_some_and(|ed| ed.read(cx).marked.is_some());
                 if !rejected && !composing {
+                    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+                    this.handoff.edited();
                     if this.draft.is_some() { this.unsaved = true; this.materialize_draft(cx); }
                     this.sync_document(window, cx);
                     this.schedule_save(window, cx);
+                    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+                    cx.defer(|cx| crate::handoff::refresh(cx));
                 }
             }
             EditorEvent::Mode(reading) => this.set_mode(*reading, window, cx),
@@ -2936,6 +2944,8 @@ impl Render for Workspace {
         crate::design::menu::set_viewport(window);
         self.sidebar_window_active = window.is_window_active();
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        self.cancel_handoff_if_left();
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if self.view == View::Doc && self.preview.is_none() && self.is_shared() && window.is_window_active()
             && let Some(editor) = &self.editor
             && let Ok(displayed) = crate::cloud_sync::displayed_shared_updates(self.store.root(), &editor.read(cx).core.doc, cx)
@@ -3044,6 +3054,11 @@ impl Render for Workspace {
         let pref_menu = self.render_pref_menu(cx);
         let font_menu = self.render_font_menu(cx);
         let toast = self.render_toast(window);
+        #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+        let toast = self.handoff.notice().map(|(message, retry)| crate::ui::status_card_with_action(
+            ToastKind::Info, &message.into(), window, 1., retry.map(|retry| crate::ui::primary_button("retry-handoff", retry)
+                .on_click(cx.listener(|ws, _, window, cx| ws.retry_handoff(window, cx))).into_any_element())))
+            .or(toast);
         let forced_update = crate::update::prompt(window, cx);
         let mode_menu = self.render_mode_menu(cx);
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]

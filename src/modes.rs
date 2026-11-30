@@ -112,6 +112,24 @@ impl Workspace {
         self.set_mode_with_focus(reading, true, window, cx);
     }
 
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(crate) fn apply_handoff_mode(&mut self, reading: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading() != reading {
+            self.set_mode_with_focus(reading, false, window, cx);
+            if self.reading() != reading { return; }
+        }
+        // A sync refresh can update the document's metadata while the open
+        // editor still has the previous mode. Match both before restoring a caret.
+        let Some(editor) = &self.editor else { return; };
+        if self.is_shared() {
+            let paused = crate::cloud_sync::shared::editing_paused(&self.store, cx);
+            let writable = self.sharing_access(cx).is_some_and(|access| access.can_write());
+            editor.update(cx, |e, cx| e.set_shared_access(reading, paused, writable, cx));
+        } else {
+            editor.update(cx, |e, cx| e.set_read_only(reading, cx));
+        }
+    }
+
     #[cfg(target_os = "ios")]
     pub(crate) fn set_mode_from_navigation(&mut self, reading: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.set_mode_with_focus(reading, false, window, cx);

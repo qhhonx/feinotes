@@ -45,7 +45,7 @@ pub(crate) struct Scope {
 }
 
 impl Scope {
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         ensure!(uuid::Uuid::parse_str(&self.note)?.to_string() == self.note
             && self.owner.as_ref().is_none_or(|owner| !owner.is_empty() && owner.len() <= 256), "Invalid shared document");
         Ok(())
@@ -834,6 +834,26 @@ pub(crate) fn verify_room_access(personal: &Path, room: &Room) -> Result<Verifie
     let access = reply.verified_access.filter(|access| *access != Access::Revoked).context("Missing shared access")?;
     super::check_account_revision(revision)?;
     Ok(VerifiedRoomAccess { access, revision })
+}
+
+pub(crate) fn find_handoff_room(personal: &Path, key: &str, scope: &Scope) -> Result<Option<(Room, VerifiedRoomAccess)>> {
+    scope.validate()?;
+    let root = room_root(personal, &scope.note)?;
+    if root.join("shared-note-ended").exists() { return Ok(None); }
+    let revision = super::account_revision();
+    ensure!(account(personal)? == key, "Shared document belongs to another library");
+    let reply = Command::new(key, "resolveHandoffRoom", Some(scope))?.send()?;
+    ensure!(reply.scope.as_ref() == Some(scope), "CloudKit returned the wrong sharing scope");
+    let Some(access) = reply.verified_access.filter(|access| *access != Access::Revoked) else { return Ok(None); };
+    super::check_account_revision(revision)?;
+    let room = Room { scope: scope.clone(), title: reply.title.unwrap_or_default() };
+    if scope.owner.is_some() { stage_discovered_guest(personal, &room, reply.owner_name.as_deref())?; }
+    else { stage_discovered_owner(personal, &room)?; }
+    super::check_account_revision(revision)?;
+    if root.join("shared-note-ended").exists() { return Ok(None); }
+    ensure!(descriptor(&root)?.is_some_and(|saved| saved.scope == *scope) && account(&root)? == key,
+        "Shared document belongs to another library");
+    Ok(Some((room, VerifiedRoomAccess { access, revision })))
 }
 
 pub(crate) fn apply_verified_room_access(store: &crate::shared_store::SharedStore, verified: VerifiedRoomAccess, cx: &mut gpui::App) -> Result<()> {

@@ -229,6 +229,10 @@ impl Incoming {
     }
 
     pub fn push_urls(&self, urls: Vec<String>) {
+        #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+        for payload in urls.iter().filter_map(|url| url.strip_prefix("fei-handoff:")) {
+            crate::handoff::enqueue(payload);
+        }
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         {
             let mut invitations = self.1.borrow_mut(); let available = 8usize.saturating_sub(invitations.len());

@@ -218,6 +218,14 @@ impl Workspace {
         self.open_shared_item(room, target, source, window, cx);
     }
 
+    pub(crate) fn open_verified_handoff(&mut self, room: Room, target: String, access: shared::VerifiedRoomAccess,
+        action: impl FnOnce(&mut Workspace, &str, &mut Window, &mut Context<Workspace>) + 'static,
+        window: &mut Window, cx: &mut Context<Self>) {
+        let action: SharedAction = std::rc::Rc::new(std::cell::RefCell::new(Some(Box::new(action))));
+        let source = OpenSource { verified_access: Some(access), ..OpenSource::new(None, Some(action)) };
+        self.open_shared_item(room, target, source, window, cx);
+    }
+
     #[cfg(target_os = "ios")]
     pub(super) fn open_shared_room_for_action(&mut self, room: Room, action: SharedAction, window: &mut Window, cx: &mut Context<Self>) {
         let target = room.scope.note.clone();

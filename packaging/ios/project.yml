@@ -24,6 +24,7 @@ targets:
         CFBundleVersion: "49"
         CADisableMinimumFrameDurationOnPhone: true
         CKSharingSupported: true
+        NSUserActivityTypes: [app.feinotes.handoff.document]
         CFBundleURLTypes:
           - CFBundleURLName: app.feinotes.invitation
             CFBundleURLSchemes: [feinotes]
@@ -81,6 +82,7 @@ targets:
       - ../macos/CloudTrial.swift
       - ../macos/CloudSubscription.swift
       - ../macos/CloudSubscriptionSheet.swift
+      - ../macos/DocumentHandoff.swift
     dependencies:
       - framework: target/$(RUST_TARGET)/$(RUST_PROFILE)/libfei_notes_ipad.a
         embed: false

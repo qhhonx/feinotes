@@ -11,6 +11,8 @@ mod cloud_restore;
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
 mod cloud_sync;
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+mod handoff;
+#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
 mod cloud_subscription;
 #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
 #[path = "ipad_cloud.rs"]
@@ -272,6 +274,8 @@ pub(crate) fn start(existed: bool, scripted: bool, into: Option<&mut Window>, in
         }
     }
     if !in_shared_note() { incoming.deliver(cx); }
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    if !in_shared_note() { handoff::start(cx); }
     took
 }
 

@@ -339,6 +339,8 @@ pub struct Editor {
     /// 阅读位置: where to put the page once this document's rows are laid out
     /// (item index, offset in item). Applied by the next render, then dropped.
     pub restore_top: Option<(usize, f32)>,
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(super) handoff_scroll: Option<(Option<BlockId>, usize)>,
     _subs: Vec<Subscription>,
 }
 
@@ -585,6 +587,8 @@ impl Editor {
             diff_marks: None,
             info: Default::default(),
             restore_top: None,
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            handoff_scroll: None,
             cd,
             boards: Default::default(),
             datatables: Default::default(),
@@ -605,6 +609,84 @@ impl Editor {
     pub fn scroll_top(&self) -> Option<(usize, f32)> {
         let top = self.list.logical_scroll_top();
         (top.item_ix > 0 || top.offset_in_item > px(0.)).then(|| (top.item_ix, f32::from(top.offset_in_item)))
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(crate) fn handoff_position(&self, cx: &App) -> crate::handoff::Position {
+        use crate::handoff::{Anchor, Position};
+        if let Some((id, center, zoom)) = self.handoff_board_position(cx) {
+            return Position::Board { anchor: Anchor { pos: Pos::new(id, 0), row: self.item_of(id).unwrap_or(0) }, center, zoom, reading: self.read_only };
+        }
+        if !self.read_only {
+            let pos = self.handoff_core().sel.head;
+            return Position::Editing { anchor: Anchor { pos, row: self.item_of(pos.block).unwrap_or(0) } };
+        }
+        let last = self.items.len().saturating_sub(2);
+        let first = self.list.logical_scroll_top().item_ix.min(last);
+        let visible_top = self.list.viewport_bounds().top() + px(super::render::editor_chrome_insets().0);
+        let row = (first..=last).find(|&row| {
+            self.list.bounds_for_item(row).is_none_or(|bounds| bounds.bottom() > visible_top)
+        }).unwrap_or(first);
+        let mut id = TITLE;
+        if let Some(super::render::Item::Block { path, .. }) = self.items.get(row) {
+            let mut blocks = self.core.doc.blocks.as_slice();
+            for &index in path {
+                let Some(block) = blocks.get(index) else { break; };
+                id = block.id;
+                blocks = &block.children;
+            }
+        }
+        Position::Reading { anchor: Anchor { pos: Pos::new(id, 0), row } }
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(crate) fn handoff_document(&self) -> &Document {
+        &self.handoff_core().doc
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    fn handoff_core(&self) -> &Core {
+        #[cfg(target_os = "ios")]
+        if let Some(core) = &self.composition_start { return core; }
+        &self.core
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(crate) fn restore_handoff_position(&mut self, position: crate::handoff::Position, window: &mut Window, cx: &mut Context<Self>) -> &'static std::ffi::CStr {
+        use crate::handoff::Position;
+        let anchor = match position {
+            Position::Board { anchor, center, zoom, .. } => {
+                if self.restore_handoff_board(anchor.pos.block, center, zoom, window, cx) { return c"board"; }
+                anchor
+            }
+            Position::Reading { anchor } | Position::Editing { anchor } => anchor,
+        };
+        if self.board_block_open() { self.close_open_board(window, cx); }
+        let pos = anchor.pos;
+        let exists = pos.block == TITLE || self.core.path(pos.block).is_some();
+        let restored = if matches!(position, Position::Editing { .. }) && !self.read_only && exists {
+            self.core.sel = Selection::caret(pos);
+            self.core.clear_block_sel();
+            self.core.cell_sel = None;
+            self.core.break_coalescing();
+            self.core.fix_selection();
+            self.autoscroll = true;
+            self.restore_top = None;
+            self.reveal = None;
+            crate::gpui_compat::focus(window, &self.focus, cx);
+            self.restart_blink(window, cx);
+            c"editing"
+        } else {
+            self.autoscroll = false;
+            self.handoff_scroll = Some((exists.then_some(pos.block), anchor.row));
+            match position {
+                Position::Editing { .. } if self.read_only => c"reading, editor is read-only",
+                Position::Editing { .. } => c"reading, caret anchor unavailable",
+                _ => c"reading",
+            }
+        };
+        cx.notify();
+        restored
     }
 
     pub fn restart_blink(&mut self, window: &mut Window, cx: &mut Context<Self>) {

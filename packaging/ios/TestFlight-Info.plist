@@ -40,6 +40,10 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>CKSharingSupported</key>
 	<true/>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>app.feinotes.handoff.document</string>
+	</array>
 	<key>FeiPrivacyURL</key>
 	<string>https://feinotes.app/privacy/</string>
 	<key>FeiSupportURL</key>

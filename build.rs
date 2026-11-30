@@ -70,6 +70,7 @@ fn cloudkit_restore() {
     let subscription_sheet = "packaging/macos/CloudSubscriptionSheet.swift";
     let trial = "packaging/macos/CloudTrial.swift";
     let testflight_install = "packaging/macos/TestFlightInstall.swift";
+    let handoff = "packaging/macos/DocumentHandoff.swift";
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
         Ok("aarch64") => "arm64",
@@ -83,6 +84,7 @@ fn cloudkit_restore() {
     println!("cargo:rerun-if-changed={subscription_sheet}");
     println!("cargo:rerun-if-changed={trial}");
     println!("cargo:rerun-if-changed={testflight_install}");
+    println!("cargo:rerun-if-changed={handoff}");
     println!("cargo:rerun-if-env-changed=FEI_CLOUD_CONTAINER");
     println!("cargo:rerun-if-env-changed=FEI_CLOUD_ENVIRONMENT");
     println!("cargo:rerun-if-env-changed=FEI_BUNDLE_ID");
@@ -129,7 +131,7 @@ fn cloudkit_restore() {
         "swiftc", "-swift-version", "6", "-O", "-emit-library", "-module-name", "QuietCloudRestore",
         "-target", &format!("{arch}-apple-macos14.0"), "-module-cache-path", &out.join("swift-cache").to_string_lossy(),
         "-Xlinker", "-install_name", "-Xlinker", "@rpath/libQuietCloudRestore.dylib",
-        source, sync, share, subscription, subscription_sheet, trial, testflight_install,
+        source, sync, share, subscription, subscription_sheet, trial, testflight_install, handoff,
     ]).arg(config);
     if qa { command.arg("-DFEI_CLOUD_QA"); }
     if testflight { command.arg("-DFEI_TESTFLIGHT_BETA"); }

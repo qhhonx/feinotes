@@ -1542,14 +1542,31 @@ extern "C-unwind" fn on_system_wake(this: &AnyObject, _: Sel, _: *mut AnyObject)
     }
 }
 
-// Fei Notes: CloudKit invitation links can arrive as universal-link activities.
+// Fei Notes: forward Universal Links and the document Handoff activity.
 extern "C-unwind" fn continue_user_activity(this: &AnyObject, _: Sel, app: *mut AnyObject, activity: *mut AnyObject, _: *mut AnyObject) -> Bool {
     unsafe {
         if activity.is_null() { return Bool::NO; }
         let kind: *mut AnyObject = msg_send![activity, activityType];
         if kind.is_null() { return Bool::NO; }
         let kind: *const std::ffi::c_char = msg_send![kind, UTF8String];
-        if kind.is_null() || CStr::from_ptr(kind).to_bytes() != b"NSUserActivityTypeBrowsingWeb" { return Bool::NO; }
+        if kind.is_null() { return Bool::NO; }
+        let kind = CStr::from_ptr(kind).to_bytes();
+        if kind == b"app.feinotes.handoff.document" {
+            let info: *mut AnyObject = msg_send![activity, userInfo];
+            if info.is_null() { return Bool::NO; }
+            let key = NSString::from_str("feiDocument");
+            let value: *mut AnyObject = msg_send![info, objectForKey: &*key];
+            if value.is_null() { return Bool::NO; }
+            let is_string: Bool = msg_send![value, isKindOfClass: class!(NSString)];
+            if !is_string.as_bool() { return Bool::NO; }
+            let payload: *const std::ffi::c_char = msg_send![value, UTF8String];
+            if payload.is_null() { return Bool::NO; }
+            let Ok(payload) = CStr::from_ptr(payload).to_str() else { return Bool::NO; };
+            if payload.len() > 3000 { return Bool::NO; }
+            dispatch_open_urls(this, vec![format!("fei-handoff:{payload}")]);
+            return Bool::YES;
+        }
+        if kind != b"NSUserActivityTypeBrowsingWeb" { return Bool::NO; }
         let url: *mut AnyObject = msg_send![activity, webpageURL];
         if url.is_null() { return Bool::NO; }
         let urls: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: url];
@@ -1576,6 +1593,10 @@ extern "C-unwind" fn open_urls(this: &AnyObject, _: Sel, _: *mut AnyObject, urls
             })
             .collect::<Vec<_>>()
     };
+    dispatch_open_urls(this, urls);
+}
+
+fn dispatch_open_urls(this: &AnyObject, urls: Vec<String>) {
     let platform = unsafe { get_mac_platform(this) };
     let mut lock = platform.0.lock();
     if let Some(mut callback) = lock.open_urls.take() {

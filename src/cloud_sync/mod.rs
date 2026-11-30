@@ -423,6 +423,22 @@ pub(crate) fn account_is_current(root: &Path, cx: &App) -> bool {
         && !root.join("require-account-verification").exists()
 }
 
+pub(crate) fn handoff_version(root: &Path, id: &str, cx: &App) -> Option<loro::VersionVector> {
+    handoff_snapshot(root, id, cx).map(|doc| doc.state_vv())
+}
+
+pub(crate) fn handoff_snapshot(root: &Path, id: &str, cx: &App) -> Option<loro::LoroDoc> {
+    session(root, cx)?.journal.text_state(id).ok().flatten()
+}
+
+pub(crate) fn handoff_caret(doc: &loro::LoroDoc, pos: Pos) -> Option<loro::cursor::Cursor> {
+    content::anchor(doc, pos)
+}
+
+pub(crate) fn resolve_handoff_caret(root: &Path, id: &str, pos: Pos, cursor: &loro::cursor::Cursor, cx: &App) -> Option<Pos> {
+    content::resolve(&handoff_snapshot(root, id, cx)?, pos.block, cursor)
+}
+
 // The Swift bridge compared the current account with this personal session before exchanging
 // data. Serialize marker removal with the native account-change callback.
 fn complete_account_check(root: &Path, revision: u64) -> Result<()> {

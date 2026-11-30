@@ -624,6 +624,8 @@ final class EditorProbeTests: XCTestCase {
         app.launchEnvironment["FEI_NOTES_CLOUD_CHANNEL"] = "44ecb219-6dec-4b51-ae62-bcd575b86813"
         app.launchEnvironment["FEI_QA_FOLDER_TRANSITIONS"] = "1"
         app.launchEnvironment["FEI_QA_SYNC_BADGE"] = "1"
+        // Keep the seeded account stable while the simulator changes orientations.
+        app.launchEnvironment["FEI_QA_OFFLINE_INVITATION"] = "1"
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
 

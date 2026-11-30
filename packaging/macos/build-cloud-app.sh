@@ -202,13 +202,14 @@ info = {
     "CFBundleShortVersionString": version, "CFBundleVersion": build,
     "LSApplicationCategoryType": "public.app-category.productivity",
     "LSMinimumSystemVersion": "14.0", "NSHighResolutionCapable": True,
+    "NSUserActivityTypes": ["app.feinotes.handoff.document"],
     "CFBundleDocumentTypes": [{
         "CFBundleTypeName": "Markdown", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Alternate",
         "LSItemContentTypes": ["net.daringfireball.markdown"],
     }],
 }
 if bundle_id == "app.feinotes.mac":
-    info["NSUserActivityTypes"] = ["NSUserActivityTypeBrowsingWeb"]
+    info["NSUserActivityTypes"].append("NSUserActivityTypeBrowsingWeb")
     info["CFBundleURLTypes"] = [{"CFBundleURLName": "app.feinotes.invitation", "CFBundleTypeRole": "Viewer", "CFBundleURLSchemes": ["feinotes"]}]
 exempt = os.environ.get("FEI_EXPORT_EXEMPT", "")
 if exempt:

@@ -37,6 +37,10 @@ pub fn toast_el(kind: ToastKind, msg: &SharedString, t0: web_time::Instant, wind
 }
 
 pub(crate) fn status_card(kind: ToastKind, msg: &SharedString, window: &Window, opacity: f32) -> AnyElement {
+    status_card_with_action(kind, msg, window, opacity, None)
+}
+
+pub(crate) fn status_card_with_action(kind: ToastKind, msg: &SharedString, window: &Window, opacity: f32, action: Option<AnyElement>) -> AnyElement {
     let (fill, mark, mark_size) = match kind {
         ToastKind::Success => (theme::c(craft::old::G500), "check", 10.),
         ToastKind::Error => (Theme::danger(), "x", 10.),
@@ -69,7 +73,8 @@ pub(crate) fn status_card(kind: ToastKind, msg: &SharedString, window: &Window, 
                 .child(icon("circle-filled", 16., fill).absolute().top_0().left_0())
                 .child(icon(mark, mark_size, gpui::white())),
         )
-        .child(ui_text(crate::settings::label(msg)));
+        .child(ui_text(crate::settings::label(msg)))
+        .children(action.map(|action| div().ml(px(10.)).child(action)));
     deferred(
         anchored()
             .position_mode(AnchoredPositionMode::Window)

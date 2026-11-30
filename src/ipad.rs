@@ -152,6 +152,8 @@ fn open_editor(cx: &mut App) -> anyhow::Result<()> {
     })?;
     #[cfg(feature = "cloudkit-sync")]
     crate::ipad_session::resume_when_ready(cx);
+    #[cfg(feature = "cloudkit-sync")]
+    crate::handoff::start(cx);
     Ok(())
 }
 
@@ -279,6 +281,9 @@ fn listing_scope(workspace:&crate::app::Workspace) -> String { format!("{:?}|{:?
 struct NativeNotice { kind: &'static str, message: String }
 
 #[derive(serde::Serialize)]
+struct NativeHandoffNotice { message: &'static str, retry: Option<&'static str> }
+
+#[derive(serde::Serialize)]
 struct NavigationState {
     #[cfg(feature = "mobile-qa")]
     qa:Option<serde_json::Value>,
@@ -290,6 +295,7 @@ struct NavigationState {
     sharing_title:Option<&'static str>,
     sharing_toast:Option<crate::sharing::mobile::SharingToast>,
     editor_notice:Option<NativeNotice>,
+    handoff_notice:Option<NativeHandoffNotice>,
     folder_access:bool,
     document_needs_attention: bool,
     conflict_review: bool,
@@ -629,6 +635,7 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
         shared_sync: matches!(workspace.view, View::Doc | View::Folder).then(||settings::sync_status::shared(workspace,cx)).flatten(),
         document_needs_attention,
         sharing_toast: workspace.sharing.mobile_toast.clone(),
+        handoff_notice: workspace.handoff.notice().map(|(message, retry)| NativeHandoffNotice { message, retry }),
         editor_notice: matches!(kind, "note" | "history-preview").then(|| workspace.mobile_list_notice())
             .flatten().map(|(kind, message)| NativeNotice { kind, message: message.into() }),
         conflict_review: document_needs_attention && workspace.conflict_review.is_some(),
@@ -965,6 +972,7 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                             }
                         }
                         "receive-invitation" => { if let Some(link) = command.value.clone() { workspace.receive_invitation(link,window,cx); } }
+                        "retry-handoff" => workspace.retry_handoff(window,cx),
                         "new-shared-document" | "new-shared-board" | "new-shared-folder" if !workspace.library_switching && workspace.query(cx).is_empty()
                             && (command.scope.as_deref() == Some(listing_scope(workspace).as_str()) || command.scope.as_deref() == Some(crate::ipad_browser::scope(workspace,cx).as_str())) => {
                             let kind = match command.action.as_str() {

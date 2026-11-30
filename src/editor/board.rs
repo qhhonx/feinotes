@@ -102,20 +102,28 @@ impl Editor {
     }
 
     pub(super) fn open_board(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_open_board(cx) { self.open_board_view(id, false, window, cx); }
+    }
+
+    fn open_board_view(&mut self, id: BlockId, view_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(BlockKind::Board(bd)) = self.core.block(id).map(|b| b.kind.clone()) else { return };
-        if self.board_open() || !self.can_open_board(cx) { return; }
+        if self.board_open() || self.preview { return; }
         #[cfg(target_os = "ios")]
         {
             self.dismiss_touch_menu();
             gpui_mobile::hide_keyboard();
         }
-        let view = cx.new(|cx| BoardView::new(bd, self.library_root.clone(), window, cx));
+        let view = cx.new(|cx| {
+            let mut view = BoardView::new(bd, self.library_root.clone(), window, cx);
+            view.view_only = view_only;
+            view
+        });
         let sub = cx.subscribe_in(&view, window, move |e, view, ev: &BoardEvent, window, cx| {
             if !e.boards.open.as_ref().is_some_and(|(_, open, _)| open.entity_id() == view.entity_id()) { return; }
             match ev {
-                BoardEvent::Close => e.close_board(Some(view.read(cx).board()), window, cx),
+                BoardEvent::Close => e.close_board((!view.read(cx).view_only).then(|| view.read(cx).board()), window, cx),
                 // Saved as it's edited: one document undo step per board session.
-                BoardEvent::Changed if e.can_open_board(cx) => {
+                BoardEvent::Changed if !view.read(cx).view_only && e.can_open_board(cx) => {
                     if e.core.set_board(id, Arc::unwrap_or_clone(view.read(cx).board()), e.boards.saved_once) {
                         e.boards.saved_once = true;
                         e.changed_preserving_viewport(window, cx);
@@ -135,6 +143,27 @@ impl Editor {
         view.update(cx, |v, cx| v.focus(window, cx));
         self.boards.open = Some((id, view, sub));
         cx.notify();
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(super) fn handoff_board_position(&self, cx: &App) -> Option<(BlockId, [f64; 2], f64)> {
+        let (id, view, _) = self.boards.open.as_ref()?;
+        let view = view.read(cx);
+        let (canvas, viewport) = (view.canvas(), view.viewport());
+        if canvas.width <= 0. || canvas.height <= 0. { return None; }
+        let center = [canvas.width / (2. * viewport.zoom) - viewport.scroll_x,
+            canvas.height / (2. * viewport.zoom) - viewport.scroll_y];
+        Some((*id, center, viewport.zoom))
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(super) fn restore_handoff_board(&mut self, id: BlockId, center: [f64; 2], zoom: f64, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.boards.open.as_ref().is_some_and(|(open, _, _)| *open != id) { self.close_open_board(window, cx); }
+        if !self.board_open() { self.open_board_view(id, !self.can_open_board(cx), window, cx); }
+        let Some((open, view, _)) = &self.boards.open else { return false; };
+        if *open != id { return false; }
+        view.update(cx, |view, cx| { view.handoff_viewport = Some((center, zoom)); cx.notify(); });
+        true
     }
 
     /// A standalone 画板: open its board at once (the file holds just the one).
@@ -214,8 +243,8 @@ impl Editor {
         let Some((_, view, _)) = self.boards.open.as_ref() else { return };
         let view = view.clone();
         view.update(cx, |v, cx| v.finish_pending(window, cx));
-        let board = view.read(cx).board();
-        self.close_board(Some(board), window, cx);
+        let board = (!view.read(cx).view_only).then(|| view.read(cx).board());
+        self.close_board(board, window, cx);
     }
 
     /// The open board belongs to the document (not a standalone file).

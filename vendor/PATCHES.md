@@ -235,3 +235,5 @@ None of the platform backends are omitted. gpui_web serves the website's live no
 ## Fei Notes additions
 
 Patch `0046-feinotes-universal-links` ports the previous product `application:continueUserActivity:restorationHandler:` delegate callback to `gpui_macos`. Browsing activities enter the same URL handler as explicit URL opens, preserving CloudKit invitation handling. The old `vendor/gpui` layout is retired with upstream.
+
+Fei Notes document Handoff extends that delegate in `gpui_macos/src/platform.rs` to deliver a bounded activity payload to the application. Universal Links continue to use their existing path.

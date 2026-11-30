@@ -103,6 +103,9 @@ pub struct BoardView {
     pub(crate) space: bool,
     /// Zoomed to fit once the canvas had a size.
     fitted: bool,
+    pub(crate) view_only: bool,
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(crate) handoff_viewport: Option<([f64; 2], f64)>,
     /// The selected line's editor (`appState.selectedLinearElement` in full;
     /// `app.selected_linear_element` is its observed part).
     pub(crate) linear: Option<LinearElementEditor>,
@@ -188,6 +191,9 @@ impl BoardView {
             library_root: library_root.clone(),
             scene: Scene::new(bd.elements), files: bd.files, app, height: bd.height, store: Store::new(), history: History::new(),
             m: render::measure(window), painter: Rc::new(RefCell::new({ let mut p = render::Painter::default(); p.screen_frame_names = true; p.library_root = Some(library_root); p })), focus: cx.focus_handle(), bounds: Rc::default(), gesture: None, space: false, fitted: false,
+            view_only: false,
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            handoff_viewport: None,
             linear: None, multi: None, suggested: None, snap_lines: vec![], text: None, frame_name: None, frame_labels: vec![], font_cache: None, font_previewing: false, refocus: false, hover_cursor: CursorStyle::Arrow, pointer: point(px(0.), px(0.)),
             menu: None, help: false, copied_styles: vec![], flowchart: FlowChartCreator::default(), navigator: FlowChartNavigator::default(),
             faded: FxHashMap::default(), saved: 0, slider: false, aabbs: RefCell::default(), hits: RefCell::default(), chrome: None, font_hint: None, chrome_quiet: Cell::new(false),
@@ -372,11 +378,33 @@ impl BoardView {
     pub(crate) fn scene_point(&self, p: Point<Pixels>) -> [f64; 2] { self.view().to_scene(p) }
 
     pub(crate) fn set_viewport(&mut self, v: Viewport, cx: &mut Context<Self>) {
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        if v != self.viewport() { self.handoff_viewport = None; }
+        self.update_viewport(v, cx);
+    }
+
+    fn update_viewport(&mut self, v: Viewport, cx: &mut Context<Self>) {
         if v != self.viewport() {
             self.app.set_viewport(v);
             if let Some(t) = &mut self.text { t.restyle = true; }
             cx.notify();
         }
+    }
+
+    pub(crate) fn layout_viewport(&mut self, cx: &mut Context<Self>) {
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        if let Some((center, zoom)) = self.handoff_viewport {
+            let canvas = self.canvas();
+            if canvas.width > 0. && canvas.height > 0. {
+                // A navigation or split-view transition can resize a board after
+                // its first layout. Keep the received center until the camera moves.
+                self.fitted = true;
+                let (scroll_x, scroll_y) = viewport::center_scroll_on(center, canvas.width, canvas.height, zoom, None);
+                self.update_viewport(Viewport { scroll_x, scroll_y, zoom }, cx);
+            }
+            return;
+        }
+        if !self.fitted { self.fitted = true; self.zoom_to_fit(cx); }
     }
 
     /// The selection's line editor follows `app.selected_linear_element`
@@ -411,7 +439,11 @@ impl BoardView {
         if let Some(a) = r.app_state {
             let vp = self.viewport();
             self.app = a;
-            if self.viewport() != vp && let Some(t) = &mut self.text { t.restyle = true; }
+            if self.viewport() != vp {
+                #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+                { self.handoff_viewport = None; }
+                if let Some(t) = &mut self.text { t.restyle = true; }
+            }
         }
         self.sync_linear();
         self.commit(Some(r.capture_update), cx);
@@ -475,6 +507,12 @@ impl BoardView {
 
 impl Render for BoardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.view_only {
+            return div().id("board").track_focus(&self.focus).occlude().relative().size_full()
+                .bg(render::color(color::color_or_black(&self.app.view_background_color), 1.))
+                .cursor(canvas::cursor(self)).map(|d| canvas::view_only_listeners(d, cx))
+                .child(canvas::canvas_element(self, cx)).children(canvas::capture_layer(self, cx));
+        }
         text_editor::restyle(self, window, cx);
         if std::mem::take(&mut self.refocus) && self.text.is_none() && self.frame_name.is_none() { self.focus(window, cx); }
         let canvas_el = canvas::canvas_element(self, cx).into_any_element();
