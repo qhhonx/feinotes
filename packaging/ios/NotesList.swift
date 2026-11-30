@@ -245,6 +245,14 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
         let size = UIFontMetrics(forTextStyle: .headline).scaledValue(for: 22)
         let configuration = UIImage.SymbolConfiguration(pointSize: size)
         guard let folder = UIImage(systemName: "folder",withConfiguration: configuration) else { return nil }
+        if row.folder, !row.shared_folder, row.clipper_destination == true, let inbox = UIImage(named: "ClipInbox") {
+            let canvas = CGSize(width: folder.size.width,height: max(folder.size.height,size))
+            let scale = min(canvas.width / inbox.size.width,canvas.height / inbox.size.height)
+            let width = inbox.size.width * scale, height = inbox.size.height * scale
+            return UIGraphicsImageRenderer(size: canvas).image { _ in
+                inbox.withRenderingMode(.alwaysOriginal).draw(in: CGRect(x:(canvas.width - width) / 2,y:(canvas.height - height) / 2,width:width,height:height))
+            }.withRenderingMode(.alwaysTemplate)
+        }
         let glyph = row.folder ? folder : UIImage(systemName: "doc.text",withConfiguration: configuration)
         guard let glyph else { return nil }
         let canvas = CGSize(width: folder.size.width,height: max(folder.size.height,glyph.size.height,size))

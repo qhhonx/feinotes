@@ -31,6 +31,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Check the Fei Notes browser clipper
+        run: |
+          for script in extensions/fei-notes-clipper/*.js; do node --check "$script" || exit; done
+          node extensions/fei-notes-clipper/tests/test_media.js
+          python3 -B extensions/fei-notes-clipper/tests/test_package.py
+          python3 -B extensions/fei-notes-clipper/tests/test_host.py
+
       - name: Check for code changes
         id: filter
         env:

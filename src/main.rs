@@ -124,6 +124,9 @@ mod editor_theme;
 mod editor_ui;
 mod theme;
 mod transfer;
+mod web_clip;
+#[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+mod clipper_host;
 mod trash;
 mod tree;
 mod entries;
@@ -307,6 +310,10 @@ fn main() { web::main() }
 
 #[cfg(not(any(target_os = "ios", target_family = "wasm")))]
 fn main() {
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    if FEI_NOTES && std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--clipper-native-host")) {
+        return clipper_host::run();
+    }
     #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
     cloud_sync::diagnostics::mark_app_start();
     // `--self-test`: runs the built-in release checks in launches of its own.

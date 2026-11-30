@@ -20,6 +20,7 @@ pub mod model;
 pub mod palette;
 pub mod paths;
 pub mod paste;
+pub mod web_clip;
 pub mod remote;
 pub mod shown;
 pub mod siyuan;

@@ -14,16 +14,7 @@ repo=$(cd "$source_dir/../.." && pwd)
 resources="$app/Contents/Resources"
 mkdir -p "$resources/en.lproj" "$resources/zh-Hans.lproj"
 
-temp=$(mktemp -d)
-trap 'rm -rf "$temp"' EXIT
-iconset="$temp/FeiNotes.iconset"
-mkdir "$iconset"
-for size in 16 32 128 256 512; do
-    sips -z "$size" "$size" "$source_dir/fei-notes.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
-    double=$((size * 2))
-    sips -z "$double" "$double" "$source_dir/fei-notes.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$iconset" -o "$resources/FeiNotes.icns"
+/bin/sh "$source_dir/build-fei-icon.sh" "$resources/FeiNotes.icns"
 old_icon=$(plutil -extract CFBundleIconFile raw "$plist" 2>/dev/null || true)
 case "$old_icon" in app-icon|app-icon.icns) rm -f "$resources/app-icon.icns" ;; esac
 

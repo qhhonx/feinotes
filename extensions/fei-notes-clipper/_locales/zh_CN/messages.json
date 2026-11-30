@@ -1,0 +1,170 @@
+{
+  "shortcuts": {
+    "message": "快捷键"
+  },
+  "shortcutOpenFailed": {
+    "message": "请从浏览器扩展管理页打开「键盘快捷键」。"
+  },
+  "extName": {
+    "message": "飞记剪存"
+  },
+  "extDesc": {
+    "message": "把网页正文、选区或链接一键存进飞记，成为可继续编辑的文档。"
+  },
+  "cmdArticle": {
+    "message": "剪存全文"
+  },
+  "cmdSelection": {
+    "message": "剪存选区"
+  },
+  "cmdArea": {
+    "message": "点选剪存"
+  },
+  "cmdLink": {
+    "message": "剪存链接"
+  },
+  "pageLoading": {
+    "message": "正在读取当前页面…"
+  },
+  "pageMissing": {
+    "message": "没有打开的标签页。"
+  },
+  "pageUntitled": {
+    "message": "未命名网页"
+  },
+  "actionArticle": {
+    "message": "全文"
+  },
+  "helpArticle": {
+    "message": "提取正文并保留排版"
+  },
+  "actionSelection": {
+    "message": "选区"
+  },
+  "helpSelection": {
+    "message": "保存已选内容，或在网页上划定范围"
+  },
+  "actionArea": {
+    "message": "点选"
+  },
+  "helpArea": {
+    "message": "点选网页上的内容块"
+  },
+  "actionLink": {
+    "message": "链接"
+  },
+  "helpLink": {
+    "message": "保存标题和网址"
+  },
+  "actionPaste": {
+    "message": "粘贴"
+  },
+  "helpPaste": {
+    "message": "保存粘贴的文本或富文本"
+  },
+  "pastePrompt": {
+    "message": "在这里粘贴内容"
+  },
+  "pasteRichPreview": {
+    "message": "已粘贴富文本，保存时会保留格式。"
+  },
+  "pasteDocumentTitle": {
+    "message": "粘贴内容"
+  },
+  "pasteEmpty": {
+    "message": "未收到可剪存的内容。"
+  },
+  "savePending": {
+    "message": "正在保存…"
+  },
+  "saved": {
+    "message": "已保存"
+  },
+  "savedArticle": {
+    "message": "已保存正文"
+  },
+  "savedSelection": {
+    "message": "已保存片段"
+  },
+  "savedLink": {
+    "message": "已保存链接"
+  },
+  "savedPaste": {
+    "message": "已保存粘贴内容"
+  },
+  "savedFallback": {
+    "message": "已保存链接 · 无法读取正文"
+  },
+  "savedPartial": {
+    "message": "已保存已收集内容 · 页面滚动未完成"
+  },
+  "savedImagesPartial": {
+    "message": "已剪存 · 部分图片未保存到本地"
+  },
+  "clipFailed": {
+    "message": "剪存失败。"
+  },
+  "clipCanceled": {
+    "message": "已取消剪存。"
+  },
+  "clipBusy": {
+    "message": "此标签页正在剪存。"
+  },
+  "pickerUnavailable": {
+    "message": "此页面无法打开选择工具。"
+  },
+  "pageUnsupported": {
+    "message": "切到普通网页即可剪存，也可以在这里粘贴内容。"
+  },
+  "openSample": {
+    "message": "打开试剪网页"
+  },
+  "pageChanged": {
+    "message": "网页已更换，请重新剪存。"
+  },
+  "hostUnavailable": {
+    "message": "无法连接飞记剪存的原生宿主。请检查安装步骤。"
+  },
+  "appImportFailed": {
+    "message": "飞记没有确认此次剪存。请检查飞记是否支持剪存。"
+  },
+  "collecting": {
+    "message": "正在收集网页内容 · Esc 取消"
+  },
+  "rangeLabel": {
+    "message": "选择剪存范围"
+  },
+  "rangeHint": {
+    "message": "拖选，或点起点和终点"
+  },
+  "rangeEndHint": {
+    "message": "点终点 · 可以先滚动页面"
+  },
+  "rangeScroller": {
+    "message": "请在同一滚动区域内选定起点和终点。"
+  },
+  "areaHint": {
+    "message": "点击锁定 · ↑↓ 调整"
+  },
+  "areaReady": {
+    "message": "↑↓ 调整 · Enter 剪存"
+  },
+  "saveHint": {
+    "message": "Enter 剪存"
+  },
+  "saveAction": {
+    "message": "剪存"
+  },
+  "cancelAction": {
+    "message": "取消"
+  },
+  "savedRange": {
+    "message": "已保存指定范围"
+  },
+  "savedArea": {
+    "message": "已保存区域"
+  },
+  "clipVideo": {
+    "message": "视频"
+  }
+}

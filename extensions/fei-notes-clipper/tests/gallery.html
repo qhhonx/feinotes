@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A notebook with photos - Example</title>
+<style>
+  body { margin: 20px; }
+  main { display: flex; gap: 24px; align-items: flex-start; }
+  .swiper { width: 250px; overflow: hidden; flex: none; }
+  .swiper-wrapper { display: flex; transform: translateX(-500px); }
+  .swiper-slide { flex: 0 0 250px; }
+  .swiper-slide img { display: block; width: 250px; height: 280px; }
+  article { max-width: 420px; }
+  h1 { margin: 0; }
+</style>
+<main>
+  <div class="swiper">
+    <div class="swiper-wrapper">
+      <div class="swiper-slide" data-swiper-slide-index="2"><img src="badge.svg?third" alt="Gallery photo three"></div>
+      <div class="swiper-slide" data-swiper-slide-index="0"><img src="badge.svg?first" alt="Gallery photo one"></div>
+      <div class="swiper-slide" data-swiper-slide-index="1"><img src="badge.svg?second" loading="lazy" alt="Gallery photo two"></div>
+      <div class="swiper-slide" data-swiper-slide-index="2"><img src="badge.svg?third" alt="Gallery photo three"></div>
+      <div class="swiper-slide" data-swiper-slide-index="0"><img src="badge.svg?first" alt="Gallery photo one"></div>
+    </div>
+  </div>
+  <article>
+    <h1>A notebook with photos</h1>
+    <p>GALLEY_POST_TEXT describes how to check photographs and the order of the original article. The media column is next to the text and is outside the article tag.</p>
+  </article>
+</main>

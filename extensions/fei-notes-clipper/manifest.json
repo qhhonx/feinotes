@@ -1,0 +1,49 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_extName__",
+  "description": "__MSG_extDesc__",
+  "default_locale": "zh_CN",
+  "version": "0.1.15",
+  "action": {
+    "default_title": "__MSG_extName__",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/fei-notes-16.png",
+      "32": "icons/fei-notes-32.png",
+      "48": "icons/fei-notes-48.png",
+      "128": "icons/fei-notes-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/fei-notes-16.png",
+    "32": "icons/fei-notes-32.png",
+    "48": "icons/fei-notes-48.png",
+    "128": "icons/fei-notes-128.png"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "nativeMessaging",
+    "contextMenus"
+  ],
+  "commands": {
+    "clip-article": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "__MSG_cmdArticle__"
+    },
+    "clip-selection": {
+      "description": "__MSG_cmdSelection__"
+    },
+    "clip-area": {
+      "description": "__MSG_cmdArea__"
+    },
+    "clip-link": {
+      "description": "__MSG_cmdLink__"
+    }
+  }
+}

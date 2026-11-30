@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fei Notes cross-origin image capture</title>
+<style>
+  article { max-width: 640px; margin: 48px auto; }
+  figure { margin: 0; }
+  img, .photo { display: block; width: 180px; height: 110px; border-radius: 12px; }
+  .photo { background: white center / contain no-repeat; }
+</style>
+<article>
+  <h1>Fei Notes cross-origin image capture</h1>
+  <p>Both images are rendered from a different origin. Verify they reopen with no request to that origin.</p>
+  <figure>
+    <img alt="Same image served from another origin">
+    <figcaption>A caption imported as part of the image block.</figcaption>
+  </figure>
+  <div class="photo" role="img" aria-label="Image rendered as a CSS background"></div>
+</article>
+<script>
+  const other = new URL("badge.svg", location.href);
+  other.hostname = location.hostname === "localhost" ? "127.0.0.1" : "localhost";
+  document.querySelector("img").src = other.href + "?img";
+  document.querySelector(".photo").style.backgroundImage = `url("${other.href}?css")`;
+</script>

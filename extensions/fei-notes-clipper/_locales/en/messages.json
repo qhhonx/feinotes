@@ -1,0 +1,170 @@
+{
+  "shortcuts": {
+    "message": "Shortcuts"
+  },
+  "shortcutOpenFailed": {
+    "message": "Open Keyboard shortcuts from your browser’s extensions page."
+  },
+  "extName": {
+    "message": "Fei Notes Clipper"
+  },
+  "extDesc": {
+    "message": "Save a web page, selection, or link into Fei Notes as an editable document."
+  },
+  "cmdArticle": {
+    "message": "Clip article"
+  },
+  "cmdSelection": {
+    "message": "Clip selection"
+  },
+  "cmdArea": {
+    "message": "Pick an element to clip"
+  },
+  "cmdLink": {
+    "message": "Clip link"
+  },
+  "pageLoading": {
+    "message": "Reading the current page…"
+  },
+  "pageMissing": {
+    "message": "No open tab."
+  },
+  "pageUntitled": {
+    "message": "Untitled page"
+  },
+  "actionArticle": {
+    "message": "Article"
+  },
+  "helpArticle": {
+    "message": "Save the main content and its formatting"
+  },
+  "actionSelection": {
+    "message": "Selection"
+  },
+  "helpSelection": {
+    "message": "Save a selection or mark a range on the page"
+  },
+  "actionArea": {
+    "message": "Pick an area"
+  },
+  "helpArea": {
+    "message": "Pick a content block on the page"
+  },
+  "actionLink": {
+    "message": "Link"
+  },
+  "helpLink": {
+    "message": "Save the title and URL"
+  },
+  "actionPaste": {
+    "message": "Paste"
+  },
+  "helpPaste": {
+    "message": "Save pasted text or rich text"
+  },
+  "pastePrompt": {
+    "message": "Paste content here"
+  },
+  "pasteRichPreview": {
+    "message": "Rich content pasted. Formatting will be kept when you save."
+  },
+  "pasteDocumentTitle": {
+    "message": "Pasted content"
+  },
+  "pasteEmpty": {
+    "message": "No content to save."
+  },
+  "savePending": {
+    "message": "Saving…"
+  },
+  "saved": {
+    "message": "Saved"
+  },
+  "savedArticle": {
+    "message": "Article saved"
+  },
+  "savedSelection": {
+    "message": "Selection saved"
+  },
+  "savedLink": {
+    "message": "Link saved"
+  },
+  "savedPaste": {
+    "message": "Pasted content saved"
+  },
+  "savedFallback": {
+    "message": "Link saved · Page content unavailable"
+  },
+  "savedPartial": {
+    "message": "Available content saved · Page scanning stopped early"
+  },
+  "savedImagesPartial": {
+    "message": "Clip saved · Some images could not be saved locally"
+  },
+  "clipFailed": {
+    "message": "Could not save the clip."
+  },
+  "clipCanceled": {
+    "message": "Clipping canceled."
+  },
+  "clipBusy": {
+    "message": "A clip is already in progress in this tab."
+  },
+  "pickerUnavailable": {
+    "message": "The picker is unavailable on this page."
+  },
+  "pageUnsupported": {
+    "message": "Switch to a web page to clip it. You can also paste content here."
+  },
+  "openSample": {
+    "message": "Open a sample page"
+  },
+  "pageChanged": {
+    "message": "The page changed. Try clipping again."
+  },
+  "hostUnavailable": {
+    "message": "Could not connect to the Fei Notes native host. Check the installation steps."
+  },
+  "appImportFailed": {
+    "message": "Fei Notes did not confirm the clip. Check that your version supports clipping."
+  },
+  "collecting": {
+    "message": "Collecting page content · Esc to cancel"
+  },
+  "rangeLabel": {
+    "message": "Select a clip range"
+  },
+  "rangeHint": {
+    "message": "Drag, or click a start and end point"
+  },
+  "rangeEndHint": {
+    "message": "Scroll as needed, then click an end point"
+  },
+  "rangeScroller": {
+    "message": "Choose both endpoints in the same scrolling area."
+  },
+  "areaHint": {
+    "message": "Click to lock · ↑↓ to adjust"
+  },
+  "areaReady": {
+    "message": "↑↓ to adjust · Enter to save"
+  },
+  "saveHint": {
+    "message": "Enter to save"
+  },
+  "saveAction": {
+    "message": "Save"
+  },
+  "cancelAction": {
+    "message": "Cancel"
+  },
+  "savedRange": {
+    "message": "Range saved"
+  },
+  "savedArea": {
+    "message": "Area saved"
+  },
+  "clipVideo": {
+    "message": "Video"
+  }
+}

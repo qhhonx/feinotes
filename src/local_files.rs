@@ -222,9 +222,9 @@ impl Incoming {
     /// Markdown files and folders named on the command line (Windows and Linux "Open with").
     pub fn from_args() -> Self {
         let me = Self::default();
-        me.0.borrow_mut().extend(std::env::args_os().skip(1).map(PathBuf::from).filter(|p| (is_markdown_path(p) && p.fs_is_file()) || (!crate::FEI_NOTES && p.fs_is_dir())));
+        me.0.borrow_mut().extend(std::env::args_os().skip(1).map(PathBuf::from).filter(|p| ((is_markdown_path(p) || crate::web_clip::is_clip_path(p)) && p.fs_is_file()) || (!crate::FEI_NOTES && p.fs_is_dir())));
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-        me.1.borrow_mut().extend(std::env::args().skip(1).filter(|url| crate::sharing::links::incoming(url) || url.starts_with("https://feinotes.app/o/")));
+        me.1.borrow_mut().extend(std::env::args().skip(1).filter(|url| is_app_url(url)));
         me
     }
 
@@ -236,10 +236,10 @@ impl Incoming {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         {
             let mut invitations = self.1.borrow_mut(); let available = 8usize.saturating_sub(invitations.len());
-            invitations.extend(urls.iter().filter(|url| crate::sharing::links::incoming(url) || url.starts_with("https://feinotes.app/o/")).take(available).cloned());
+            invitations.extend(urls.iter().filter(|url| is_app_url(url)).take(available).cloned());
         }
         let paths = urls.iter().filter_map(|u| u.strip_prefix("file://")).map(|p| PathBuf::from(crate::markdown::percent_decode(p.trim_end_matches('/'))));
-        self.0.borrow_mut().extend(paths.filter(|p| is_markdown_path(p) || (!crate::FEI_NOTES && p.fs_is_dir())));
+        self.0.borrow_mut().extend(paths.filter(|p| is_markdown_path(p) || crate::web_clip::is_clip_path(p) || (!crate::FEI_NOTES && p.fs_is_dir())));
     }
 
     /// Hand waiting files to the front main window, now and whenever more arrive.
@@ -248,8 +248,10 @@ impl Incoming {
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             if !self.1.borrow().is_empty() {
                 cx.update(|cx| {
-                    let target = cx.active_window().and_then(|w| w.downcast::<Workspace>())
-                        .or_else(|| cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>()));
+                    let clip = is_clip_url(&self.1.borrow()[0]);
+                    let eligible = |w: &WindowHandle<Workspace>| !clip || w.read(cx).is_ok_and(|ws| !ws.is_shared());
+                    let target = cx.active_window().and_then(|w| w.downcast::<Workspace>()).filter(eligible)
+                        .or_else(|| cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()).find(eligible));
                     let target = match target {
                         Some(target) => target,
                         None => { crate::open_main_window(false, None, cx); return; }
@@ -258,6 +260,8 @@ impl Incoming {
                     let link = self.1.borrow_mut().remove(0);
                     let _ = target.update(cx, |w, window, cx| {
                         window.activate_window();
+                        #[cfg(target_os = "macos")]
+                        if clip { w.receive_clip(&link, window, cx); return; }
                         w.receive_invitation(link, window, cx);
                     });
                 });
@@ -279,6 +283,19 @@ impl Incoming {
         })
         .detach();
     }
+}
+
+#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+fn is_app_url(url: &str) -> bool {
+    crate::sharing::links::incoming(url) || url.starts_with("https://feinotes.app/o/") || is_clip_url(url)
+}
+
+#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+fn is_clip_url(url: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    { crate::web_clip::is_clip_url(url) }
+    #[cfg(target_os = "ios")]
+    { let _ = url; false }
 }
 
 #[cfg(test)]

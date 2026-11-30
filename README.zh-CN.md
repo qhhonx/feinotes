@@ -33,6 +33,8 @@ iPhone 版要求 iOS 17 或更高版本，iPad 版要求 iPadOS 17 或更高版�
 
 ## 开发与来源
 
+[飞记剪存预览版](extensions/fei-notes-clipper/README.md)随 macOS 飞记打包，可在「设置 → 剪存」安装 Chrome 扩展，并把网页正文、选区、点选内容、链接和粘贴内容保存到飞记。
+
 源码公开，可在适用许可范围内自行构建用于个人非商业用途：
 
 ```sh

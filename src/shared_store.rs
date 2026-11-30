@@ -27,6 +27,8 @@ struct Shared {
     listed_meanwhile: bool,
     /// `begin_relist` until `end_relist`.
     relisting: bool,
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    clipper_destination: Option<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -78,7 +80,10 @@ impl SharedStore {
     fn new(ws: Home, session: bool, shared: bool) -> Self {
         let root = ws.first().map_or_else(Store::root_dir, |r| r.path.clone());
         let s = Self {
-            state: Rc::new(RefCell::new(Shared { ws, active: None, entries: vec![], trash: vec![], place_by_hand: true, loading: false, listed_meanwhile: false, relisting: false })),
+            state: Rc::new(RefCell::new(Shared { ws, active: None, entries: vec![], trash: vec![], place_by_hand: true, loading: false, listed_meanwhile: false, relisting: false,
+                #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+                clipper_destination: None,
+            })),
             file_task: Arc::new(AtomicBool::new(false)), initial_root: root, shared, session,
         };
         if !session {
@@ -383,7 +388,26 @@ impl SharedStore {
     pub fn set_catalogue(&mut self, id: &str, pinned: bool) -> Result<()> { self.on_res(id, |s| s.set_catalogue(id, pinned)) }
     /// 应用级 settings: this computer's, the same whatever root is in front.
     pub fn settings(&self) -> Settings { if self.is_session() { self.on("", |s| s.settings()).unwrap_or_default() } else { Store::app_settings() } }
-    pub fn save_settings(&self, s: &Settings) -> Result<()> { if self.is_session() { self.on_res("", |store| store.save_settings(s)) } else { Store::save_app_settings(s) } }
+    pub fn save_settings(&self, s: &Settings) -> Result<()> {
+        if !self.is_session() { return Store::save_app_settings(s); }
+        self.on_res("", |store| store.save_settings(s))?;
+        #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+        {
+            self.state.borrow_mut().clipper_destination = Some(s.clipper_folder.as_ref().or(s.clipper_inbox.as_ref()).cloned());
+        }
+        Ok(())
+    }
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    pub(crate) fn is_clipper_destination(&self, id: &str) -> bool {
+        if self.is_shared() || !self.is_session() { return false; }
+        if self.state.borrow().clipper_destination.is_none() {
+            let settings = self.settings();
+            self.state.borrow_mut().clipper_destination = Some(settings.clipper_folder.or(settings.clipper_inbox));
+        }
+        self.state.borrow().clipper_destination.as_ref().and_then(|id| id.as_deref()) == Some(id)
+    }
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    pub(crate) fn refresh_clipper_destination(&self) { self.state.borrow_mut().clipper_destination = None; }
     /// 版本历史's snapshots kept per document: the root in front's (根级, 2.1).
     pub fn history_limit(&self) -> u32 { self.put(None, |s, _| Ok(s.settings().history_limit())).unwrap_or_else(|_| fdl_core::versions::default_history_limit()) }
     pub fn set_history_limit(&self, n: u32) -> Result<()> { self.put(None, |s, _| { let mut v = s.settings(); v.set_history_limit(n); s.save_settings(&v) }) }

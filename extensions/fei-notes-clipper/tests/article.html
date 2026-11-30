@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>飞记剪存验收样文 - 示例网站</title>
+  <style>
+    article { --emphasis: #245bdb; }
+    .emphasis { color: var(--emphasis); background-color: #fff3a0; }
+    .css-list-item { display: list-item; list-style-type: decimal; }
+  </style>
+</head>
+<body>
+  <nav><a href="/">Home</a></nav>
+  <article>
+    <header>
+      <h1>飞记剪存验收样文</h1>
+      <div><span itemprop="author">示例作者</span> · <time datetime="2026-11-29">2026年11月29日</time></div>
+      <p>这段标题摘要属于正文。</p>
+    </header>
+    <p>这是一段带 <b>加粗</b> 和 <a href="/more">相对链接</a> 的介绍。</p>
+    <p>普通文字 <strong class="emphasis">蓝色文字和黄色底色</strong> 普通文字。</p>
+    <h2>列表</h2>
+    <ul>
+      <li>第一项<ul><li>原生子项</li></ul></li>
+      <li>第二项</li>
+    </ul>
+    <div role="list">
+      <div role="listitem" aria-level="1"><span aria-hidden="true">•</span>无序父项</div>
+      <div role="listitem" aria-level="2"><span aria-hidden="true">◦</span>无序子项</div>
+      <div role="listitem" aria-level="1">无序同级项</div>
+    </div>
+    <div>
+      <div class="css-list-item">CSS 有序列表项</div>
+      <div class="css-list-item">CSS 有序同级项</div>
+    </div>
+    <h2>引用与代码</h2>
+    <blockquote><p>一句引用。</p></blockquote>
+    <pre><code class="language-rust">fn hello() { println!("hi"); }</code></pre>
+    <h2>表格</h2>
+    <table>
+      <tr><th>列 A</th><th>列 B</th></tr>
+      <tr><td>1</td><td>2</td></tr>
+    </table>
+    <p><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAYCAIAAAAUMWhjAAAAJElEQVR4nGOIqrxBU8QwasGoBaMWjFowasGoBaMWjFowNCwAAHBYAUyiWjomAAAAAElFTkSuQmCC" alt="示例图片"></p>
+  </article>
+  <footer>页脚不应进入正文。</footer>
+</body>
+</html>

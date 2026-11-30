@@ -248,6 +248,8 @@ pub(crate) fn import_file(store: &mut crate::store::Store, p: &Path, parent: Opt
         e if MARKDOWN_EXTS.contains(&e) => markdown_document(p, &crate::store::Store::assets_in(store.top_dir())).map_err(anyhow::Error::from).and_then(|doc| store.create_from_in(&doc, parent)),
         "xml" => store.import_into(p, parent),
         "csv" | "tsv" => import_csv(store, p, parent),
+        "html" | "htm" => crate::web_clip::import_html_file(store, p, parent),
+        _ if crate::web_clip::is_clip_path(p) => crate::web_clip::import_clip_file(store, p, parent),
         _ => Err(anyhow::anyhow!("文件格式不支持")),
     }?;
     keep_times(store, &id, p);

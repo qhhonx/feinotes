@@ -1,0 +1,200 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fei Notes capture checks</title>
+<h1>Fei Notes capture checks</h1>
+<pre id="results" role="status">Running…</pre>
+<script>
+  const results = document.querySelector("#results");
+  const check = (condition, message) => { if (!condition) throw new Error(message); };
+  async function openFixture(name) {
+    const frame = document.createElement("iframe");
+    frame.style.cssText = "width:100%;height:630px;position:absolute;left:-10000px";
+    frame.src = name;
+    await new Promise(resolve => { frame.onload = resolve; document.body.append(frame); });
+    frame.contentWindow.chrome ??= {};
+    frame.contentWindow.chrome.i18n = { getMessage: () => "Clipping…" };
+    for (const src of ["../media.js", "../images.js", "../extract.js"]) {
+      const script = frame.contentDocument.createElement("script");
+      script.src = src;
+      await new Promise((resolve, reject) => {
+        script.onload = resolve;
+        script.onerror = reject;
+        frame.contentDocument.head.append(script);
+      });
+    }
+    return frame;
+  }
+
+  (async () => {
+    const frame = await openFixture("discussion.html");
+    const clipper = frame.contentWindow.FeiNotesClip;
+    const clip = await clipper.capture("article");
+    check(clip.title === "A field report on the archive", "The full capture should use the primary title.");
+    for (const content of ["OPENING_POST", "<li>REAL_LIST_ITEM", "REAL_CONTENT_TABLE"]) {
+      check(clip.html.includes(content), `Primary post content missing: ${content}`);
+    }
+    const noise = /OUTER_|ACCOUNT_|THREAD_|POST_AUTHOR|FIRST_REPLY|SECOND_REPLY|THIRD_REPLY/;
+    check(!noise.test(clip.html), "The full capture should exclude navigation, sidebars, controls, and the separate reply panel.");
+    const reply = frame.contentDocument.querySelector(".response");
+    check((await clipper.captureElement(reply)).html.includes("FIRST_REPLY"), "Replies should still be available to the element picker.");
+    frame.remove();
+
+    const article = await openFixture("article.html");
+    const articleClipper = article.contentWindow.FeiNotesClip;
+    const blob = article.contentWindow.URL.createObjectURL(await (await fetch("badge.svg")).blob());
+    const photo = article.contentDocument.createElement("img");
+    photo.src = blob;
+    photo.alt = "Browser-only image";
+    photo.width = 48;
+    const body = article.contentDocument.querySelector("article");
+    body.append(photo);
+    body.insertAdjacentHTML("beforeend", `
+      <figure>
+        <canvas width="240" height="120" aria-label="Painted chart"></canvas>
+        <figcaption>Measurements over time</figcaption>
+      </figure>
+      <figure>
+        <div role="group" aria-label="Chart legend"><ul><li><button type="button" aria-label="Highlight Sample A">Sample A</button></li></ul></div>
+        <div role="graphics-document">
+          <svg width="240" height="120" viewBox="0 0 240 120" aria-label="Vector chart">
+            <rect width="240" height="120" style="fill: rgb(36,91,219)"/>
+          </svg>
+        </div>
+        <figcaption>Counts over time</figcaption>
+      </figure>
+      <canvas width="24" height="24" aria-label="Decorative canvas"></canvas>
+      <button aria-expanded="false" aria-controls="folded-chart-note">Show chart note</button>
+      <p id="folded-chart-note" hidden>Explanation under the chart.</p>
+      <dialog open><p>A visible chart glossary.</p><p hidden>Hidden dialog text.</p></dialog>`);
+    const canvas = body.querySelector("figure canvas");
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#245bdb";
+    ctx.fillRect(10, 15, 200, 80);
+    const note = body.querySelector("#folded-chart-note");
+    const toggle = body.querySelector("[aria-controls='folded-chart-note']");
+    toggle.onclick = () => { note.hidden = !note.hidden; toggle.setAttribute("aria-expanded", String(!note.hidden)); };
+    await photo.decode();
+    const full = await articleClipper.capture("article");
+    check(full.html.includes("<table") && full.html.includes("<li"), "A normal article should retain its real table and lists.");
+    check(/<img [^>]*src="data:image\/webp[^>]*alt="Browser-only image"[^>]*data-feinotes-width="48"/.test(full.html) && !full.html.includes(blob),
+      "A browser-only image should retain its pixels and visible width.");
+    check(/<img [^>]*src="data:image\/webp[^>]*alt="Painted chart"[^>]*data-feinotes-caption="Measurements over time"/.test(full.html) &&
+      !full.html.includes("Decorative canvas"), "A painted canvas should become a local image with its original caption.");
+    check(/<img [^>]*src="data:image\/webp[^>]*alt="Vector chart"[^>]*data-feinotes-caption="Counts over time"/.test(full.html) &&
+      full.html.includes("Sample A"), "An inline SVG should become a local image and keep its legend as text without a tab screenshot.");
+    check(full.html.includes("Explanation under the chart.") && note.hidden && toggle.getAttribute("aria-expanded") === "false",
+      "A local ARIA disclosure should be captured and restored even without an explicit button type.");
+    check(!full.html.includes("chart glossary"), "Full article capture should ignore open overlays.");
+    article.contentWindow.URL.revokeObjectURL(blob);
+    const text = article.contentDocument.querySelector(".emphasis").firstChild;
+    const range = article.contentDocument.createRange();
+    range.selectNodeContents(text);
+    article.contentWindow.getSelection().addRange(range);
+    const selected = await articleClipper.capture("selection");
+    check(selected.html.includes("蓝色文字和黄色底色") && selected.html.includes("background-color") &&
+      !selected.html.includes("页脚"), "A text selection should keep its formatting and exclude other content.");
+    const selection = article.contentWindow.getSelection();
+    selection.removeAllRanges();
+    range.selectNodeContents(body.querySelector("dialog"));
+    selection.addRange(range);
+    const selectedDialog = await articleClipper.capture("selection");
+    check(selectedDialog.html.includes("A visible chart glossary.") && !selectedDialog.html.includes("Hidden dialog text."),
+      "An explicit selection in an open dialog should retain only visible content.");
+    article.remove();
+
+    const publisher = await openFixture("article-body.html");
+    const publisherClipper = publisher.contentWindow.FeiNotesClip;
+    const narrowed = await publisherClipper.capture("article");
+    check(narrowed.html.includes("ARTICLE_INTRO") && narrowed.html.includes("ARTICLE_END"), "The marked article body should be complete.");
+    check(!narrowed.html.includes("RELATED_STORY"), "Related material outside the marked article body should be excluded.");
+    check(narrowed.html.includes("<table") && !narrowed.html.includes("badge.svg?copy"), "Repeated small badges should be omitted while the table is kept.");
+    check(narrowed.html.includes('data-feinotes-caption="FIGURE_CAPTION"') && narrowed.html.includes("data:image/webp"),
+      "A deliberate figure should become an embedded image with an editable caption.");
+    check(narrowed.html.includes('badge.svg?accessible-photo" alt="A photograph of the observatory"'), "Accessible CSS-rendered photos should become images.");
+    check(narrowed.html.includes('badge.svg?linked-photo" alt="Open the night-sky photograph"'), "A labeled photo link should retain its CSS-rendered image.");
+    check(narrowed.html.includes('badge.svg?nested-photo" alt="A photograph of a nebula"'), "A labeled nested container with a visible background should become an image.");
+    check(!narrowed.html.includes('<img src="badge.svg?decorative-background'), "Decorative backgrounds should not become images.");
+    const image = publisher.contentDocument.querySelector("td img");
+    check((await publisherClipper.captureElement(image)).html.includes("data:image/webp"), "Picking a small badge explicitly should preserve it.");
+    publisher.remove();
+
+    const virtual = await openFixture("virtual.html");
+    const virtualClipper = virtual.contentWindow.FeiNotesClip;
+    const scroller = virtual.contentDocument.querySelector("#viewport");
+    const start = scroller.scrollTop;
+    const allRows = await virtualClipper.capture("article");
+    check(["Virtual row 001", "Virtual row 060", "Virtual row 120", "Folded content marker."].every(marker => allRows.html.includes(marker)),
+      "The full clip should traverse the virtual list and temporarily expand its folded content.");
+    check(scroller.scrollTop === start && !virtual.contentDocument.querySelector("details").open, "The original viewport and fold state should be restored.");
+    virtual.remove();
+
+    const players = await openFixture("media.html");
+    const media = await players.contentWindow.FeiNotesClip.capture("article");
+    check(media.html.includes("callout-block") && media.html.includes("wistia.net/embed/iframe/abcd123456") &&
+      media.html.includes("sample-video.mp4") && !media.html.includes("unrelated"), "Supported videos should become link cards.");
+    players.remove();
+
+    const metadata = await openFixture("article.html");
+    metadata.contentDocument.title = "A meaningful first sentence! " + "A repeated social preview. ".repeat(8) + "https://example.test/";
+    const short = await metadata.contentWindow.FeiNotesClip.capture("article");
+    check(short.title === "A meaningful first sentence!…", "Long metadata titles should leave the body in the document.");
+    metadata.remove();
+
+    const gallery = await openFixture("gallery.html");
+    const galleryClip = await gallery.contentWindow.FeiNotesClip.capture("article");
+    const galleryOutput = gallery.contentDocument.createElement("template");
+    galleryOutput.innerHTML = galleryClip.html;
+    const photos = [...galleryOutput.content.querySelectorAll("img")];
+    check(photos.map(img => img.alt).join(",") === "Gallery photo one,Gallery photo two,Gallery photo three" &&
+      photos.every(img => img.src.startsWith("data:image/webp")) && galleryClip.html.includes("GALLEY_POST_TEXT"),
+      "The adjacent carousel should yield all three photos in order, as local assets without loop duplicates.");
+    const track = gallery.contentDocument.querySelector(".swiper-wrapper");
+    const singleSlide = track.querySelector("[data-swiper-slide-index='0']");
+    const duplicates = [singleSlide.cloneNode(true), singleSlide.cloneNode(true)];
+    for (const slide of duplicates) slide.classList.add("swiper-slide-duplicate");
+    track.replaceChildren(duplicates[0], singleSlide, duplicates[1]);
+    for (const hasHeading of [true, false]) {
+      const heading = gallery.contentDocument.querySelector("h1");
+      const caption = gallery.contentDocument.createElement("p");
+      if (!hasHeading) {
+        caption.textContent = "A single photo and a few hand-written captions around the edge";
+        gallery.contentDocument.title = `${caption.textContent} - Example`;
+        heading.replaceWith(caption);
+      }
+      const singleClip = await gallery.contentWindow.FeiNotesClip.capture("article");
+      galleryOutput.innerHTML = singleClip.html;
+      const singlePhotos = [...galleryOutput.content.querySelectorAll("img")];
+      check(singlePhotos.length === 1 && singlePhotos[0].alt === "Gallery photo one" &&
+        singlePhotos[0].src.startsWith("data:image/webp") && singleClip.html.includes("GALLEY_POST_TEXT"),
+        `A single-photo carousel should retain the main photo with ${hasHeading ? "a heading" : "only a caption"}.`);
+      if (!hasHeading) {
+        caption.replaceWith(heading);
+        gallery.contentDocument.title = "A notebook with photos - Example";
+      }
+    }
+    const videoPlayer = gallery.contentDocument.createElement("video");
+    videoPlayer.title = "Source video";
+    videoPlayer.style.cssText = "width:250px;height:280px;flex:none";
+    const browserOnlyVideo = gallery.contentWindow.URL.createObjectURL(new Blob([], {type:"video/mp4"}));
+    videoPlayer.src = browserOnlyVideo;
+    gallery.contentDocument.querySelector(".swiper").replaceWith(videoPlayer);
+    const staleTitle = gallery.contentDocument.createElement("meta");
+    staleTitle.setAttribute("property", "og:title");
+    staleTitle.content = "The feed behind the post";
+    gallery.contentDocument.head.append(staleTitle);
+    const mountedPost = gallery.contentDocument.querySelector("main");
+    mountedPost.remove();
+    setTimeout(() => gallery.contentDocument.body.append(mountedPost), 200);
+    const videoClip = await gallery.contentWindow.FeiNotesClip.capture("article");
+    const videoOutput = gallery.contentDocument.createElement("template");
+    videoOutput.innerHTML = videoClip.html;
+    const videoLink = videoOutput.content.querySelector(".callout-block a");
+    check(videoClip.title === "A notebook with photos" && videoLink?.getAttribute("href") === gallery.contentDocument.URL && videoLink.textContent === "Source video" &&
+      !videoClip.html.includes(browserOnlyVideo) && videoClip.html.includes("GALLEY_POST_TEXT"),
+      "The adjacent browser-only video should become a link to its source post, above the editable body.");
+    gallery.contentWindow.URL.revokeObjectURL(browserOnlyVideo);
+    gallery.remove();
+
+    results.textContent = "PASS · Article, selection, element, virtual scrolling, tables, visual styles, photo carousels, local images, SVG and canvas graphics, dialogs, disclosures and video links.";
+  })().catch(error => { results.textContent = "FAIL · " + error.message; });
+</script>

@@ -119,9 +119,10 @@ pub(crate) fn shape_key(entries: &[Entry]) -> u64 {
     let mut h = rustc_hash::FxHasher::default();
     entries.len().hash(&mut h);
     for Entry { id, meta, title, icon, body: _, reminders: _, links: _, note, top } in entries {
-        let crate::store::Meta { folder, top_order, created, modified, pinned, opened, width, catalogue_closed, parent, order, starred, reading, info, refs_hidden, markdown, path, name, rel, kind, share_root, shared_order } = meta;
+        let crate::store::Meta { folder, top_order, created, modified, pinned, opened, width, catalogue_closed, parent, order, starred, reading, info, refs_hidden, markdown, path, name, rel, kind, share_root, shared_order, clipper_destination } = meta;
         (id, title, icon, note, top, folder, top_order, created, modified, pinned, opened, share_root).hash(&mut h);
         shared_order.hash(&mut h);
+        clipper_destination.hash(&mut h);
         (catalogue_closed, parent, order, starred, reading, refs_hidden, markdown, path, name, rel).hash(&mut h);
         (std::mem::discriminant(width), info.hidden, info.created, info.modified, std::mem::discriminant(kind)).hash(&mut h);
     }

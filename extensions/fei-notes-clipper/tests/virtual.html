@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Fei Clipper Virtual Article</title>
+<style>
+  body { font: 16px system-ui; color: #202124; margin: 36px; }
+  article { max-width: 780px; margin: auto; }
+  #viewport { height: 320px; overflow: auto; border: 1px solid #aaa; user-select: none; }
+  #track { position: relative; height: 12000px; }
+  #track article { position: absolute; left: 0; right: 0; height: 100px; padding: 8px 24px; }
+  #track h2 { margin: 4px 0 6px; font-size: 19px; }
+  #track p { margin: 0; }
+  .ghost { position: absolute; top: 0; left: -10000px; width: 800px; }
+</style>
+<nav>Top navigation never enters a clip.</nav>
+<article id="article">
+  <h1>Virtual article</h1>
+  <details><summary>Expanded during full capture</summary><p>Folded content marker.</p></details>
+  <div id="viewport" aria-label="Virtual articles" oncopy="event.preventDefault()">
+    <div id="track"></div>
+  </div>
+  <p>Static ending marker.</p>
+  <p class="ghost">Off-canvas marker never enters a clip.</p>
+</article>
+<script>
+  const viewport = document.getElementById("viewport");
+  const track = document.getElementById("track");
+  const rows = Array.from({ length: 6 }, () => document.createElement("article"));
+  function render() {
+    const first = Math.max(0, Math.min(114, Math.floor(viewport.scrollTop / 100) - 1));
+    rows.forEach((row, offset) => {
+      const i = first + offset;
+      row.style.top = `${i * 100}px`;
+      const number = String(i + 1).padStart(3, "0");
+      row.innerHTML = `<h2>Virtual row ${number}</h2><p>Row body ${number}</p>`;
+    });
+    if (!track.firstChild) track.append(...rows);
+  }
+  viewport.addEventListener("scroll", render);
+  render();
+  viewport.scrollTop = 140;
+</script>
+</html>

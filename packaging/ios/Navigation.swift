@@ -2,7 +2,7 @@ import UIKit
 
 struct FeiNavigationState: Decodable, Equatable, Sendable {
     struct Listing: Decodable, Equatable, Sendable {
-        struct Row: Decodable, Equatable, Sendable { let id:String; let title:String; let summary:String; let folder:Bool; let pinned:Bool; let reorderable:Bool; let shared_badge:Bool; let shared_folder:Bool; let unread_update:Bool }
+        struct Row: Decodable, Equatable, Sendable { let id:String; let title:String; let summary:String; let folder:Bool; let pinned:Bool; let reorderable:Bool; let shared_badge:Bool; let shared_folder:Bool; let clipper_destination:Bool?; let unread_update:Bool }
         struct Selection: Decodable,Equatable,Sendable { let serial:UInt64; let ids:[String]; let selected:[String]; let limit:Int; let can_move:Bool; let moving:Bool }
         let kind:String; let can_select:Bool; let can_sort:Bool; let can_reorder:Bool; let shared_create:Bool; let sort_rule:String; let folders_first:Bool?; let shared_count:Int; let selection:Selection?; let notice_kind:String?
         let interface_size:String; let notice:String?; let scope:String; let query:String; let tab:Int; let tabs:Bool; let header_detail:String?; let empty:String; let rows:[Row]

@@ -25,6 +25,7 @@ Read [project decisions](FEINOTES-PROJECT-MEMORY.md). Prefer reusing existing in
 - Respect the cloud protocol and SQLite schema versions. Add defaults to new serialized metadata fields. Include a migration whenever an existing library needs one.
 - Follow the compact style in surrounding Rust code. Do not run repository-wide rustfmt.
 - Use Theme semantic colors. Choose Lucide or original artwork for new shell icons, record provenance and update THIRD_PARTY.md.
+- Use Fei Notes' product preview builders for Fei Notes QA and screenshots. [The clipper preview](FEINOTES-WEB-CLIPPER.md) and release packaging use `packaging/macos/fei-notes.png` as the icon source. The upstream `scripts/preview.sh` and `site/` use Quiet.md branding.
 - Record modifications to vendored dependencies in vendor/PATCHES.md.
 
 ## User data and credentials

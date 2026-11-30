@@ -275,7 +275,7 @@ struct NativeCloudVersion { sequence:i64, time:String, preview:String }
 #[derive(serde::Serialize)]
 struct NativeListing { kind:&'static str, can_select:bool, can_sort:bool, can_reorder:bool, shared_create:bool, sort_rule:String, folders_first:Option<bool>, shared_count:usize, selection:Option<serde_json::Value>, interface_size:String, notice:Option<String>, notice_kind:Option<&'static str>, scope:String, query:String, tab:usize, tabs:bool, header_detail:Option<String>, empty:String, rows:Vec<NativeListingRow> }
 #[derive(serde::Serialize)]
-struct NativeListingRow { id:String, title:String, summary:String, folder:bool, pinned:bool, reorderable:bool, shared_badge:bool, shared_folder:bool, unread_update:bool }
+struct NativeListingRow { id:String, title:String, summary:String, folder:bool, pinned:bool, reorderable:bool, shared_badge:bool, shared_folder:bool, clipper_destination:bool, unread_update:bool }
 pub(crate) fn editor_scope(workspace:&crate::app::Workspace) -> String { format!("{:?}|{:?}",workspace.store.root(),workspace.current) }
 fn listing_scope(workspace:&crate::app::Workspace) -> String { format!("{:?}|{:?}|{:?}",workspace.store.root(),workspace.view,(&workspace.folder_current,workspace.home.tab,&workspace.sharing.collection)) }
 
@@ -620,13 +620,14 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
             id:entry.id.clone(),title:display_title(&entry.title),
             summary:format!("{} · {}",workspace.trash_location(entry),crate::trash::remaining(entry.deleted)),
             folder:entry.folder,pinned:false,reorderable:false,shared_badge:!entry.folder && entry.share_root.is_some(),
-            shared_folder:entry.folder && entry.share_root.is_some(),unread_update:false })
+            shared_folder:entry.folder && entry.share_root.is_some(),clipper_destination:false,unread_update:false })
             .chain(recoveries.iter().map(|(id,title)| NativeListingRow { id:id.clone(),title:display_title(title),
-                summary:tr("离线恢复副本","Offline Recovery Copy").into(),folder:false,pinned:false,reorderable:false,shared_badge:false,shared_folder:false,unread_update:false })).collect() } else { workspace.mobile_visible_entries(cx).into_iter().map(|entry|NativeListingRow {
+                summary:tr("离线恢复副本","Offline Recovery Copy").into(),folder:false,pinned:false,reorderable:false,shared_badge:false,shared_folder:false,clipper_destination:false,unread_update:false })).collect() } else { workspace.mobile_visible_entries(cx).into_iter().map(|entry|NativeListingRow {
             id:entry.id.clone(),title:display_title(&entry.title),folder:entry.meta.folder.is_some(),pinned:entry.meta.pinned,
             summary:if entry.meta.folder.is_some() { String::new() } else { crate::mobile::list_summary(&entry.body,&query) },reorderable:workspace.mobile_row_reorderable(&entry),
             shared_badge:!workspace.mobile_shared_list_context(cx) && workspace.published_document_share(&entry,cx),
             shared_folder:workspace.mobile_folder_share_mark(&entry,cx),
+            clipper_destination:entry.meta.clipper_destination && entry.meta.share_root.is_none(),
             unread_update:workspace.home.tab == crate::home::HomeTab::Shared && workspace.shared_document_unread(&entry.id,cx),
         }).collect() },
     });

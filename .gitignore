@@ -24,5 +24,9 @@
 __pycache__/
 /tools/vendor-sync/target
 
+# Local web clipper QA: browser profiles, captured pages, notes and app builds.
+/clipper-e2e-evidence/
+/extensions/fei-notes-clipper/.local/
+
 # The web demo (web/build.sh, web/bundle.py): build output, deployed with the site.
 /site/public/demo/

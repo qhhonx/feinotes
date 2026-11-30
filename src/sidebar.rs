@@ -78,6 +78,13 @@ pub(crate) fn folder_glyph(entry: &Entry, open: bool, _mark_shared: bool, _cx: &
             view.0.iter().any(|row| row.room.scope.folder && row.room.scope.note == entry.id))) {
         return Some(if open { "folder-shared-open" } else { "folder-shared" });
     }
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    if _cx.try_global::<crate::shared_store::SharedStore>().is_some_and(|store| store.is_clipper_destination(&entry.id)) {
+        return Some(if open { "clip-inbox-open" } else { "clip-inbox" });
+    }
+    if entry.meta.clipper_destination && entry.meta.share_root.is_none() {
+        return Some(if open { "clip-inbox-open" } else { "clip-inbox" });
+    }
     Some(if open { "folder-open" } else { "folder" })
 }
 
@@ -905,8 +912,9 @@ impl Workspace {
                     .map(|d| match &e.icon {
                     _ if folder => {
                         let s = if key == "doc" { self.folder_drag.pop(&e.id) } else { 1. };
+                        let glyph = if drop_target { "folder-input" } else { folder_glyph(e, open, true, cx).unwrap_or("folder") };
                         d.child(div().absolute().inset_0().flex().items_center().justify_center().opacity(1. - chevron)
-                            .child(icon(if drop_target { "folder-input" } else { folder_glyph(e, open, true, cx).unwrap_or("folder") }, ROW_ICON, self.sidebar_selected_folder_foreground(selected).unwrap_or_else(folder_color))
+                            .child(icon(glyph, ROW_ICON, self.sidebar_selected_folder_foreground(selected).unwrap_or_else(folder_color))
                                 .with_transformation(Transformation::scale(size(s, s)))))
                         .when(chevron > 0.005, |d| d.child(div().absolute().inset_0().flex().items_center().justify_center().opacity(chevron)
                             .child(icon("disclosure", ROW_ICON, self.sidebar_selected_folder_foreground(selected).unwrap_or_else(Theme::icon))

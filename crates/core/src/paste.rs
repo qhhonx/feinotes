@@ -5,10 +5,13 @@ use crate::model::*;
 use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
-pub fn html_to_blocks(html: &str) -> Vec<Block> {
+pub fn html_to_blocks(html: &str) -> Vec<Block> { html_to_blocks_with(html, |_| {}) }
+
+pub(crate) fn html_to_blocks_with(html: &str, prepare: impl FnOnce(&Handle)) -> Vec<Block> {
     let Ok(dom) = html5ever::parse_document(RcDom::default(), Default::default()).from_utf8().read_from(&mut html.as_bytes()) else {
         return vec![];
     };
+    prepare(&dom.document);
     let root = find(&dom.document, "body").unwrap_or_else(|| dom.document.clone());
     inline_stylesheet(&dom.document);
     let mut out = vec![];
@@ -367,7 +370,7 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                 }
                 "img" => {
                     flush(para, ctx, out);
-                    out.extend(image(n));
+                    out.extend(image(n, &bctx));
                 }
                 "hr" => {
                     flush(para, ctx, out);
@@ -415,6 +418,19 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                 "table" => {
                     flush(para, ctx, out);
                     out.extend(table(n, &bctx));
+                }
+                // Clipped editors can have indented blocks under a plain paragraph.
+                "div" if attr(n, "data-feinotes-nested").as_deref() == Some("text") => {
+                    flush(para, ctx, out);
+                    let mut kids = vec![];
+                    container(n, &bctx, &mut kids);
+                    if kids.first().is_some_and(|b| matches!(b.kind, BlockKind::Text)) {
+                        let mut parent = kids.remove(0);
+                        parent.children = kids;
+                        out.push(parent);
+                    } else {
+                        out.extend(kids);
+                    }
                 }
                 // 高亮块: `.callout-block` carries the colours, the container
                 // above it the emoji id.
@@ -655,7 +671,7 @@ fn code_lang(pre: &Handle) -> Option<String> {
     None
 }
 
-fn image(n: &Handle) -> Option<Block> {
+fn image(n: &Handle, ctx: &Ctx) -> Option<Block> {
     let src = attr(n, "src")?.trim().to_string();
     let l = src.to_ascii_lowercase();
     let src = if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("data:image/") {
@@ -664,11 +680,14 @@ fn image(n: &Handle) -> Option<Block> {
         let p = src.strip_prefix("file://")?;
         percent_decode(p)
     };
+    let width = attr(n, "data-feinotes-width").and_then(|v| v.parse::<f32>().ok()).filter(|w| (8. ..=1200.).contains(w));
+    let caption = attr(n, "data-feinotes-caption").filter(|s| !s.is_empty()).map(|s| s.chars().take(500).collect());
+    let align = if width.is_some() || caption.is_some() { ctx.align.unwrap_or(Align::Center) } else { Align::Center };
     let mut b = Block::new(
-        BlockKind::Image { src_kind: "src".into(), src, width: None, height: None, caption: None, crop: None },
+        BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption, crop: None },
         RichText::default(),
     );
-    b.align = Align::Center;
+    b.align = align;
     Some(b)
 }
 
@@ -696,11 +715,11 @@ fn width_px(n: &Handle) -> Option<f32> {
     let st = style(n);
     let v = st.iter().find(|(k, _)| k == "width").map(|(_, v)| v.clone()).or_else(|| attr(n, "width"))?;
     let v = v.trim();
-    v.strip_suffix("px").unwrap_or(v).trim().parse::<f32>().ok().filter(|w| *w > 0.)
+    v.strip_suffix("px").unwrap_or(v).trim().parse::<f32>().ok().filter(|w| w.is_finite() && *w > 0.)
 }
 
 /// Column widths from `<col>`s, else the first row's single-column cells.
-fn col_widths(table: &Handle, trs: &[(Handle, bool)], ncols: usize) -> Vec<f32> {
+fn html_width_hints(table: &Handle, trs: &[(Handle, bool)], ncols: usize) -> Vec<Option<f32>> {
     let mut w: Vec<Option<f32>> = vec![None; ncols];
     let mut cols = vec![];
     for c in table.children.borrow().iter() {
@@ -712,18 +731,15 @@ fn col_widths(table: &Handle, trs: &[(Handle, bool)], ncols: usize) -> Vec<f32> 
     }
     let mut i = 0;
     for col in &cols {
-        let span: usize = attr(col, "span").and_then(|s| s.parse().ok()).unwrap_or(1);
-        for _ in 0..span {
-            if let Some(x) = w.get_mut(i) {
-                *x = width_px(col);
-            }
-            i += 1;
-        }
+        let span: usize = attr(col, "span").and_then(|s| s.trim().parse().ok()).unwrap_or(1).max(1).min(ncols - i);
+        w[i..i + span].fill(width_px(col));
+        i += span;
+        if i == ncols { break; }
     }
     if let Some((tr, _)) = trs.first() {
         let mut c = 0;
         for td in tr.children.borrow().iter().filter(|x| matches!(tag(x).as_deref(), Some("td" | "th"))) {
-            let span: usize = attr(td, "colspan").and_then(|s| s.trim().parse().ok()).unwrap_or(1).max(1);
+            let span: usize = attr(td, "colspan").and_then(|s| s.trim().parse().ok()).unwrap_or(1).clamp(1, 64);
             if span == 1
                 && let Some(x) = w.get_mut(c)
                 && x.is_none()
@@ -733,7 +749,7 @@ fn col_widths(table: &Handle, trs: &[(Handle, bool)], ncols: usize) -> Vec<f32> 
             c += span;
         }
     }
-    w.into_iter().map(|x| x.map_or(Table::DEFAULT_WIDTH, |x| x.round().max(Table::MIN_WIDTH))).collect()
+    w
 }
 
 fn table(n: &Handle, ctx: &Ctx) -> Option<Block> {
@@ -811,7 +827,8 @@ fn table(n: &Handle, ctx: &Ctx) -> Option<Block> {
     }
     let head = trs.iter().take_while(|(_, h)| *h).count();
     let header_rows = if head > 0 { head } else { usize::from(all_th.first().copied().unwrap_or(false)) };
-    let mut t = Table { col_widths: col_widths(n, &trs, ncols), header_rows, rows, ..Default::default() };
+    let col_widths = content_table_widths(&rows, &html_width_hints(n, &trs, ncols));
+    let mut t = Table { col_widths, header_rows, rows, ..Default::default() };
     t.repair();
     Some(Block::new(BlockKind::Table(t), RichText::default()))
 }
@@ -1327,28 +1344,61 @@ fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
     Some((Block::new(BlockKind::Table(t), RichText::default()), n))
 }
 
-/// Initial Markdown widths; saved DocxXML widths and manual resizing stay intact.
+/// Initial widths for pipe tables and importers without explicit widths.
 pub(crate) fn pipe_table_widths(rows: &[Vec<TableCell>], ncols: usize) -> Vec<f32> {
+    content_table_widths(rows, &vec![None; ncols])
+}
+
+fn cell_width(blocks: &[Block]) -> f32 {
     use unicode_width::UnicodeWidthStr;
-    let mut widths = vec![Table::MIN_WIDTH; ncols];
+    blocks.iter().map(|b| {
+        let text = b.text.plain_text();
+        let units = text.lines().map(UnicodeWidthStr::width).max().unwrap_or(0);
+        let text_width = (units as f32 * 8. + 24.).min(480.);
+        let image_width = match b.kind {
+            BlockKind::Image { width: Some(width), .. } => (width + 24.).min(720.),
+            _ => 0.,
+        };
+        text_width.max(image_width).max(cell_width(&b.children))
+    }).fold(Table::MIN_WIDTH, f32::max)
+}
+
+/// HTML and Markdown fit unsized columns to editable cell contents. A merged
+/// title or image contributes to the combined width rather than one column.
+fn content_table_widths(rows: &[Vec<TableCell>], explicit: &[Option<f32>]) -> Vec<f32> {
+    const MAX_COLUMN: f32 = 480.;
+    let mut widths: Vec<_> = explicit.iter().map(|w| w.map_or(Table::MIN_WIDTH, |w| w.round().max(Table::MIN_WIDTH))).collect();
     for row in rows {
-        for (c, cell) in row.iter().enumerate() {
-            for b in &cell.blocks {
-                let text = b.text.plain_text();
-                let units = text.lines().map(UnicodeWidthStr::width).max().unwrap_or(0);
-                // Approximate body text plus cell padding; prose wraps at 480px.
-                widths[c] = widths[c].max((units as f32 * 8. + 24.).clamp(Table::MIN_WIDTH, 480.));
+        for (c, cell) in row.iter().enumerate().take(widths.len()) {
+            if cell.colspan == 1 && explicit[c].is_none() {
+                widths[c] = widths[c].max(cell_width(&cell.blocks).min(MAX_COLUMN));
             }
         }
     }
-    // Fit an ordinary text column when possible. Wide tables still scroll,
-    // with at least the default width per column available on average.
-    let total: f32 = widths.iter().sum();
-    let budget = 720f32.max(ncols as f32 * Table::DEFAULT_WIDTH);
-    if total > budget {
-        let min = ncols as f32 * Table::MIN_WIDTH;
-        let scale = (budget - min) / (total - min);
-        widths.iter_mut().for_each(|w| *w = (Table::MIN_WIDTH + (*w - Table::MIN_WIDTH) * scale).floor());
+    for row in rows {
+        for (c, cell) in row.iter().enumerate().take(widths.len()).filter(|(_, cell)| cell.colspan > 1) {
+            let end = (c + cell.colspan as usize).min(widths.len());
+            let current: f32 = widths[c..end].iter().sum();
+            let room = cell_width(&cell.blocks) - current;
+            if room <= 0. { continue; }
+            let count = (c..end).filter(|i| explicit[*i].is_none() && widths[*i] < MAX_COLUMN).count();
+            if count == 0 { continue; }
+            for i in (c..end).filter(|i| explicit[*i].is_none()) {
+                widths[i] = (widths[i] + (room / count as f32).ceil()).min(MAX_COLUMN);
+            }
+        }
+    }
+    // Reserve the explicit widths and a minimum for the other columns. Only
+    // inferred widths shrink to fit the ordinary document column budget.
+    let base: f32 = widths.iter().zip(explicit).map(|(w, e)| if e.is_some() { *w } else { Table::MIN_WIDTH }).sum();
+    let extra: f32 = widths.iter().zip(explicit).filter(|(_, e)| e.is_none()).map(|(w, _)| *w - Table::MIN_WIDTH).sum();
+    let budget = 720f32.max(widths.len() as f32 * Table::DEFAULT_WIDTH);
+    let available = (budget - base).max(0.);
+    if extra > available {
+        let scale = available / extra;
+        for (w, e) in widths.iter_mut().zip(explicit) {
+            if e.is_none() { *w = (Table::MIN_WIDTH + (*w - Table::MIN_WIDTH) * scale).floor(); }
+        }
     }
     widths
 }
@@ -1795,6 +1845,24 @@ mod tests {
     }
 
     #[test]
+    fn clipped_paragraph_keeps_its_editable_sublist() {
+        let blocks = html_to_blocks(
+            r#"<div data-feinotes-nested="text"><div>38. Introduction</div>
+            <ul><li><span style="color: rgb(20, 70, 213)">A</span></li><li>B</li></ul></div>
+            <p>39. Next paragraph</p>"#,
+        );
+        assert_eq!(blocks.len(), 2);
+        assert!(matches!(blocks[0].kind, BlockKind::Text));
+        assert_eq!(blocks[0].text.text, "38. Introduction");
+        let children = &blocks[0].children;
+        assert_eq!(children.len(), 2);
+        assert!(children.iter().all(|child| matches!(child.kind, BlockKind::Bullet { .. })));
+        assert_eq!(children[0].text.text, "A");
+        assert_eq!(children[0].text.runs[0].marks.text_color.as_ref().unwrap().0, "#1446d5");
+        assert_eq!(blocks[1].text.text, "39. Next paragraph");
+    }
+
+    #[test]
     fn markdown_callouts() {
         let md = |s: &str| docxml::serialize(&Document { blocks: super::markdown_to_blocks(s, Default::default()), ..Default::default() });
         let x = md("> [!WARNING]\n> Pass a pointer.\n");
@@ -1985,6 +2053,17 @@ mod tests {
             assert!(t.col_widths.iter().all(|w| w.is_finite() && *w >= Table::MIN_WIDTH && *w <= 480.));
             assert!(t.col_widths.iter().sum::<f32>() <= 720f32.max(n as f32 * Table::DEFAULT_WIDTH));
         }
+    }
+
+    #[test]
+    fn pasted_html_table_combines_fixed_and_content_widths() {
+        let html = format!("<table><colgroup><col width='91'><col><col></colgroup>\
+            <tr><td>A</td><td width='122'>B</td><td>C</td></tr>\
+            <tr><td colspan='2'>Fixed columns</td><td>{}</td></tr></table>", "wide ".repeat(160));
+        let blocks = super::html_to_blocks(&html);
+        let crate::model::BlockKind::Table(t) = &blocks[0].kind else { panic!("missing editable table") };
+        assert_eq!(t.col_widths, vec![91., 122., 480.]);
+        assert_eq!(t.rows[1][0].colspan, 2);
     }
 
     #[test]

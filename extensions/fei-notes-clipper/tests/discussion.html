@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>A field report on the archive – Example Forum</title>
+<style>
+  body { font: 16px/1.5 system-ui; max-width: 950px; margin: 24px auto }
+  .layout { display: grid; grid-template-columns: 2fr 1fr; gap: 24px }
+  .account { grid-column: 2; grid-row: 1 }
+  .column { grid-column: 1; grid-row: 1 }
+  .panel { border: 1px solid #ddd; margin-bottom: 18px; padding: 16px }
+  .response { border-top: 1px solid #ddd; padding: 12px 0 }
+</style>
+<div><a href="#front">OUTER_NAVIGATION</a> <a href="#settings">OUTER_SETTINGS</a></div>
+<div class="layout">
+  <div class="account panel">
+    <strong>ACCOUNT_SIDEBAR</strong>
+    <table><tr><td><a href="#saved">ACCOUNT_COUNTER</a></td></tr></table>
+  </div>
+  <div class="column">
+    <div class="panel">
+      <div>
+        <a href="#category">THREAD_BREADCRUMB</a>
+        <h1>A field report on the archive</h1>
+        <ul><li><button type="button">THREAD_VOTE</button></li></ul>
+        <a href="#member">POST_AUTHOR</a> · <small>3 hours ago</small>
+      </div>
+      <div>
+        <p>OPENING_POST describes how to organize an archive and keep notes connected to the material being studied.</p>
+        <ul><li>REAL_LIST_ITEM</li></ul>
+        <table><tr><td><strong>REAL_CONTENT_TABLE</strong></td></tr></table>
+      </div>
+      <div><a href="#favorite">THREAD_FAVORITE</a> · <a href="#share">THREAD_SHARE</a></div>
+    </div>
+    <div class="panel"><a href="#sponsor">THREAD_SPONSOR_NOTICE</a></div>
+    <div class="panel">
+      <div>3 replies</div>
+      <div class="response"><a href="#member-a">Member A</a> <small>1 hour ago</small><p>FIRST_REPLY explains a related approach.</p></div>
+      <div class="response"><a href="#member-b">Member B</a> <small>40 minutes ago</small><p>SECOND_REPLY asks a follow-up question.</p></div>
+      <div class="response"><a href="#member-c">Member C</a> <small>20 minutes ago</small><p>THIRD_REPLY adds more background.</p></div>
+    </div>
+  </div>
+</div>
+</html>

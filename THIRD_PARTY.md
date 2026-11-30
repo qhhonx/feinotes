@@ -815,11 +815,12 @@ Upstream distributes the Excalidraw board fonts as WOFF2 subsets by Unicode rang
 | Asset | License |
 |---|---|
 | `assets/editor-icons/`（编辑器与文档里的 174 个图标） | 包括 Lucide 图标（ISC，其中源自 Feather 的部分保留 MIT 许可）及 Quiet.md 项目绘制的图标。见同目录 `LICENSE-lucide`。 |
-| `assets/icons/`（界面外壳的 97 个顶层 SVG，包含 10 个 `ft-*.svg`） | 70 个使用或改编自 [Lucide 0.468.0](https://github.com/lucide-icons/lucide/tree/0.468.0/icons)，包含接受邀请入口的 `mail-check.svg` 和画板入口的 `whiteboard.svg`；各 SVG 标注来源，使用 ISC 并保留 Feather 部分的 MIT 许可。见同目录 `LICENSE-lucide`。另有 26 个项目自绘的 MIT 图标（包含阅读入口的 `book-open.svg`、共享文件夹 `folder-shared.svg` 和 `folder-shared-open.svg`、`globe.svg` 与共享按钮的后备图标 `share.svg`、上游原创 MIT 的 `doc-blocks.svg` 与 `doc-table.svg`）。 |
+| `assets/icons/`（界面外壳的 99 个顶层 SVG，包含 10 个 `ft-*.svg`） | 70 个使用或改编自 [Lucide 0.468.0](https://github.com/lucide-icons/lucide/tree/0.468.0/icons)，包含接受邀请入口的 `mail-check.svg` 和画板入口的 `whiteboard.svg`；各 SVG 标注来源，使用 ISC 并保留 Feather 部分的 MIT 许可。见同目录 `LICENSE-lucide`。另有 28 个项目自绘的 MIT 图标（包含剪存入口的 `clip-inbox.svg` 和 `clip-inbox-open.svg`、阅读入口的 `book-open.svg`、共享文件夹 `folder-shared.svg` 和 `folder-shared-open.svg`、`globe.svg` 与共享按钮的后备图标 `share.svg`、上游原创 MIT 的 `doc-blocks.svg` 与 `doc-table.svg`）。 |
 | `assets/icons/layer-front.svg` | Reuses Excalidraw's BringToFrontIcon at 3a317b5 (MIT), also included in the board icon set. |
 | macOS 共享按钮的 `square.and.arrow.up` | 通过 AppKit 的 [系统符号 API](https://developer.apple.com/documentation/appkit/nsimage/init(systemsymbolname:accessibilitydescription:)) 在运行时获取；不随仓库或发行包分发 Apple 图形素材。 |
 | Native iPhone/iPad controls and shared-documents badge | UIKit obtains SF Symbols at runtime using `UIImage(systemName:)`. The badge background is drawn by this project. No Apple symbol artwork is stored in the repository or bundled as a resource. |
-| `packaging/macos/fei-notes.png` | 飞记的应用图标，随飞记构建嵌入。 |
+| `packaging/macos/fei-notes.png` | Fei Notes product artwork. The macOS bundle icon and the Chromium images in `extensions/fei-notes-clipper/icons/` are generated from this file. See [LICENSES.md](LICENSES.md) for branding terms. |
+| `extensions/fei-notes-clipper/popup.html` | Five original Fei Notes outline icons for article, selection, area, link, and paste. MIT. |
 | `assets/branding/` | 上游 Quiet.md 品牌资源，未嵌入飞记构建。 |
 | `assets/icons/excalidraw/`（画板界面的 96 个图标：工具栏、属性面板、菜单、页脚，含 6 个工具激活时的填充版 `*-filled.svg`） | 取自 Excalidraw `packages/excalidraw/components/icons.tsx` @ 3a317b5（MIT，© Excalidraw），其中多数由 tabler-icons（MIT，© Paweł Kuna）改来；每个文件开头注明对应的上游图标。由 `icons.tsx` 原样渲染成 SVG，只把 `var(--icon-fill-color)` 换成 `currentColor`、根元素上的 CSS 旋转换成 SVG 变换，编组 / 取消编组图标的白色手柄改成蒙版镂空（界面按单色绘制图标）。不属于上述 Nucleo 图标 |
 | New `assets/icons/ft-*.svg` data table field icons | Original Quiet.md artwork, MIT. |

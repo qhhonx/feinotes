@@ -1008,6 +1008,26 @@ impl Store {
         set_value(self.sqlite.as_ref().unwrap().read()?, "settings", &serde_json::to_vec(settings)?)
     }
 
+    /// Save the local route and synchronized folder marker in the same write.
+    pub fn save_clipper_settings(&mut self, settings: &Settings) -> Result<()> {
+        let _lock = self.begin_write()?;
+        let mut db = self.sqlite.as_ref().context("Clipping requires a SQLite library")?.connect()?;
+        let tx = db.transaction()?;
+        let mut index: HashMap<String, Meta> = read_map(&tx, "library_entries")?;
+        let destination = settings.clipper_folder.as_ref().or(settings.clipper_inbox.as_ref());
+        for (id, meta) in &mut index {
+            let mark = Some(id) == destination && meta.folder.is_some() && meta.share_root.is_none();
+            if mark != meta.clipper_destination {
+                meta.clipper_destination = mark;
+                write_meta(&tx, id, meta)?;
+            }
+        }
+        set_value(&tx, "settings", &serde_json::to_vec(settings)?)?;
+        tx.commit()?;
+        self.index = index;
+        Ok(())
+    }
+
     pub(super) fn finish_sqlite_history(&self, index: &HashMap<String, Meta>, trash: &HashMap<String, Trashed>,
         moves: &[(String, bool)], titles: &[(String, String)]) -> Result<()> {
         let mut db = self.sqlite.as_ref().unwrap().connect()?;

@@ -33,6 +33,8 @@ The iPhone and iPad apps require iOS 17 and iPadOS 17 or later, respectively. Th
 
 ## Source and development
 
+The [Fei Notes Clipper preview](docs/FEINOTES-WEB-CLIPPER.md) comes with the Mac app. Open Settings → Web Clipper to set up Chrome and save articles, selections, picked elements, links, and pasted content to Fei Notes.
+
 Fei Notes is built with Rust, GPUI, SQLite and Loro. Swift bridges integrate CloudKit and StoreKit. The document engine lives in `crates/core`; the root crate contains the shared editor and desktop app. `packaging/ios` provides the native UIKit host and pinned mobile backend.
 
 You can build the local editor from the published source for personal, noncommercial use:

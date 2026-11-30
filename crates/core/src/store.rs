@@ -48,6 +48,9 @@ pub struct Meta {
     /// A folder, by its name on disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// The clip destination glyph follows its personal folder across devices.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clipper_destination: bool,
     /// Owner-side reference to the authoritative shared library.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_root: Option<String>,
@@ -161,7 +164,7 @@ fn catalogue_closed_default() -> bool { true }
 impl Default for Meta {
     fn default() -> Self {
         Self {
-            folder: None, share_root: None, top_order: None, created: 0, modified: 0, pinned: false, opened: 0,
+            folder: None, clipper_destination: false, share_root: None, top_order: None, created: 0, modified: 0, pinned: false, opened: 0,
             width: PageWidth::default(), catalogue_closed: true,
             parent: None, order: 0, shared_order: None, starred: 0, reading: false,
             info: InfoRow::default(), refs_hidden: false,
@@ -280,6 +283,11 @@ pub struct FolderLook {
 /// which belong to this computer.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Settings {
+    /// Browser clips use library folder IDs so a rename or move keeps the destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipper_inbox: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipper_folder: Option<String>,
     /// The top-level folder's look (`Store::look_at`), kept through other writes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<FolderLook>,

@@ -1,0 +1,138 @@
+/* Web counterparts of the Fei Notes design popover and menu tokens. */
+:root {
+  color-scheme: light dark;
+  --surface: light-dark(#fff, #262626);
+  --foreground: light-dark(#171717, #fafafa);
+  --muted: light-dark(#525252, #a3a3a3);
+  --rule: light-dark(#e5e5e5, #ffffff1a);
+  --hover: light-dark(#f5f5f5, #ffffff0f);
+  --accent: light-dark(#1456f0, #a9bfff);
+  --accent-tint: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  --accent-hover: color-mix(in srgb, var(--accent) 15%, var(--surface));
+  --success: light-dark(#187650, #78d5aa);
+  --error: light-dark(#b42318, #ff9f98);
+  --row-radius: 8px;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  width: 320px;
+  margin: 0;
+  padding: 7px;
+  background: var(--surface);
+  color: var(--foreground);
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+.header {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 9px 12px;
+  border-bottom: 1px solid var(--rule);
+}
+.brand-icon { flex: none; margin: 0 -2px 0 -3px; }
+.header-text { min-width: 0; }
+h1 { margin: 0 0 3px; font-size: 15px; font-weight: 650; }
+.header p { margin: 0; font-size: 12px; }
+.header .site { margin-top: 1px; color: var(--muted); font-size: 11px; }
+.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.actions {
+  display: grid;
+  gap: 2px;
+  padding: 5px 0;
+}
+.action {
+  border-radius: var(--row-radius);
+  cursor: pointer;
+}
+.action {
+  appearance: none;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 11px;
+  align-items: center;
+  width: 100%;
+  min-height: 45px;
+  padding: 6px 10px;
+  border: 0;
+  text-align: start;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+}
+.action-icon {
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.action-text { display: grid; gap: 1px; }
+.action-label { font-weight: 600; }
+.action-help { color: var(--muted); font-size: 11.5px; }
+.action.primary { background: var(--accent-tint); }
+.action.primary :is(.action-label, .action-icon) { color: var(--accent); }
+.action.primary:hover:not(:disabled) { background: var(--accent-hover); }
+.action:hover:not(:disabled) { background: var(--hover); }
+.action[aria-expanded="true"] { background: var(--hover); }
+.action:disabled { opacity: 0.53; cursor: default; }
+:is(button, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.paste {
+  padding: 7px 10px;
+  border-top: 1px solid var(--rule);
+}
+.paste textarea {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--rule);
+  border-radius: var(--row-radius);
+  background: var(--surface);
+  color: var(--foreground);
+  font: inherit;
+  resize: none;
+}
+.paste textarea::placeholder { color: var(--muted); }
+.paste-preview { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
+.paste-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 7px; }
+.paste-actions button {
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.paste-actions button:hover:not(:disabled) { background: var(--hover); }
+.paste-actions #paste-save { background: var(--accent-tint); color: var(--accent); font-weight: 600; }
+.paste-actions #paste-save:hover:not(:disabled) { background: var(--accent-hover); }
+.paste-actions button:disabled { opacity: 0.53; cursor: default; }
+.try-page { margin: 2px 3px 7px; padding: 8px; border-radius: var(--row-radius); background: var(--hover); }
+.try-page p { margin: 0 2px 4px; color: var(--muted); font-size: 12px; }
+.try-page .footer-action { color: var(--accent); }
+.try-page .footer-action:hover { background: var(--accent-tint); }
+.feedback { padding: 6px 10px 5px; }
+#status { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+.feedback[data-state="pending"] { color: var(--muted); }
+.feedback[data-state="ok"] { color: var(--success); }
+.feedback[data-state="err"] { color: var(--error); }
+.popup-footer { display: flex; align-items: center; justify-content: space-between; padding-top: 4px; border-top: 1px solid var(--rule); }
+.build-version { font-size: 11px; color: var(--muted); padding-inline-start: 8px; }
+.footer-action {
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--row-radius);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font: inherit;
+}
+.footer-action:hover { background: var(--hover); color: var(--foreground); }

@@ -581,6 +581,8 @@ pub(crate) fn watch_themes(cx: &mut Context<Workspace>) {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
     #[default] General, Appearance, Shortcuts, Library,
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    Clipper,
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     SharedSync,
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -615,6 +617,8 @@ impl Page {
             Page::Appearance => tr("外观", "Appearance"),
             Page::Shortcuts => tr("快捷键", "Shortcuts"),
             Page::Library => tr("文档库", "Library"),
+            #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+            Page::Clipper => tr("剪存", "Web Clipper"),
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             Page::SharedSync => tr("共享同步状态", "Shared sync status"),
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -634,6 +638,8 @@ impl Page {
             Page::Appearance => "palette",
             Page::Shortcuts => "keyboard",
             Page::Library => "storage",
+            #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+            Page::Clipper => "clip-inbox",
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             Page::SharedSync => "storage",
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -648,6 +654,8 @@ impl Page {
 /// The settings sidebar. Trash is a view, represented by `None`.
 const NAV: &[Option<Page>] = &[
     Some(Page::General), Some(Page::Appearance), Some(Page::Shortcuts), Some(Page::Library),
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    Some(Page::Clipper),
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     Some(Page::Cloud),
     None, Some(Page::About),
@@ -1317,7 +1325,13 @@ impl Workspace {
 
     pub(crate) fn render_pref_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = self.pref_menu.as_ref()?;
-        if self.view != View::Settings || !matches!(self.settings_page, Page::General | Page::Library) { return None }
+        let allowed = match self.settings_page {
+            Page::General | Page::Library => true,
+            #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+            Page::Clipper => true,
+            _ => false,
+        };
+        if self.view != View::Settings || !allowed { return None }
         let b = *self.pref_anchors.borrow().get(m.id)?;
         let rows = m.labels.iter().enumerate().map(|(i, label)| {
             let g = SharedString::from(format!("{}-opt-{i}", m.id));
@@ -1890,6 +1904,8 @@ impl Workspace {
             Page::Appearance => self.appearance_page(cx),
             Page::Shortcuts => self.shortcut_settings(cx),
             Page::Library => self.library_page(cx),
+            #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+            Page::Clipper => self.clipper_page(cx),
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             Page::SharedSync => {
                 let mut rows = vec![cloud_sync_row(self, self.store.root(), cx)];
@@ -2149,6 +2165,65 @@ impl Workspace {
     pub(crate) fn personal_settings_store(&self, cx: &App) -> Option<crate::shared_store::SharedStore> {
         let store = cx.global::<crate::shared_store::SharedStore>();
         (!store.is_shared() && store.root() == crate::store::Store::root_dir()).then(|| store.clone())
+    }
+
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    fn clipper_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        if crate::clipper_host::extension_dir().is_err() {
+            return group(None, vec![row(tr("浏览器扩展", "Browser extension"),
+                desc(tr("当前构建缺少飞记剪存扩展。", "This build is missing the browser extension.")),
+                div()).into_any_element()]).into_any_element();
+        }
+        let installation = group(Some(tr("浏览器扩展", "Browser extension")), vec![
+            row(tr("飞记剪存", "Fei Notes Web Clipper"),
+                desc(tr("在飞记的安装指南里加载 Chrome 扩展并试剪。",
+                    "Use the in-app guide to load the Chrome extension and try your first clip.")),
+                button("clipper-install", tr("安装飞记剪存", "Install Web Clipper"))
+                    .on_click(cx.listener(|w, _, window, cx| {
+                        if let Err(error) = crate::clipper_host::show_install_guide(window, cx) {
+                            w.clipper_error(&error, cx);
+                        }
+                    }))).into_any_element(),
+        ]);
+        let folder = if let Some(mut store) = self.personal_settings_store(cx) {
+            let settings = store.settings();
+            let entries = store.list();
+            let entries: std::collections::HashMap<_, _> = entries.iter().map(|entry| (entry.id.as_str(), entry)).collect();
+            let mut folders: Vec<_> = entries.keys().filter(|&&id| Some(id) != settings.clipper_inbox.as_deref())
+                .filter_map(|&id| crate::web_clip::personal_folder_path(&entries, id).map(|path| (path, id.to_string()))).collect();
+            folders.sort();
+            let inbox = settings.clipper_inbox.as_deref().and_then(|id| crate::web_clip::personal_folder_path(&entries, id))
+                .unwrap_or_else(|| crate::web_clip::inbox_name().into());
+            let selected = folders.iter().position(|(_, id)| Some(id) == settings.clipper_folder.as_ref()).map_or(0, |i| i + 1);
+            let labels = std::iter::once(inbox).chain(folders.iter().map(|(name, _)| name.clone())).collect();
+            self.select("clipper-folder", labels, selected, move |w, choice, cx| {
+                let Some(mut store) = w.personal_settings_store(cx) else { return };
+                let mut settings = store.settings();
+                settings.clipper_folder = choice.checked_sub(1).and_then(|i| folders.get(i)).map(|(_, id)| id.clone());
+                if let Err(error) = store.with(None, |library| library.save_clipper_settings(&settings)) {
+                    w.clipper_error(&error, cx);
+                    return;
+                }
+                store.refresh_clipper_destination();
+                if !w.is_shared() {
+                    w.entries.set(store.list());
+                    w.sort();
+                    w.sync_peers(cx, &w.entries, None);
+                }
+            }, cx).into_any_element()
+        } else { div().child(tr("个人文档库未打开", "Personal library unavailable")).into_any_element() };
+        let preferences = group(Some(tr("偏好设置", "Preferences")), vec![
+            row(tr("默认保存到", "Save to"),
+                desc(tr("首次使用收件箱时会在「我的文档」创建它。", "The inbox appears in My Documents the first time it’s used.")),
+                folder).into_any_element(),
+        ]);
+        div().flex().flex_col().gap(px(24.)).child(installation).child(preferences).into_any_element()
+    }
+
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    fn clipper_error(&mut self, error: &anyhow::Error, cx: &mut Context<Self>) {
+        let message = crate::localized_format!("剪存设置失败：{}", "Could not update clipper settings: {}", diagnostic(&error.to_string()));
+        self.show_toast_kind(ui::ToastKind::Error, &message, cx);
     }
 
     pub(crate) fn personal_history_limit(&self, cx: &App) -> u32 {

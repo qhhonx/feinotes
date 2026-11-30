@@ -317,6 +317,7 @@ for file in "$binary" "$bridge"; do
 done
 cp "$profile" "$app/Contents/embedded.provisionprofile"
 /bin/sh packaging/macos/brand-app.sh "$app" "$(cat "$work/bundle-id")" "$work/rust-notices.txt"
+python3 extensions/fei-notes-clipper/host/bundle-extension.py "$app/Contents/Resources" "$version"
 # An installer may run as root, but App Store users must be able to read its payload.
 chmod -R a+rX "$app"
 sign=(--force --sign "$identity")
