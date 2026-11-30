@@ -1,0 +1,20 @@
+Thank you for trying Fei Notes and for every piece of feedback.
+
+If something goes wrong or you have a suggestion, you can reach us here:
+• TestFlight: take a screenshot while using Fei Notes, open its preview, then choose Done → Share Beta Feedback. You can also open TestFlight → Fei Notes → Send Beta Feedback and attach a screenshot.
+• Telegram feedback group: in Fei Notes, open Settings → About → Telegram Feedback Group.
+• Website support: https://feinotes.app/en/support/ (support@feinotes.app)
+• You can also reply to the social media post or discussion where you found Fei Notes.
+Please include your device, OS and app version, and what you did before the issue occurred.
+
+Changes based on your feedback:
+• Sharing and More now use UIKit's native symbols. Online dots and sync warnings appear separately, without rescaling the people or ellipsis symbols. Please check both interface styles, rotation, and older iPadOS versions.
+• The Lark and Notes document themes have updated headings, paragraph spacing, lists, quotes, and tables. Please check long documents, mixed text and images, and horizontally scrolling tables on different screens.
+
+New features and other improvements:
+• Handoff: continue the same document on another device with its reading/editing mode and position. Editing Handoff restores the caret and keyboard. Shared documents still follow your current access permissions.
+• Show Authors: view author marks backed by reliable records in shared documents. Showing them temporarily enters reading mode; hiding them restores your previous mode. Switching directly to editing dismisses them. Please check mixed-author paragraphs, tables, and images.
+• Clipped documents: browse content clipped on a Mac and synced through iCloud. Clip inboxes and selected destination folders have a dedicated icon.
+• Sync diagnostics: preview a redacted report before choosing to save or share it when reporting a sync problem.
+
+Please focus on Handoff between two devices, document and attachment sync, and opening shared documents with editing or read-only access, including permission changes. iCloud sync and collaboration are included during TestFlight testing without a subscription.
