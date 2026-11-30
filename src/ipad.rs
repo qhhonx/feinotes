@@ -788,6 +788,12 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                             if !marks && !edit_child && matches!(command.action.as_str(),"new" | "new-document" | "new-markdown" | "import" | "delete" | "move" | "pin" | "star" | "duplicate" | "backup" | "restore-backup" | "library-copy" | "restore" | "purge" | "empty-trash") { return; }
                         }
                         match command.action.as_str() {
+                            #[cfg(all(target_abi = "sim", feature = "mobile-qa"))]
+                            "qa-shared-handoff-editing" if crate::ipad_session::offline_invitation_fixture()
+                                && std::env::var_os("FEI_QA_SHARED_HANDOFF_EDITING").is_some()
+                                && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => {
+                                workspace.resume_shared_handoff_fixture(window, cx);
+                            }
                             #[cfg(feature = "mobile-qa")]
                             "qa-shared-browser-refresh" if workspace.mobile_personal_browser(cx)
                                 && crate::ipad_session::sync_badge_fixture()

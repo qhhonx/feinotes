@@ -311,6 +311,33 @@ final class EditorProbeTests: XCTestCase {
         XCTAssertTrue(folder.isHittable)
     }
 
+    func testSharedEditingHandoffRestoresKeyboardAndCaret() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
+        app.launchArguments += ["-AppleLanguages", "(en)"]
+        app.launchEnvironment["FEI_NOTES_MODE"] = "cloud"
+        app.launchEnvironment["FEI_NOTES_CLOUD_CHANNEL"] = "44ecb219-6dec-4b51-ae62-bcd575b86813"
+        app.launchEnvironment["FEI_QA_SYNC_BADGE"] = "1"
+        app.launchEnvironment["FEI_QA_OFFLINE_INVITATION"] = "1"
+        app.launchEnvironment["FEI_QA_SHARED_HANDOFF_EDITING"] = "1"
+        app.launchEnvironment["FEI_LIVE_CLOUD_PROBE"] = "1"
+        app.launch()
+        let shared = app.segmentedControls["fei.notes.tabs"].buttons["Shared documents"]
+        XCTAssertTrue(shared.waitForExistence(timeout: 12))
+        shared.tap()
+        let note = app.tables["fei.notes.list"].staticTexts["FEI_SHARED_WRITABLE"].firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 12))
+        note.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "Editing Handoff must open native input without a tap on the document")
+        app.typeText("X")
+        let editor = app.otherElements["fei.qa.editor-state"]
+        let insertion = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in
+            (editor.value as? String)?.contains("共X享正文") == true
+        },object: editor)
+        XCTAssertEqual(XCTWaiter.wait(for: [insertion],timeout: 6), .completed)
+    }
+
     func testSharedSyncBadgeAndStableEditor() {
         continueAfterFailure = false
         let app = XCUIApplication()

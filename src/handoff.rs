@@ -112,6 +112,8 @@ unsafe extern "C" {
     fn fei_handoff_event(event: *const std::ffi::c_char, detail: *const std::ffi::c_char);
     #[cfg(target_os = "ios")]
     fn fei_handoff_status(status: *const std::ffi::c_char);
+    #[cfg(target_os = "ios")]
+    fn fei_ios_handoff_editor_ready(scope: *const std::ffi::c_char) -> bool;
 }
 
 fn trace(event: &std::ffi::CStr, detail: &std::ffi::CStr) {
@@ -343,6 +345,21 @@ impl Handoff {
 }
 
 impl Workspace {
+    #[cfg(all(target_os = "ios", target_abi = "sim", feature = "mobile-qa"))]
+    pub(crate) fn resume_shared_handoff_fixture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_shared() { return; }
+        let Some(id) = self.current.clone() else { return; };
+        let Some(editor) = self.editor.as_ref().map(|editor| editor.read(cx)) else { return; };
+        if editor.core.doc.title.text != "FEI_SHARED_WRITABLE" { return; }
+        let Some(block) = editor.core.doc.blocks.iter().find(|block| block.text.text == "共享正文") else { return; };
+        let Ok(mut activity) = Outgoing::default().activity(self, cx) else { return; };
+        activity.position = Some(Position::Editing { anchor: Anchor { pos: Pos::new(block.id, "共".len()), row: 1 } });
+        activity.caret = None;
+        // The offline fixture is already open. Start at the verified shared-room continuation.
+        activity.revision = Revision::Digest(document_digest(editor.handoff_document()));
+        self.await_shared_handoff(id, activity, window, cx);
+    }
+
     pub(crate) fn cancel_handoff_if_left(&mut self) {
         if self.handoff.active.as_ref().is_some_and(|(_, route)| *route != Route::of(self)) {
             self.handoff = Handoff::default();
@@ -526,10 +543,42 @@ impl Workspace {
             self.apply_handoff_mode(reading, window, cx);
             let restored = editor.update(cx, |editor, cx| editor.restore_handoff_position(position, window, cx));
             trace(c"position restored", restored);
+            #[cfg(target_os = "ios")]
+            if restored == c"editing" {
+                self.resume_handoff_input(&editor, window, cx);
+            }
         } else if let Some(position) = activity.position {
             trace(c"position skipped", position.kind());
         }
         cx.notify();
+    }
+
+    #[cfg(target_os = "ios")]
+    fn resume_handoff_input(&self, editor: &Entity<crate::editor::view::Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(scope) = CString::new(crate::ipad::editor_scope(self)) else { return; };
+        let id = self.current.clone();
+        let editor_id = editor.entity_id();
+        let selection = editor.read(cx).core.sel;
+        // The Rust editor can finish opening before UIKit attaches its input view.
+        cx.spawn_in(window, async move |this, cx| {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(3) {
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+                let done = this.update_in(cx, |ws, window, cx| {
+                    if ws.view != View::Doc || ws.current != id || ws.unsaved { return true; }
+                    let Some(editor) = ws.editor.as_ref().filter(|editor| editor.entity_id() == editor_id) else { return true; };
+                    let editor = editor.read(cx);
+                    if editor.read_only || editor.board_open() || editor.core.sel != selection || editor.marked.is_some() { return true; }
+                    if !unsafe { fei_ios_handoff_editor_ready(scope.as_ptr()) } { return false; }
+                    let focus = editor.focus_handle(cx);
+                    crate::gpui_compat::focus(window, &focus, cx);
+                    gpui_mobile::show_keyboard();
+                    trace(c"input activated", c"editing");
+                    true
+                }).unwrap_or(true);
+                if done { break; }
+            }
+        }).detach();
     }
 
     fn await_shared_handoff(&mut self, id: String, activity: Activity, window: &mut Window, cx: &mut Context<Self>) {

@@ -826,6 +826,10 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         if next.confirmation != oldState?.confirmation || (next.confirmation?.versions != nil && (next.busy != oldState?.busy || next.cloud_history != oldState?.cloud_history)) { showConfirmation(next.confirmation) }
         host.deliverPendingInvitation()
         #if FEI_MOBILE_QA
+        if next.kind == "note",next.title == "FEI_SHARED_WRITABLE",next.shared_session,
+           oldState?.editor_scope != next.editor_scope,ProcessInfo.processInfo.environment["FEI_QA_SHARED_HANDOFF_EDITING"] == "1" {
+            send("qa-shared-handoff-editing",scope: next.editor_scope)
+        }
         if next.kind == "note",next.title == "QA standalone collaboration",next.shared_session,
            oldState?.editor_scope != next.editor_scope,ProcessInfo.processInfo.environment["FEI_QA_SHARED_BROWSER_REFRESH"] == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in

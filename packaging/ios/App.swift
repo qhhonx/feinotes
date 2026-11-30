@@ -387,6 +387,16 @@ final class EditorHost: FeiRouteController {
               editorOverlapsChrome == shouldOverlapChrome else { return -1 }
         return Float(editorChromeInsets.top)
     }
+    func handoffEditorReady(scope: String) -> Bool {
+        guard let state = toolbarState, state.kind == "note", state.editor_scope == scope,
+              state.can_edit, state.write_allowed, !state.busy, !state.find_active, !state.board_open,
+              let frame = editorView, !frame.isHidden, frame.bounds.height > 0,
+              let window = frame.window, window.isKeyWindow, window.windowScene?.activationState == .foregroundActive,
+              let route = frame.controller.parent as? FeiRouteController, let navigation = route.navigationController,
+              navigation.topViewController === route, navigation.transitionCoordinator == nil else { return false }
+        return route.presentedViewController == nil && navigation.presentedViewController == nil
+            && window.rootViewController?.presentedViewController == nil
+    }
     func refreshEditorLayout() {
         guard let frameView = editorView,let parent = frameView.controller.parent as? FeiRouteController else { return }
         let expanded = usesTopTools(in: parent)
@@ -745,6 +755,12 @@ func feiIOSEditorBottomInset() -> Float { Float(EditorHost.active?.editorChromeI
 @MainActor
 @_cdecl("fei_ios_handoff_reading_inset")
 func feiIOSHandoffReadingInset() -> Float { EditorHost.active?.handoffReadingInset ?? -1 }
+
+@MainActor
+@_cdecl("fei_ios_handoff_editor_ready")
+func feiIOSHandoffEditorReady(_ scope: UnsafePointer<CChar>) -> Bool {
+    EditorHost.active?.handoffEditorReady(scope: String(cString: scope)) == true
+}
 
 private let editorFrameLog = OSLog(subsystem: "app.feinotes",category: "EditorPerformance")
 
