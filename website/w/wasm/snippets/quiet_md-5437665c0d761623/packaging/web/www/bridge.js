@@ -34,26 +34,3 @@ export async function writeDocumentClipboard(text, xml, cut) {
     [richClipboardType]: rich,
   })]);
 }
-
-export async function readDocumentClipboard(plain) {
-  const clipboard = navigator.clipboard;
-  if (plain) return {text: await clipboard.readText(), images: []};
-  const items = await clipboard.read();
-  const result = {images: []};
-  let imageBudget = clipboardLimit;
-  for (const item of items) {
-    for (const [key, type] of [['text', 'text/plain'], ['html', 'text/html'], ['xml', richClipboardType]]) {
-      if (result[key] !== undefined || !item.types.includes(type)) continue;
-      const blob = await item.getType(type);
-      if (blob.size <= clipboardLimit) result[key] = await blob.text();
-    }
-    if (item.types.includes('image/png')) {
-      const blob = await item.getType('image/png');
-      if (blob.size && blob.size <= imageBudget) {
-        imageBudget -= blob.size;
-        result.images.push(new Uint8Array(await blob.arrayBuffer()));
-      }
-    }
-  }
-  return result;
-}

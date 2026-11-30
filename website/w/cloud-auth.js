@@ -33,7 +33,7 @@ export class AppleSignIn {
     this.challenge=null;
     this.preparing=true;
     this.button.disabled=true;
-    this.setLabel('正在准备 Apple 授权…');
+    this.setLabel('正在准备登录…');
     try{
       // This request only obtains Apple's challenge. The signed-in session
       // will be consumed by the private database, not an identity probe.
@@ -52,7 +52,7 @@ export class AppleSignIn {
       this.setLabel('使用 Apple 账号登录');
     }catch{
       if(!this.disposed){
-        this.setLabel('重试 Apple 授权');
+        this.setLabel('重试登录');
         this.onStatus('暂时无法打开 Apple 登录。');
       }
     }finally{
@@ -73,7 +73,7 @@ export class AppleSignIn {
     this.popup=window.open(target,`feinotes_signin_${crypto.randomUUID()}`,'popup=yes,width=530,height=750');
     if(!this.popup||this.popup===window){
       this.popup=null;
-      this.onStatus('浏览器未打开 Apple 登录窗口。');
+      this.onStatus('请允许弹出窗口，然后重试。');
       void this.prepare();
       return;
     }
@@ -107,11 +107,11 @@ export class AppleSignIn {
     }
     this.connecting=true;
     this.resetWindow();
-    this.onStatus('正在读取 iCloud 私有文档库…');
+    this.onStatus('正在打开 iCloud 文档库…');
     try{await this.onSession(session,this.clientId);}
     catch(error){
       if(!this.disposed){
-        this.onStatus(error?.userMessage||'无法读取 iCloud 私有文档库，请重试。');
+        this.onStatus(error?.userMessage||'无法打开 iCloud 文档库，请重试。');
         this.setLabel('重新登录 Apple');
         this.button.disabled=false;
       }

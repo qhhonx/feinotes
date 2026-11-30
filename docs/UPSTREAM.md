@@ -21,6 +21,8 @@ Keep product additions separate when importing upstream changes. Preserve origin
 
 ## Imported upstream updates
 
+- 2026-11-30, selected [705d5e04](https://github.com/s1dashu/quiet-md/commit/705d5e0485bc43e5de5e2bbb4bf11aee843ee261) and the import fixture portability follow-up from [b359a038](https://github.com/s1dashu/quiet-md/commit/b359a03896429bf090fc3e7f37ff188db800f3fa): adopted the common GPUI hairline patch (positive subpixel dimensions keep one device pixel) and normalized test-only path separators in the mixed import fixture. No library, synchronization or product identity change. The full upstream merge is still pending.
+
 - 2026-11-29, selected fixes from [aa6a182c](https://github.com/s1dashu/quiet-md/commit/aa6a182c76badad92e0029cc1f350a5466a54df7) and [668f2011](https://github.com/s1dashu/quiet-md/commit/668f2011fa3d1d5626ed523bbcf68daae055a007): adopted device-pixel snapping for math rules and single-batch mixed file/folder sidebar drops. The import retains Fei Notes' shared-library access guard, originating-library check and undo journal, with file-library and SQLite hierarchy regression coverage. These ports do not advance the merged upstream ancestor.
 
 - 2026-11-27, through `ed822184a0bfee8ee23a3abfaa162ef43b9ffcee`: merged 106 upstream commits. Adopted file-library metadata shards and background filesystem moves, and integrated common editor, scroll and appearance changes. Fei Notes retains SQLite-backed document and folder operations, shared access checks, native mobile navigation, and its current personal and shared Home controls. Data-table creation stays outside Fei Notes.
