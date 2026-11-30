@@ -1271,6 +1271,7 @@ impl Workspace {
                 let room = room.clone();
                 Some(crate::design::Button::destructive("members-delete-document").sized(crate::design::ButtonSize::Sm)
                     .label(self.shared_end_label(&room,cx)).disabled(busy || !self.sharing_account_ready(cx))
+                    .relative().children(crate::devtools::anchor_probe("qa-member-end-share"))
                     .on_click(cx.listener(move |w, _, _, cx| w.ask_end_shared(room.clone(), cx))))
             } else { None })
             .children((!header_close).then(|| crate::design::Button::outline("sharing-close").sized(crate::design::ButtonSize::Sm)
@@ -1292,6 +1293,7 @@ impl Workspace {
                 .flex().items_center().justify_center().child(ui::icon("share", 18., white()))))
             .child(sharing_panel_title(title).flex_1())
             .when(header_close, |d| d.child(crate::design::Button::close("sharing-close").disabled(busy)
+                .relative().children(crate::devtools::anchor_probe("qa-sharing-close"))
                 .on_click(cx.listener(|w, _, window, cx| w.close_sharing(window, cx)))));
         if accepting && let Some(bounds) = self.sharing.accept_at.and_then(|key| self.home.anchor(key)) {
             let pos = point(bounds.left(), bounds.bottom() + px(4.));

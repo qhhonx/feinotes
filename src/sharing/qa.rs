@@ -14,6 +14,59 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
     if name.starts_with("folder-sidebar-") { return folder_sidebar_step(name, &root, primary, cx); }
     if let Some(action) = name.strip_prefix("shared-drop ") { return shared_drop(action, primary, cx); }
     if let Some(action) = name.strip_prefix("move-matrix-") { return move_matrix(action, primary, cx); }
+    if let Some(action) = name.strip_prefix("dismissal-") {
+        return primary.update(cx, |w, window, cx| -> Result<()> {
+            match action {
+                "personal" => {
+                    w.set_pref(|p| { p.language = "zh".into(); p.english = false; p.appearance = "light".into(); }, cx);
+                    let id = w.entries.iter().find(|entry| entry.title == "Personal fixture").context("Missing personal fixture")?.id.clone();
+                    w.open(&id, window, cx);
+                    w.create_shared_note(&id, window, cx);
+                }
+                "public-option" => w.set_public_link(true, window, cx),
+                "public-retained" => ensure!(matches!(w.sharing.sheet, Some(Sheet::Create(_))) && w.sharing.public_link, "Lost the selected invitation audience"),
+                "new" => w.open_new_shared_item(NewSharedItem::Document, window, cx),
+                "new-retained" => ensure!(matches!(w.sharing.sheet, Some(Sheet::CreateNew(..))) && w.sharing.folder_name.read(cx).text == "Synthetic proposal", "Lost the new shared document name"),
+                "email-retained" => ensure!(matches!(w.sharing.sheet, Some(Sheet::Create(_) | Sheet::Invite(_)))
+                    && w.sharing.email.read(cx).text == "person@example.test", "Lost the invitation email"),
+                "email-empty" => ensure!(matches!(w.sharing.sheet, Some(Sheet::Create(_))) && w.sharing.email.read(cx).text.is_empty(), "Explicit close did not clear the draft on reopen"),
+                "home" => w.show_view(View::Home, cx),
+                "accept-retained" => ensure!(w.view == View::Home && w.accept_invitation_open()
+                    && w.sharing.link.read(cx).text == "https://feinotes.app/share/?g=synthetic-fei-ui", "Lost the pasted invitation or navigated behind the popover"),
+                "member-open" => {
+                    let room = w.current_room(cx).context("Missing published room")?;
+                    w.open_member_management(room, window, cx);
+                }
+                "members" | "confirm" => {
+                    let room = w.sheet_room().context("Missing member panel")?;
+                    ensure!(matches!(w.sharing.sheet, Some(Sheet::Members(_))) && w.stopping_original(room, cx)
+                        && w.sharing.reply.as_ref().is_some_and(|reply| reply.members.len() == 1), "The original sharing or roster changed");
+                    ensure!(matches!(w.confirm, Some(crate::app::Confirm::EndSharing { .. })) == (action == "confirm"), "Wrong confirmation layer");
+                }
+                "conflict-open" | "conflict-open-notes-dark" => {
+                    let notes_dark = action.ends_with("notes-dark");
+                    w.set_pref(|p| {
+                        p.language = "zh".into();
+                        p.english = false;
+                        p.appearance = if notes_dark { "dark" } else { "light" }.into();
+                        p.feishu = !notes_dark;
+                        p.interface_style = if notes_dark { "notes" } else { "feishu" }.into();
+                    }, cx);
+                    w.reload_themes(cx);
+                    let id = w.entries.iter().find(|entry| entry.title == "项目交付清单").context("Missing conflict fixture")?.id.clone();
+                    w.open(&id, window, cx);
+                }
+                "conflict-shown" | "conflict-closed" => {
+                    ensure!(w.conflict_review_is_current(cx) == (action == "conflict-shown"), "Wrong comparison dialog state");
+                    ensure!(w.has_conflict_banner(cx) && w.entries.iter().all(|entry| !entry.title.contains("恢复副本")),
+                        "Dismissal resolved the conflict or created copies");
+                }
+                _ => anyhow::bail!("Unknown dismissal replay step: {action}"),
+            }
+            eprintln!("DISMISSAL_OK {action}");
+            Ok(())
+        })?;
+    }
     match name {
         "author-highlights-open" => primary.update(cx, |ws,window,cx| -> Result<()> {
             let rooms: Vec<Room> = serde_json::from_slice(&std::fs::read(root.join("qa-session-rooms.json"))?)?;

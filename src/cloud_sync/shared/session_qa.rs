@@ -218,6 +218,36 @@ pub(crate) fn prepare(root: &Path) -> Result<PathBuf> {
             fs::write(room_root(&personal, &room.scope.note)?.join("seed-published"), b"synthetic shared owner")?;
         }
     }
+    if std::env::var_os("FEI_QA_RECOVERY_PREVIEW").is_some() {
+        let mut store = Store::open_sqlite_at(personal.clone())?;
+        let doc = crate::docxml::parse("<title>项目交付清单</title><p>请核对交付时间，再保存要保留的版本。</p>")?;
+        let id = store.create_from(&doc)?;
+        let mut journal = Journal::open(&personal, None)?;
+        journal.merge(&Default::default())?;
+        let base = journal.text_state(&id)?.context("Missing synthetic conflict base")?;
+        let mut local = store.load_for_edit(&id, false)?;
+        let mut received = local.clone();
+        let left = crate::docxml::parse("<table><tbody><tr><td><p>本机修改</p></td><td><p>周三交付</p></td></tr></tbody></table>")?.blocks.remove(0);
+        let mut right = crate::docxml::parse("<table><tbody><tr><td><p>iCloud 修改</p></td><td><p>周四交付</p></td><td><p>待确认</p></td></tr></tbody></table>")?.blocks.remove(0);
+        right.id = left.id;
+        if let (crate::model::BlockKind::Table(left_table), crate::model::BlockKind::Table(right_table)) = (&left.kind, &mut right.kind) {
+            right_table.rows[0][0].blocks[0].id = left_table.rows[0][0].blocks[0].id;
+        }
+        local.blocks.push(left);
+        received.blocks.push(right);
+        let data = content::edit(&base, 427551, &received)?.context("Missing synthetic remote edit")?;
+        store.save(&id, &local)?;
+        journal.merge(&Default::default())?;
+        journal.receive(crate::cloud_sync::Changes {
+            retention: Some(crate::cloud_sync::retention::Receipt { ready: true, ..Default::default() }),
+            uploaded: vec![], edits: vec![crate::cloud_sync::Edit { id: uuid::Uuid::new_v4().to_string(),
+                note: id.clone(), data: crate::cloud_sync::Bytes(data), collaborator: false, author: None }],
+            token: Some(crate::cloud_sync::Bytes(vec![1])), more: false, legacy: false,
+            room_access: None, upload_quota_exceeded: false, cursor_replayed: false,
+        })?;
+        journal.merge(&Default::default())?;
+        ensure!(journal.pending_work()?.2 == 1, "Synthetic fixture must require user recovery");
+    }
     fs::write(root.join("pause-cloud"), b"isolated local session regression")?;
     fs::write(root.join("qa-session-rooms.json"), serde_json::to_vec(&rooms)?)?;
     Ok(personal)

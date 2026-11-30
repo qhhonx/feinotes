@@ -30,6 +30,7 @@ impl Workspace {
                 .child(ui::ui_para(tr("此文档需要处理", "This document needs attention"))))
             .child(div().flex().flex_wrap().items_center().gap(px(6.))
                 .child(touch_target(Button::outline("review-sync-conflict").sized(ButtonSize::Sm).label(tr("查看版本", "Review versions")))
+                    .relative().children(crate::devtools::anchor_probe("qa-conflict-review"))
                     .on_click(cx.listener(|w, _, window, cx| w.review_conflict(window, cx))))
                 .child(touch_target(Button::ghost("export-conflict-diagnostics").sized(ButtonSize::Sm).label(super::diagnostics_ui::action_title()).relative()
                     .children(crate::devtools::anchor_probe("export-conflict-diagnostics")))
@@ -155,6 +156,7 @@ impl Workspace {
             .child(div().flex_1().min_h_0().overflow_hidden().border_y_1().border_color(Theme::line_divider()).child(review.preview.clone()))
             .child(div().flex_none().p(px(12.)).flex().flex_wrap().justify_end().gap(px(6.))
                 .child(touch_target(Button::outline("conflict-later").sized(ButtonSize::Sm).label(tr("稍后处理", "Later")))
+                    .relative().children(crate::devtools::anchor_probe("qa-conflict-later"))
                     .on_click(cx.listener(|w, _, _, cx| w.dismiss_conflict_review(cx))))
                 .child(touch_target(Button::outline("retry-document-sync").sized(ButtonSize::Sm).label(tr("重试同步", "Retry sync")))
                     .on_click(cx.listener(|w, _, _, cx| {
