@@ -17,6 +17,8 @@
   --list-gap: 0px;
   --todo-gap: 5px;
   --countdown-muted: true;
+  --inline-code-body-font: true;
+  --bold-table-headings: true;
   --code-compact: true;
   --code-tools-inside: true;
   --compact-code-gap-after-paragraph: 4px;
@@ -179,7 +181,7 @@ h2 + ul {
 }
 
 .title {
-  margin-bottom: 0px;
+  margin-bottom: 17px;
   font-family: system-ui;
   font-size: 20px;
   line-height: 24px;
@@ -323,9 +325,9 @@ pre {
 }
 
 blockquote {
-  border-left-width: 2px;
-  border-left-color: light-dark(#00000040, #565656);
-  padding-left: 9px;
+  border-left-width: 3px;
+  border-left-color: light-dark(#bdbdbd, #565656);
+  padding-left: 10px;
   color: inherit;
   font-style: normal;
 }
@@ -503,5 +505,7 @@ th {
 }
 
 /* Mobile values are product tuning; desktop Notes measurements above remain unchanged. */
-.mobile-page { font-size: 17px; line-height: 24px; }
-.mobile-title { font-size: 26px; line-height: 32px; }
+.mobile-page { font-size: 17px; line-height: 27px; padding-left: 29px; }
+.mobile-title { font-size: 28px; line-height: 37px; margin-bottom: 30px; }
+.web-page { font-size: 16px; line-height: 24px; }
+.web-title { font-size: 28px; line-height: 37px; margin-bottom: 27px; }

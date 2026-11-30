@@ -249,7 +249,8 @@ pub use crate::theme::{craft, ca, mix, ta, shadow_button};
 
 impl Theme { pub fn link_hover() -> Hsla { crate::theme::lift(c(ud::old::B600), 4.5) } }
 
-impl Theme { pub fn table_line() -> Hsla { ca(craft::N1000, 0.09) } }
+// The neutral grid in Feishu Docs uses the same light border as its inline code.
+impl Theme { pub fn table_line() -> Hsla { c(ud::N300) } }
 
 impl Theme { pub fn window() -> Hsla { crate::theme::Theme::window() } }
 

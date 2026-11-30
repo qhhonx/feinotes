@@ -708,7 +708,7 @@ fn eq_geom(ix: usize, src: &str, fs: f32, row_w: f32, color: Hsla, eqno: u32, wi
 }
 
 fn font_for(spec: &TextSpec, m: &Marks) -> Font {
-    let family: SharedString = if spec.mono || m.code { theme::mono_font().into() } else if let Some(f) = spec.font { f.into() } else if spec.doc_font { theme::body_font().into() } else { theme::ui_family().into() };
+    let family: SharedString = if spec.mono || (m.code && !theme::style().inline_code_body_font) { theme::mono_font().into() } else if let Some(f) = spec.font { f.into() } else if spec.doc_font { theme::body_font().into() } else { theme::ui_family().into() };
     Font {
         family,
         features: FontFeatures::default(),
@@ -860,7 +860,7 @@ pub fn build_runs(
                 None
             };
             let mut font = font_for(spec, m);
-            if !spec.mono && !m.code {
+            if !spec.mono && (!m.code || theme::style().inline_code_body_font) {
                 // A family the reader picked keeps the ones it draws itself.
                 let own = crate::fonts::own_glyphs(&font.family);
                 if text.text[a..b].chars().all(is_quote) {

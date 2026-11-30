@@ -17,6 +17,8 @@ Color properties and `--token-*` accept `light-dark(light-value, dark-value)`. S
 | `:root --list-gap` | Independent list-item spacing in the Craft base style; defaults to paragraph spacing |
 | `:root --todo-gap` | Spacing between consecutive to-do items; adjacent ordinary list items use the average of both values |
 | `:root --countdown-muted: true` | Uses the countdown color as a pale background while retaining document text colors |
+| `:root --bold-table-headings: true` | Uses bold text for semantic table header rows and columns. Cell alignment and column widths come from the document. |
+| `:root --inline-code-body-font: true` | In the Craft base, inline code uses the surrounding font family. Code blocks keep their monospace font. |
 | `:root --code-compact: true` | Reduces padding for untitled code blocks; controls remain above the block unless `--code-tools-inside` is enabled |
 | `:root --compact-code-gap-after-paragraph` | Space between a paragraph and a compact untitled code block; minimum 15 pt with external controls, nonnegative with internal controls |
 | `:root --code-tools-inside: true` | Keeps the fold control and a compact actions entry inside the code panel; language, wrapping and copy reuse the existing menus |
@@ -59,16 +61,15 @@ geometry. The following overrides apply on mobile:
 | `.mobile-list` | `color`, `background-color` |
 | `.mobile-row` | `background-color` |
 | `.mobile-row.is-selected` | `color`, `background-color` |
-| `.mobile-page` | `font-size`, `line-height` |
-| `.mobile-title` | `font-size`, `line-height` |
+| `.mobile-page` | `font-size`, `line-height`, `padding-left` (both margins in compact panes) |
+| `.mobile-title` | `font-size`, `line-height`, `margin-bottom` |
 
 The selected-text role is projected for future persistent iPad selection; current
 stack rows use the ordinary ink color and transient native highlight. Absent mobile
 color overrides retain the native system appearance. Notes opts into
-its existing ink/gold tokens and a mobile body/title scale of 17/26 pt, with 24/32 pt
+its existing ink/gold tokens and a mobile body/title scale of 17/28 pt, with 27/37 pt
 line heights before Dynamic Type. These are product choices, not measured Apple
-Notes font metadata. Other themes receive readable mobile metric floors. Desktop
-metrics remain unchanged. Preferred content-size changes invalidate presentation
+Notes font metadata. Feishu uses a 30 pt mobile title. Themes without mobile role values use readable metric floors. Preferred content-size changes invalidate presentation
 and update the editor/preview without changing the document or stored theme CSS.
 CSS editing remains subject to the existing product gate.
 
@@ -114,3 +115,5 @@ therefore use its 13pt body size rather than the legacy 15pt document-link size.
 ### Mobile container metrics
 
 Native mobile rendering uses the common parsed theme, including Feishu, rather than a separate desktop-only block renderer. `.mobile-code` and `.mobile-table` accept `font-size` and `line-height`, complementing `.mobile-page` and `.mobile-title`. Without overrides, code uses a 15-point/22-point floor and table cells a 16-point/24-point floor before the system text-scale multiplier. Desktop values are unchanged. Touch-target minimums apply to interactive controls, not to code-header or table-scrollbar padding.
+
+The Web renderer reads optional `.web-page` font-size and line-height and `.web-title` font-size, line-height and margin-bottom. Each falls back to the corresponding desktop property. The native mobile renderer keeps Dynamic Type scaling for text.

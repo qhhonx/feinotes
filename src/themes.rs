@@ -87,7 +87,7 @@ pub static PROPS: LazyLock<Vec<Prop>> = LazyLock::new(|| {
         p(".page", "line-height", "page.line", Len, N(22.), N(26.)),
         p(".page", "max-width", "page.width", Len, N(820.), N(820.)),
         p(".page.is-wide", "max-width", "page.wide", Len, Inherit, Inherit),
-        p(".page", "padding-left", "page.padding", Len, N(66.), N(66.)),
+        p(".page", "padding-left", "page.padding", Len, N(66.), N(34.)),
         p(".page", "padding-top", "page.top", Len, N(52.), N(48.)),
         p(".page", "caret-color", "page.caret", Color, Tok("caret"), Tok("caret")),
         p("::selection", "background-color", "selection", Color, Tok("selection"), Tok("selection")),
@@ -189,10 +189,17 @@ pub static PROPS: LazyLock<Vec<Prop>> = LazyLock::new(|| {
         p(".sidebar-row.is-selected.is-focused", "background-color", "sidebar.focused", Color, Inherit, Inherit),
         p(".sidebar-folder.is-selected.is-focused", "background-color", "sidebar.folder.focused", Color, Inherit, Inherit),
         p(".sidebar-folder.is-selected.is-focused", "color", "sidebar.folder.focused.text", Color, Inherit, Inherit),
+        p(".web-page", "font-size", "web.page.size", Len, Unused, Unused),
+        p(".web-title", "font-size", "web.title.size", Len, Unused, Unused),
+        p(".web-page", "line-height", "web.page.line", Len, Unused, Unused),
+        p(".web-title", "line-height", "web.title.line", Len, Unused, Unused),
+        p(".web-title", "margin-bottom", "web.title.gap", Len, Unused, Unused),
         p(".mobile-page", "font-size", "mobile.page.size", Len, Unused, Unused),
-        p(".mobile-page", "line-height", "mobile.page.line", Len, Unused, Unused),
-        p(".mobile-title", "font-size", "mobile.title.size", Len, Unused, Unused),
-        p(".mobile-title", "line-height", "mobile.title.line", Len, Unused, Unused),
+        p(".mobile-page", "line-height", "mobile.page.line", Len, Unused, N(27.5)),
+        p(".mobile-page", "padding-left", "mobile.page.padding", Len, Unused, N(26.)),
+        p(".mobile-title", "font-size", "mobile.title.size", Len, Unused, N(30.)),
+        p(".mobile-title", "line-height", "mobile.title.line", Len, Unused, N(42.)),
+        p(".mobile-title", "margin-bottom", "mobile.title.gap", Len, Unused, N(20.)),
         p(".mobile-table", "font-size", "mobile.table.size", Len, Unused, Unused),
         p(".mobile-table", "line-height", "mobile.table.line", Len, Unused, Unused),
         p(".mobile-code", "font-size", "mobile.code.size", Len, Unused, Unused),
@@ -260,6 +267,8 @@ fn canon_sel(s: &str) -> String {
 pub struct Style {
     pub feishu: bool,
     tokens: Vec<Option<ThemeColor>>,
+    pub inline_code_body_font: bool,
+    pub bold_table_headings: bool,
     pub compact_code: bool,
     pub code_tools_inside: bool,
     pub muted_countdown: bool,
@@ -304,7 +313,11 @@ impl Style {
         }
     }
     pub fn num_override(&self, key: &str) -> Option<f32> {
-        match self.values.get(key) { Some(Val::N(n)) => Some(*n), _ => None }
+        match self.values.get(key) {
+            Some(Val::N(n)) => Some(*n),
+            _ if key.starts_with("mobile.") || key.starts_with("web.") => match self.def(key) { Def::N(n) => Some(n), _ => None },
+            _ => None,
+        }
     }
     /// A colour property: its own value, its token's, or `None` (inherit).
     pub fn color(&self, key: &str) -> Option<Hsla> {
@@ -828,7 +841,7 @@ fn parse_with_fonts<'a>(css: &str, fonts: &mut dyn FnMut() -> &'a [String]) -> R
             if target.is_none() { warn.push(format!("{key}: {v}")); }
         }
     }
-    for (key, target) in [("--code-compact", &mut st.compact_code), ("--code-tools-inside", &mut st.code_tools_inside), ("--countdown-muted", &mut st.muted_countdown)] {
+    for (key, target) in [("--bold-table-headings", &mut st.bold_table_headings), ("--inline-code-body-font", &mut st.inline_code_body_font), ("--code-compact", &mut st.compact_code), ("--code-tools-inside", &mut st.code_tools_inside), ("--countdown-muted", &mut st.muted_countdown)] {
         if let Some(v) = var(key) {
             match (feishu, v.as_str()) {
                 (false, "true") => *target = true,
@@ -866,7 +879,7 @@ fn parse_with_fonts<'a>(css: &str, fonts: &mut dyn FnMut() -> &'a [String]) -> R
         let Some(val) = val else { warn.push(format!("{} {{ {}: {v} }}", p.sel, p.prop)); continue };
         let def = if feishu { p.feishu } else { p.craft };
         // Mobile overrides are optional for every base and are resolved only by mobile consumers.
-        if matches!(def, Def::Unused) && !p.key.starts_with("mobile.") {
+        if matches!(def, Def::Unused) && !p.key.starts_with("mobile.") && !p.key.starts_with("web.") {
             warn.push(format!("{} {{ {} }} — {}", p.sel, p.prop, crate::settings::tr("飞书基础样式不使用", "unused by the feishu base")));
             continue;
         }
@@ -1166,9 +1179,17 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(notes.num("page.size"),13.);
         assert_eq!(notes.num_override("mobile.page.size"),Some(17.));
-        assert_eq!(notes.num_override("mobile.page.line"),Some(24.));
+        assert_eq!(notes.num_override("mobile.page.line"),Some(27.));
         assert_eq!(notes.num("title.size"),20.);
-        assert_eq!(notes.num_override("mobile.title.size"),Some(26.));
+        assert_eq!(notes.num_override("mobile.title.size"),Some(28.));
+        assert!(notes.bold_table_headings);
+        let base = Style::plain(true);
+        assert_eq!(base.num_override("mobile.title.size"),Some(30.));
+        assert_eq!(base.num_override("mobile.page.padding"),Some(26.));
+        assert_eq!(notes.num("title.gap"),17.);
+        assert_eq!(notes.num_override("web.title.gap"),Some(27.));
+        assert_eq!(notes.num_override("web.page.line"),Some(24.));
+        assert_eq!(notes.num_override("mobile.title.gap"),Some(30.));
         assert_eq!(notes.color("mobile.accent"),Some(notes.token("primary_500")));
         assert!(notes.color("mobile.chrome.bg").is_none());
         let (craft,_,_) = parse(BUNDLED[0].1,&[]).unwrap();

@@ -1108,7 +1108,7 @@ fn branded_sample_page(st: &themes::Style) -> Div {
         .child(div().w_full().min_w_0().max_w(px(st.num("page.width").clamp(240., 760.))).px(px(24.)).pt(px(22.)).pb(px(24.)).flex().flex_col()
             .child(div().font_family(SharedString::from(st.font("title.font"))).text_size(px(title.size)).line_height(px(title.line_height))
                 .font_weight(FontWeight(st.num("title.weight"))).text_color(st.color("title.color").unwrap_or(ink))
-                .mb(px(st.num("title.gap"))).child(sample.title))
+                .mb(px(crate::editor_theme::title_gap_for(st))).child(sample.title))
             .child(div().mb(px(st.num("p.gap"))).child(sample.body))
             .child(div().child(highlight))
             .child(div().mt(px(heading.mt)).mb(px(heading.mb)).font_family(SharedString::from(st.font("h2.font")))

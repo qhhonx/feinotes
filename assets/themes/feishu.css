@@ -144,7 +144,7 @@
 }
 
 .page {
-  padding-left: 66px;
+  padding-left: 34px;
   padding-top: 48px;
   caret-color: #1f2329;
 }
@@ -306,7 +306,7 @@ hr {
 }
 
 table {
-  border-color: #00000017;
+  border-color: #dee0e3;
 }
 
 th {
@@ -351,6 +351,17 @@ th {
 .sidebar-folder.is-selected.is-focused {
   background-color: inherit;
   color: inherit;
+}
+
+.mobile-page {
+  line-height: 27.5px;
+  padding-left: 26px;
+}
+
+.mobile-title {
+  font-size: 30px;
+  line-height: 42px;
+  margin-bottom: 20px;
 }
 
 .toolbar {

@@ -494,7 +494,7 @@ impl R<'_> {
     pub(super) fn table(&self, b: &Block, t: &Table, root: bool, cx: &mut Context<Editor>) -> AnyElement {
         let ed = self.ed;
         let id = b.id;
-        let env = Env { depth: 0, cell: true, color: None, in_callout: false, root: false, column: false, quote: false, width: 0. };
+        let env = Env { depth: 0, cell: true, table_header: false, color: None, in_callout: false, root: false, column: false, quote: false, width: 0. };
         let widths = ed.table_widths(id, t);
         let n = widths.len();
         let nrows = t.rows.len();
@@ -579,7 +579,7 @@ impl R<'_> {
                     .when(r + rs >= t.rows.len() && c + cs >= n, |d| d.rounded_br(px(table_r)))
                     .when_some(bg, |d, c| d.bg(c))
                     .when(selected && moving.is_some(), |d| d.opacity(0.8))
-                    .child(self.blocks(&cell.blocks, Env { width: w - 2. * pad_x - 1., ..env }, cx))
+                    .child(self.blocks(&cell.blocks, Env { table_header: header, width: w - 2. * pad_x - 1., ..env }, cx))
                     .when(selected && !danger, |d| d.child(div().absolute().inset_0().bg(Theme::selection())));
             if sticky && r == 0 {
                 head.push(pin_el(el.into_any_element(), head.is_empty()));

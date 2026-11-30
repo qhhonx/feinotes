@@ -33,13 +33,24 @@ pub struct BoardUi {
 const PAD: f32 = 16.;
 
 impl R<'_> {
-    pub(super) fn board_block(&self, b: &Block, bd: &Arc<Board>, cx: &mut Context<Editor>) -> AnyElement {
+    pub(super) fn board_block(&self, b: &Block, bd: &Arc<Board>, width: f32, cx: &mut Context<Editor>) -> AnyElement {
         let id = b.id;
         let painter = self.ed.boards.thumbs.borrow_mut().entry(id).or_default().clone();
         painter.borrow_mut().library_root = Some(self.ed.library_root.clone());
         let board = bd.clone();
         let empty = bd.elements.is_empty();
         let mobile = cfg!(target_os = "ios");
+        // A narrow document scales the drawing down. Use its fitted height
+        // for the inline preview; retain the authored height in the document.
+        let mut height = bd.height;
+        if mobile && width > 2. * PAD {
+            let mut p = painter.borrow_mut();
+            p.sync(bd);
+            if let Some([x0,y0,x1,y1]) = p.content_bounds() {
+                let scale = ((width - 2. * PAD) / (x1-x0).max(1.) as f32).min(1.);
+                height = height.min((2. * PAD + (y1-y0) as f32 * scale).max(80.));
+            }
+        }
         let group = SharedString::from(format!("board-{}", id.0));
         // under the open board the thumbnail isn't seen: don't paint it every frame
         let covered = self.ed.boards.open.as_ref().is_some_and(|o| o.0 == id);
@@ -71,7 +82,7 @@ impl R<'_> {
             .group(group)
             .relative()
             .w_full()
-            .h(px(bd.height))
+            .h(px(height))
             .rounded(px(8.))
             .border_1()
             .border_color(Theme::line_border())

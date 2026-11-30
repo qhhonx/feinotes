@@ -141,6 +141,7 @@ pub(super) struct Env {
     pub depth: usize,
     /// Inside a table cell (14/22 text, no handles).
     pub cell: bool,
+    pub table_header: bool,
     /// Text color override from a quote or callout.
     pub color: Option<Hsla>,
     /// Inside a callout: its children show no handle of their own; hovering
@@ -373,6 +374,7 @@ impl R<'_> {
         if env.cell {
             spec.size = theme::table_size();
             spec.line_height = theme::table_line();
+            if env.table_header && st.bold_table_headings { spec.weight = FontWeight::BOLD; }
         }
         if let BlockKind::Heading { level, .. } = b.kind {
             let m = theme::heading_metrics(level);
@@ -565,7 +567,7 @@ impl R<'_> {
             BlockKind::Image { .. } => self.image(b, env, cx),
             BlockKind::SubPageList => self.sub_page_list(b, cx),
             BlockKind::Countdown(c) => self.countdown(b, c, cx),
-            BlockKind::Board(bd) => self.board_block(b, bd, cx),
+            BlockKind::Board(bd) => self.board_block(b, bd, env.width, cx),
             BlockKind::DataTable(t) => self.datatable_block(b, t, cx),
             BlockKind::File(f) => self.file(b, f, env, cx),
             BlockKind::Table(t) if self.ghost => self.ghost_table(b, t, cx),
@@ -1307,7 +1309,7 @@ impl Editor {
     }
 }
 
-pub(super) const TOP: Env = Env { depth: 0, cell: false, color: None, in_callout: false, root: true, column: false, quote: false, width: 0. };
+pub(super) const TOP: Env = Env { depth: 0, cell: false, table_header: false, color: None, in_callout: false, root: true, column: false, quote: false, width: 0. };
 
 #[cfg(target_os = "ios")]
 unsafe extern "C" {
@@ -1541,7 +1543,7 @@ impl Editor {
                     .relative()
                     .group("doc-header")
                     .pt(px(if cfg!(target_os = "ios") { (f32::from(window.viewport_size().height) - spec.line_height - 8.).clamp(0.,32.) } else { theme::style().num("page.top").max(32.) }))
-                    .pb(px(if cfg!(target_os = "ios") { 16. } else { theme::style().num("title.gap").max(0.) }))
+                    .pb(px(theme::title_gap_for(theme::style())))
                     .children(self.header_entries(cx))
                     .children(self.author_legend())
                     .child(
@@ -2150,6 +2152,7 @@ fn spec_for_feishu(&self, b: &Block, env: Env) -> TextSpec {
         if env.cell {
             spec.size = crate::themes::doc_len(14.);
             spec.line_height = crate::themes::doc_len(22.);
+            if env.table_header && crate::editor_theme::style().bold_table_headings { spec.weight = FontWeight::BOLD; }
         }
         if let BlockKind::Heading { level, .. } = b.kind {
             let m = theme::heading_metrics(level);
@@ -2251,7 +2254,7 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
             BlockKind::Image { .. } => self.image(b, env, cx),
             BlockKind::SubPageList => self.sub_page_list(b, cx),
             BlockKind::Countdown(c) => self.countdown(b, c, cx),
-            BlockKind::Board(bd) => self.board_block(b, bd, cx),
+            BlockKind::Board(bd) => self.board_block(b, bd, env.width, cx),
             BlockKind::DataTable(t) => self.datatable_block(b, t, cx),
             BlockKind::File(f) => self.file(b, f, env, cx),
             BlockKind::Table(t) if self.ghost => self.ghost_table(b, t, cx),

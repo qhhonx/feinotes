@@ -12,8 +12,15 @@ fn mobile_metric_for(style: &crate::themes::Style, key: &str, value: f32, floor:
     { let _ = (key,floor); crate::themes::doc_len_in(style, value) }
 }
 fn mobile_metric(key: &str, value: f32, floor: f32) -> f32 { mobile_metric_for(style(),key,value,floor) }
-pub fn body_size_for(s: &crate::themes::Style) -> f32 { mobile_metric_for(s,"mobile.page.size",s.num("page.size"),17.) }
-pub fn body_line_for(s: &crate::themes::Style) -> f32 { mobile_metric_for(s,"mobile.page.line",s.num("page.line"),26.) }
+fn page_metric(s: &crate::themes::Style, key: &str, web_key: &str) -> f32 {
+    if cfg!(target_arch = "wasm32") { s.num_override(web_key).unwrap_or_else(|| s.num(key)) } else { s.num(key) }
+}
+pub fn title_gap_for(s: &crate::themes::Style) -> f32 {
+    if cfg!(target_os = "ios") { s.num_override("mobile.title.gap").unwrap_or(16.) }
+    else { page_metric(s, "title.gap", "web.title.gap") }.max(0.)
+}
+pub fn body_size_for(s: &crate::themes::Style) -> f32 { mobile_metric_for(s,"mobile.page.size",page_metric(s,"page.size","web.page.size"),17.) }
+pub fn body_line_for(s: &crate::themes::Style) -> f32 { mobile_metric_for(s,"mobile.page.line",page_metric(s,"page.line","web.page.line"),26.) }
 pub fn body_size() -> f32 { body_size_for(style()) }
 pub fn table_size() -> f32 { mobile_metric("mobile.table.size",style().num("table.size"),16.) }
 pub fn table_line() -> f32 { mobile_metric("mobile.table.line",style().num("table.line-height"),24.) }
@@ -33,7 +40,7 @@ pub fn heading_color(level: u8) -> Option<gpui::Hsla> { style().color(&format!("
 /// The page title.
 pub fn title() -> BlockMetrics { title_for(style()) }
 pub fn title_for(s: &crate::themes::Style) -> BlockMetrics {
-    BlockMetrics { size: mobile_metric_for(s,"mobile.title.size",s.num("title.size"),26.), line_height: mobile_metric_for(s,"mobile.title.line",s.num("title.line"),32.), mt: 0., mb: 0. }
+    BlockMetrics { size: mobile_metric_for(s,"mobile.title.size",page_metric(s,"title.size","web.title.size"),26.), line_height: mobile_metric_for(s,"mobile.title.line",page_metric(s,"title.line","web.title.line"),32.), mt: 0., mb: 0. }
 }
 /// Document text's family: 外观 › 文档字体 when the reader picked one, else the
 /// theme's. UI fonts stay the system's.

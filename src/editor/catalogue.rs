@@ -61,8 +61,9 @@ pub struct PageLayout {
 pub fn page_layout(o: f32, max: Option<f32>, has_cat: bool, pinned: bool) -> PageLayout {
     #[cfg(target_os = "ios")]
     if o < 700. || unsafe { crate::ipad::fei_ios_is_phone() } {
-        let ml = if super::overlays::mobile_block_handles() { HANDLE_GUTTER } else { 18. };
-        return PageLayout { ml, mr: 18., content: (o - ml - 18.).max(1.),
+        let margin = crate::editor_theme::style().num_override("mobile.page.padding").unwrap_or(18.).clamp(0., (o * 0.25).max(0.));
+        let ml = if super::overlays::mobile_block_handles() { margin.max(HANDLE_GUTTER) } else { margin };
+        return PageLayout { ml, mr: margin, content: (o - ml - margin).max(1.),
             cat: CatMode::None };
     }
     page_layout_with_padding(o, max, has_cat, pinned, padding())

@@ -1077,7 +1077,7 @@ impl R<'_> {
                     .border_b_1()
                     .border_color(Theme::line_border())
                     .when_some(bg, |d, c| d.bg(c))
-                    .child(self.blocks(&cell.blocks, env, cx)),
+                    .child(self.blocks(&cell.blocks, Env { table_header: header, ..env }, cx)),
             );
         }
         div().child(grid).into_any_element()
