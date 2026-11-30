@@ -97,6 +97,7 @@ fn delta_text(name: &str, delta: &HashMap<String, (usize, usize)>) -> String {
 impl Workspace {
     pub fn open_history(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.flush(cx) { return; }
+        self.hide_block_authors(cx);
         let versions = self.store.versions(id);
         let mut delta = HashMap::new();
         for (i, v) in versions.iter().enumerate() {

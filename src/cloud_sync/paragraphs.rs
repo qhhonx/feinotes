@@ -84,6 +84,23 @@ pub(super) fn read(doc: &LoroDoc, block: BlockId) -> Result<RichText> {
     Ok(out)
 }
 
+// Work in Unicode coordinates for Loro and preserve the editor's byte offsets.
+pub(super) fn character_ids(doc: &LoroDoc, block: BlockId, expected: &str) -> Option<Vec<Option<loro::ID>>> {
+    let mut ids = Vec::with_capacity(expected.len());
+    let mut rest = expected;
+    for part in parts(doc, block).ok()? {
+        let text = source(doc, part);
+        let raw = text.to_string();
+        let range = if doc.get_map("paragraph-parts").is_empty() { 0..raw.len() } else { span(&text, part)? };
+        let visible = raw.get(range.clone())?;
+        rest = rest.strip_prefix(visible)?;
+        let start = raw.get(..range.start)?.chars().count();
+        ids.extend((start..start + visible.chars().count()).map(|at|
+            text.get_cursor(at, Side::Middle).and_then(|cursor| cursor.id)));
+    }
+    rest.is_empty().then_some(ids)
+}
+
 pub(super) fn transfer(doc: &LoroDoc, transfer: CloudTransfer) -> Result<()> {
     match transfer {
         CloudTransfer::Join { head, tail } => {

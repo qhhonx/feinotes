@@ -1459,7 +1459,7 @@ mod tests {
             retention: None, uploaded: vec![], edits, token: Some(Bytes(vec![1])), more: false, legacy: false,
             room_access: Some(Access::ReadOnly), #[cfg(feature = "devtools")] cursor_replayed: false, upload_quota_exceeded: false,
         });
-        let base = owner.request()?.edits.into_iter().map(|edit| Edit { collaborator: true, ..edit }).collect();
+        let base = owner.request()?.edits.into_iter().map(|edit| Edit { collaborator: true, author: None, ..edit }).collect();
         receive(&mut guest, base)?;
         guest.merge(&Default::default())?;
         let store = Store::open_sqlite_at(guest_root)?;
@@ -1468,7 +1468,7 @@ mod tests {
         let edit = |title, record: &str, collaborator, current: &mut Document| -> Result<Edit> {
             current.title = crate::model::RichText::plain(title);
             let update = content::edit(&loro, 123, current)?.context("Missing shared edit")?;
-            Ok(Edit { id: record.into(), note: id.clone(), data: Bytes(update), collaborator })
+            Ok(Edit { id: record.into(), note: id.clone(), data: Bytes(update), collaborator, author: None })
         };
 
         let same_account = edit("另一台 Mac", "self", false, &mut current)?;
@@ -1479,7 +1479,7 @@ mod tests {
         assert!(guest.displayable_updates(&current)?.is_empty());
 
         let first = edit("协作者的第一次编辑", "remote-1", true, &mut current)?;
-        activity::observe(&db, &id, std::slice::from_ref(&first))?;
+        activity::observe(&db, &id, std::slice::from_ref(&first), false)?;
         assert!(guest.displayable_updates(&cached)?.is_empty());
         receive(&mut guest, vec![first.clone()])?;
         guest.merge(&Default::default())?;
@@ -1493,7 +1493,7 @@ mod tests {
         receive(&mut guest, vec![second.clone()])?;
         guest.merge(&Default::default())?;
         guest.mark_updates_read(&displayed)?;
-        activity::observe(&db, &id, &[first])?;
+        activity::observe(&db, &id, &[first], false)?;
         assert_eq!(guest.displayable_updates(&store.load(&id)?)?, ["remote-2"]);
         guest.mark_updates_read(&["remote-2".into()])?;
         assert!(guest.displayable_updates(&store.load(&id)?)?.is_empty());
@@ -1501,7 +1501,7 @@ mod tests {
         // An upgraded library may already contain the body before the
         // sidebar's independent cursor discovers the collaborator record.
         db.execute("DELETE FROM shared_activity WHERE id = 'remote-2'", [])?;
-        activity::observe(&db, &id, &[second])?;
+        activity::observe(&db, &id, &[second], false)?;
         assert_eq!(guest.displayable_updates(&store.load(&id)?)?, ["remote-2"]);
         Ok(())
     }

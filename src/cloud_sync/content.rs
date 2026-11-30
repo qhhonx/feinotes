@@ -259,6 +259,22 @@ fn visible_ids(doc: &LoroDoc, tree: &LoroTree, aliases: &TableAliases) -> Result
 
 pub fn render(doc: &LoroDoc) -> Result<Document> { Ok(project(doc)?.0) }
 
+pub(crate) fn block_authors(doc: &LoroDoc, body: &Document, spans: Vec<crate::block_authors::Span>, local: Option<&str>) -> crate::block_authors::View {
+    let tree = doc.get_tree("blocks");
+    let nodes = table_aliases(doc, &tree).and_then(|aliases| visible_ids(doc, &tree, &aliases)).unwrap_or_default();
+    crate::block_authors::project(doc, body, spans, local,
+        |id, text| super::paragraphs::character_ids(doc, id, text),
+        |block| {
+            if let Some(id) = super::table::insertion(doc, block.id) { return Some(id); }
+            let node = nodes.get(&block.id)?;
+            let meta = tree.get_meta(*node).ok()?;
+            let shape = value(&meta, "shape")?;
+            let stored = serde_json::from_str::<Payload>(&shape).ok()?.decode(block.id).ok()?;
+            (std::mem::discriminant(&stored.kind) == std::mem::discriminant(&block.kind)).then(|| node.id())
+        })
+}
+
+
 pub(super) fn project(doc: &LoroDoc) -> Result<(Document, bool)> {
     fn read_nodes(doc: &LoroDoc, tree: &LoroTree, aliases: &TableAliases, ids: &mut HashMap<BlockId, TreeID>,
         nodes: Vec<TreeID>) -> Result<Vec<Block>> {
@@ -676,6 +692,109 @@ mod tests {
         assert_eq!(merged.blocks[1].text.text, "Edited on another device");
         assert!(local_assets(&merged).contains("assets/boards/synthetic.png"));
         assert_eq!(merged, render(&right)?);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod author_highlights_tests {
+    use super::*;
+    use crate::{block_authors::{BlockAuthors, Identity, Span, checkpoint}, model::Block};
+
+    #[test]
+    fn author_highlights_cover_block_types_and_keep_cell_authorship_when_moved() -> Result<()> {
+        let graph = configured();
+        let mut body = crate::docxml::parse(include_str!("author_highlights_fixture.xml"))?;
+        assert!(body.blocks.iter().any(|block| matches!(&block.kind, BlockKind::Board(board) if board.elements.len() == 2)));
+        body.title = RichText::plain("周末市集");
+        let a = Identity { id: "a".repeat(32), name: Some("林夏".into()), owner: true };
+        let b = Identity { id: "b".repeat(32), name: Some("周宁".into()), owner: false };
+        let first = edit(&graph, 71, &body)?.and_then(|bytes| Span::original(&bytes, a))
+            .context("New tables must keep their author's update interval")?;
+        let mut table_id = None;
+        let mut inline_id = None;
+        body.for_each_block(|block| {
+            if matches!(block.kind, BlockKind::Table(_)) { table_id = Some(block.id); }
+            if block.text.runs.iter().filter(|run| run.marks.inline.is_some()).count() == 6 {
+                inline_id = Some(block.id);
+            }
+        });
+        let table_id = table_id.context("Fixture table")?;
+        let inline_id = inline_id.context("Fixture inline objects")?;
+        let table_block = body.blocks.iter_mut().find(|block| block.id == table_id).context("Fixture table block")?;
+        let BlockKind::Table(table) = &mut table_block.kind else { unreachable!() };
+        let cell_id = table.rows[1][1].blocks[0].id;
+        let attachment = table.rows[1][1].blocks.pop().context("Fixture cell attachment")?;
+        let attachment_id = attachment.id;
+        assert!(matches!(attachment.kind, BlockKind::File(_)));
+        table.rows[1][1].blocks[0].text = RichText::plain("早班 · 周宁接班");
+        table.rows[1][0].blocks.push(attachment);
+        let moved = body.blocks.remove(2);
+        body.blocks.push(moved);
+        let second = edit(&graph, 72, &body)?.and_then(|bytes| Span::original(&bytes, b))
+            .context("Expected second author interval")?;
+
+        // Verify the document obtained from sync, including merged cells and
+        // content which is stored separately from the document tree.
+        let projected = render(&graph)?;
+        let marks = block_authors(&graph, &projected, vec![first, second], None);
+        assert!(matches!(&marks[&TITLE], BlockAuthors::Text(p) if p.authors[0].name.as_deref() == Some("林夏")));
+        assert!(matches!(&marks[&inline_id], BlockAuthors::Text(p)
+            if p.text.matches('\u{fffc}').count() == 6 && p.marks == vec![(0..p.text.len(), 0)]));
+        assert!(matches!(&marks[&cell_id], BlockAuthors::Text(p)
+            if p.authors.iter().map(|author| author.name.as_deref()).eq([Some("林夏"), Some("周宁")])));
+        assert!(matches!(&marks[&attachment_id], BlockAuthors::Insertion { author, .. }
+            if author.name.as_deref() == Some("林夏")));
+        projected.for_each_block(|block| {
+            if block.kind.has_text() && block.text.is_empty() { return; }
+            let entry = marks.get(&block.id).unwrap_or_else(|| panic!("Missing attribution for {:?}", block.kind));
+            if !block.kind.has_text() {
+                assert!(matches!(entry, BlockAuthors::Insertion { author, .. } if author.name.as_deref() == Some("林夏")));
+            }
+        });
+        let legacy = open(&seed(&body)?)?;
+        assert!(block_authors(&legacy, &body, vec![], None).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn author_highlights_follow_surviving_characters_through_split_join_and_compaction() -> Result<()> {
+        let graph = configured();
+        let block = Block::text("草稿🙂");
+        let head = block.id;
+        let mut body = Document { blocks: vec![block], ..Default::default() };
+        let author = |n: &str| Identity { id: n.repeat(32), name: Some(format!("Editor {n}")), owner: n == "a" };
+        let a = edit(&graph, 71, &body)?.context("Missing initial edit")?;
+        body.blocks[0].text = RichText::plain("草稿🙂追加");
+        let b = edit(&graph, 72, &body)?.context("Missing second edit")?;
+        let spans = vec![Span::original(&a, author("a")).context("Missing first author")?,
+            Span::original(&b, author("b")).context("Missing second author")?];
+        let read = |body: &Document| block_authors(&graph, body, spans.clone(), None);
+        let cut = "草稿🙂".len();
+        let view = read(&body);
+        let BlockAuthors::Text(marked) = &view[&head] else { panic!("Expected paragraph attribution"); };
+        assert_eq!(marked.marks, vec![(0..cut, 0), (cut..body.blocks[0].text.len(), 1)]);
+        assert_ne!(marked.authors[0].color(), marked.authors[1].color());
+        assert_eq!(marked.authors[0].name.as_deref(), Some("Editor a"));
+
+        body.blocks[0].text = RichText::plain("草稿🙂");
+        body.blocks.push(Block::text("追加"));
+        let tail = body.blocks[1].id;
+        edit_with_transfer(&graph, 73, &body, Some(CloudTransfer::Split { at: Pos::new(head, cut), tail }))?;
+        let split = read(&body);
+        let BlockAuthors::Text(marked) = &split[&tail] else { panic!("Expected split paragraph attribution"); };
+        assert_eq!(marked.authors[0].name.as_deref(), Some("Editor b"));
+
+        body.blocks.pop();
+        body.blocks[0].text = RichText::plain("草稿🙂追加");
+        edit_with_transfer(&graph, 73, &body, Some(CloudTransfer::Join { head, tail }))?;
+        let bytes = graph.export(ExportMode::Snapshot)?;
+        assert!(Span::original(&bytes, author("a")).is_none(), "A snapshot has no single editor");
+        assert!(checkpoint(&bytes, spans.clone(), author("b")).is_empty(), "Only an owner checkpoint can carry attribution");
+        let compacted = checkpoint(&bytes, spans.clone(), author("a"));
+        assert!(block_authors(&open(&bytes)?, &body, compacted, None) == read(&body));
+        body.blocks[0].text = RichText::plain("不同的本地内容");
+        assert!(read(&body).is_empty(), "A stale projection cannot annotate different text");
         Ok(())
     }
 }

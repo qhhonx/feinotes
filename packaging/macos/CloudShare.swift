@@ -82,7 +82,8 @@ enum ShareError: LocalizedError {
     }
 }
 
-func shareAccount(_ container: CKContainer, expected: String) async throws {
+@discardableResult
+func shareAccount(_ container: CKContainer, expected: String) async throws -> String {
     let account: String
     do { account = try await container.userRecordID().recordName }
     catch let error as CKError where error.code == .notAuthenticated {
@@ -92,6 +93,7 @@ func shareAccount(_ container: CKContainer, expected: String) async throws {
     }
     let hash = SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
     guard hash == expected else { throw ShareError.account }
+    return account
 }
 
 func shareDatabase(_ container: CKContainer, _ scope: ShareScope) -> CKDatabase {

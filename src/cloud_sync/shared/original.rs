@@ -785,7 +785,7 @@ mod tests {
         legacy.commit();
         let change = crate::cloud_sync::Edit { id: uuid::Uuid::new_v4().to_string(),
             note: crate::cloud_sync::catalogue::SCOPE.to_owned(), data: Bytes(legacy.export(loro::ExportMode::updates(&base))?),
-            collaborator: true };
+            collaborator: true, author: None };
         for (journal, access, path) in [(&mut owner, Access::Owner, &owner_root), (&mut edit, Access::ReadWrite, &editor_root), (&mut read, Access::ReadOnly, &reader_root)] {
             deliver(journal, access, vec![change.clone()])?;
             assert!(entries(&connect(path)?)?[&folder].shared_order.is_none());

@@ -1,4 +1,5 @@
 import XCTest
+import Vision
 
 final class PersonalSyncUITests: XCTestCase {
     private func capture(_ name: String) {
@@ -738,6 +739,120 @@ final class PersonalSyncUITests: XCTestCase {
         XCTAssertTrue(enable.waitForExistence(timeout: 5))
         XCTAssertFalse(off.exists)
         capture("icloud-disabled-after-switch")
+    }
+
+    func testAuthorHighlightsInSharedDocument() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
+        app.launchArguments += ["-AppleLanguages", "(en)"]
+        app.launchEnvironment["FEI_NOTES_MODE"] = "cloud"
+        app.launchEnvironment["FEI_NOTES_CLOUD_CHANNEL"] = "44ecb219-6dec-4b51-ae62-bcd575b86813"
+        app.launchEnvironment["FEI_QA_SYNC_BADGE"] = "1"
+        app.launchEnvironment["FEI_QA_OFFLINE_INVITATION"] = "1"
+        app.launchEnvironment["FEI_QA_AUTHOR_HANDOFF"] = "1"
+        XCTAssertNotNil(UIImage(systemName: "person.text.rectangle"))
+        XCTAssertNotNil(UIImage(systemName: "highlighter"))
+        app.launch()
+
+        let shared = app.segmentedControls["fei.notes.tabs"].buttons.matching(NSPredicate(format: "label IN %@", ["Shared documents","Shared Documents","共享文档"])).firstMatch
+        if !shared.waitForExistence(timeout: 12) {
+            capture("author-highlights-startup")
+            XCTFail(app.debugDescription)
+            return
+        }
+        shared.tap()
+        let note = moveRow("周末市集 · 协作准备", in: app)
+        XCTAssertTrue(note.waitForExistence(timeout: 8))
+        note.tap()
+        let more = app.buttons["fei.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 8))
+        let mode = app.buttons["fei.note-mode"]
+        let readLabels = ["Reading mode", "阅读模式"]
+        let editLabels = ["Editing mode", "编辑模式"]
+        func assertMode(_ labels: [String]) {
+            let current = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label IN %@", "fei.note-mode", labels)).firstMatch
+            XCTAssertTrue(current.waitForExistence(timeout: 5))
+        }
+        assertMode(editLabels)
+        capture("author-handoff-mobile-edit-icon")
+        mode.tap()
+        assertMode(readLabels)
+        capture("author-handoff-mobile-reading-icon")
+        mode.tap()
+        assertMode(editLabels)
+        func readScreen() throws -> [VNRecognizedText] {
+            let screenshot = XCUIScreen.main.screenshot().image
+            let upright = UIGraphicsImageRenderer(size: screenshot.size).image { _ in
+                screenshot.draw(in: CGRect(origin: .zero, size: screenshot.size))
+            }
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.recognitionLanguages = ["zh-Hans", "en-US"]
+            let image = try XCTUnwrap(upright.cgImage)
+            try VNImageRequestHandler(cgImage: image).perform([request])
+            return (request.results ?? []).compactMap { $0.topCandidates(1).first }
+        }
+        func paragraph() throws -> CGRect? {
+            let matches = try readScreen().compactMap { line -> CGRect? in
+                guard let range = line.string.range(of: "周六早上九点") else { return nil }
+                return try line.boundingBox(for: range)?.boundingBox
+            }
+            // On iPad the library sidebar can show the same line in a preview.
+            return matches.max { $0.minX < $1.minX }
+        }
+        func showsAuthors() throws -> Bool {
+            try readScreen().contains { $0.string == "Authors" || $0.string == "作者" }
+        }
+        more.tap()
+        let show = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["Show Authors","显示作者"])).firstMatch
+        XCTAssertTrue(show.waitForExistence(timeout: 5))
+        capture("author-highlights-menu")
+        show.tap()
+        assertMode(readLabels)
+        capture("author-highlights-on")
+        let after = try XCTUnwrap(paragraph(), "Missing the marked paragraph in the screenshot")
+        let railX = max(5, after.minX * app.frame.width - 7)
+        let rail = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: railX, dy: (1 - after.midY) * app.frame.height))
+        rail.tap()
+        capture("author-highlights-detail")
+        XCTAssertTrue(try showsAuthors(), "Tapping the margin must open the authors popover")
+        rail.tap()
+        XCTAssertFalse(try showsAuthors(), "Tapping the same margin must dismiss the popover")
+        more.tap()
+        let hide = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["Hide Authors","隐藏作者"])).firstMatch
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
+        hide.tap()
+        assertMode(editLabels)
+        capture("author-highlights-off")
+        let before = try XCTUnwrap(paragraph(), "Missing the paragraph after hiding the rail")
+        XCTAssertEqual(before.minX, after.minX, accuracy: 0.005)
+        XCTAssertEqual(before.midY, after.midY, accuracy: 0.005)
+        mode.tap()
+        assertMode(readLabels)
+        more.tap()
+        show.tap()
+        assertMode(readLabels)
+        more.tap()
+        hide.tap()
+        assertMode(readLabels)
+        capture("author-hidden-still-reading")
+        more.tap()
+        show.tap()
+        mode.tap()
+        assertMode(editLabels)
+        more.tap()
+        XCTAssertTrue(show.waitForExistence(timeout: 5))
+        capture("author-hidden-by-edit")
+        show.tap()
+        assertMode(readLabels)
+        let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.76))
+        let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.39))
+        bottom.press(forDuration: 0.05, thenDragTo: top)
+        capture("author-highlights-table")
+        bottom.press(forDuration: 0.05, thenDragTo: top)
+        capture("author-highlights-inline")
     }
 
     func testSharedSyncReturnsFromICloud() {

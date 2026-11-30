@@ -1,0 +1,28 @@
+<h2>物资分工</h2>
+<table>
+  <colgroup><col width="148"/><col width="148"/></colgroup>
+  <thead><tr><th><p>岗位</p></th><th><p>负责人</p></th></tr></thead>
+  <tbody>
+    <tr><td><p>签到</p></td><td><p>早班</p><source href="https://example.invalid/roster.pdf" name="轮班表.pdf"/></td></tr>
+    <tr><td colspan="2"><p>雨天方案照常执行。</p></td></tr>
+  </tbody>
+</table>
+<callout emoji="💡" background-color="light-orange"><p>散场前核对桌牌和借用设备。</p></callout>
+<p>单价 <latex>E=mc^2</latex> · <button action="OpenLink" src="https://example.invalid">资料</button> · <source href="https://example.invalid/checklist.pdf" name="清单.pdf"/> · <cite type="doc" href="prep.md">准备说明</cite> · <time expire-time="1796101200000"/> · <cite type="user" user-id="example">小组联系人</cite></p>
+<blockquote><p>搬运人员从东门进出。</p></blockquote>
+<grid><column width-ratio="0.5"><p>入口组</p></column><column width-ratio="0.5"><p>摊位组</p></column></grid>
+<ul><li>领取桌牌</li></ul>
+<ol><li>布置签到台</li></ol>
+<checkbox done="true">确认电源</checkbox>
+<pre lang="rust"><code>let open_at = 9;</code></pre>
+<pre lang="mermaid"><code>flowchart LR
+    A[签到] --&gt; B[入场]</code></pre>
+<hr/>
+<img href="https://example.invalid/banner.png" width="260" height="54" caption="市集横幅"/>
+<figure view-type="Card"><source href="https://example.invalid/checklist.pdf" name="采购清单.pdf"/></figure>
+<figure view-type="Preview"><source href="https://example.invalid/tour.mp4" name="场地图.mp4" mime-type="video/mp4"/></figure>
+<whiteboard type="excalidraw" height="130">{"elements":[{"id":"meet","type":"rectangle","x":0,"y":0,"width":116,"height":54,"strokeColor":"#1e40af","backgroundColor":"#bfdbfe","fillStyle":"solid"},{"id":"route","type":"ellipse","x":165,"y":0,"width":68,"height":54,"strokeColor":"#166534","backgroundColor":"#bbf7d0","fillStyle":"solid"}],"files":{}}</whiteboard>
+<datatable src="assets/example.sqlite"/>
+<countdown seconds="15" duration="15"/>
+<sub-page-list/>
+<sheet id="fixture"/>

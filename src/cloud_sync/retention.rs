@@ -14,7 +14,12 @@ const MAGIC: &[u8] = b"FeiNotes-Checkpoint-1\0";
 pub(super) struct Anchor { pub version: VersionVector, pub recovery: bool }
 
 #[derive(Default, Serialize, Deserialize)]
-pub(super) struct Index { pub versions: Vec<Anchor>, pub records: Vec<String> }
+pub(super) struct Index {
+    pub versions: Vec<Anchor>,
+    pub records: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<crate::block_authors::Span>,
+}
 
 pub(super) fn unpack(bytes: &[u8]) -> Result<(Index, &[u8])> {
     let Some(data) = bytes.strip_prefix(MAGIC) else { return Ok((Index::default(),bytes)); };
@@ -179,10 +184,13 @@ pub(super) fn compact(db: &Connection, scope: &str, doc: &LoroDoc) -> Result<Opt
     merged.retain(|a| {
         if !a.recovery && drop_linear>0 { drop_linear-=1; false } else { true }
     });
-    let bytes=pack(&Index { versions:merged, records:remove },&bytes)?;
+    let authors = if scope == catalogue::SCOPE { vec![] }
+        else { crate::block_authors::compact(super::author_evidence::read(db, scope)?
+            .into_iter().filter_map(|span| span.validated(&version)).collect()) };
+    let bytes=pack(&Index { versions:merged, records:remove, authors },&bytes)?;
     if bytes.len()>16*1024*1024 { return Ok(None); }
     Ok(Some(Maintenance { snapshot: Some(Edit { id: uuid::Uuid::new_v4().to_string(), note: scope.into(),
-        data: Bytes(bytes), collaborator: false }), remove: vec![] }))
+        data: Bytes(bytes), collaborator: false, author: None }), remove: vec![] }))
 }
 
 pub(super) fn stale_assets(db: &Connection, retained: &HashSet<String>) -> Result<Option<Maintenance>> {

@@ -180,8 +180,9 @@ impl Editor {
     pub fn table_block_open(&self) -> bool { self.datatables.open.is_some() && !self.table_file }
 
     pub(super) fn table_el(&self) -> Option<AnyElement> {
-        let view = self.datatables.views.get(&self.datatables.open?)?.0.clone();
-        Some(view.into_any_element())
+        let id = self.datatables.open?;
+        let view = self.datatables.views.get(&id)?.0.clone();
+        Some(self.with_object_attribution(id, view.into_any_element()))
     }
 
     /// A table in the page holds the keyboard: the page's own shortcuts stand aside.

@@ -11,7 +11,7 @@ fn page(edits: Vec<Edit>, uploaded: Vec<String>, token: u8) -> Changes {
 }
 
 fn wire(note: &str, bytes: Vec<u8>) -> Edit {
-    Edit { id: uuid::Uuid::new_v4().to_string(), note: note.into(), data: Bytes(bytes), collaborator: false }
+    Edit { id: uuid::Uuid::new_v4().to_string(), note: note.into(), data: Bytes(bytes), collaborator: false, author: None }
 }
 
 fn queued(db: &Connection, note: &str) -> Result<Vec<(String, Vec<u8>)>> {
@@ -192,7 +192,7 @@ fn checkpoint_with_a_conflicting_protected_version_stays_byte_exact() -> Result<
     let payload = retention::pack(&retention::Index { versions: vec![
         retention::Anchor { version: valid_version, recovery: true },
         retention::Anchor { version: invalid_version, recovery: true },
-    ], records: vec![] }, &old.export(ExportMode::Snapshot)?)?;
+    ], records: vec![], ..Default::default() }, &old.export(ExportMode::Snapshot)?)?;
     let checkpoint = wire(&unknown, payload.clone());
     receiver.receive(page(vec![checkpoint.clone()], vec![], 1))?;
     receiver.merge(&Default::default())?;

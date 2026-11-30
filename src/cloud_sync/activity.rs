@@ -131,7 +131,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn observe(db: &Connection, note: &str, edits: &[Edit]) -> Result<()> {
+pub(super) fn observe(db: &Connection, note: &str, edits: &[Edit], skip_projected: bool) -> Result<()> {
     let mut projected_version = None;
     for edit in edits.iter().filter(|edit| edit.collaborator && edit.note == note) {
         let known: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM shared_activity WHERE id = ?1)",
@@ -145,6 +145,7 @@ pub(super) fn observe(db: &Connection, note: &str, edits: &[Edit]) -> Result<()>
             projected_version = Some(read_projected_version(db, note)?);
         }
         let projected = projected_version.as_ref().is_some_and(|version| version.includes_vv(&update.partial_end_vv));
+        if skip_projected && projected { continue; }
         db.execute("INSERT OR IGNORE INTO shared_activity (id, projected) VALUES (?1, ?2)", params![edit.id, projected])?;
     }
     Ok(())
@@ -224,7 +225,7 @@ fn poll(personal: &Path, account: &str, room: &Room) -> Result<bool> {
         #[cfg(feature = "devtools")] expire_cursor_for_qa: false,
         #[cfg(feature = "devtools")] upload_fault_for_qa: None })?;
     let tx = db.transaction()?;
-    observe(&tx, &room.scope.note, &page.edits)?;
+    observe(&tx, &room.scope.note, &page.edits, false)?;
     if let Some(token) = page.token { put(&tx, "shared-activity-token", &token.0)?; }
     else { tx.execute("DELETE FROM library_values WHERE key = 'shared-activity-token'", [])?; }
     if let Some(access) = page.room_access {

@@ -197,6 +197,8 @@ pub struct Editor {
     composition_start: Option<Core>,
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     pub cloud_history: bool,
+    pub(crate) block_authors: Option<crate::block_authors::View>,
+    pub(super) author_rail: super::author_rail::AuthorRail,
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     pub remote_selections: Vec<crate::cloud_sync::presence::RemoteSelection>,
     pub dragging: bool,
@@ -500,6 +502,8 @@ impl Editor {
             composition_start: None,
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             cloud_history: false,
+            block_authors: None,
+            author_rail: Default::default(),
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             remote_selections: vec![],
             dragging: false,
@@ -2191,6 +2195,7 @@ impl Editor {
     }
 
     fn on_escape(&mut self, _: &k::Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.author_rail.close_detail() { return cx.notify(); }
         if !self.guard(window, cx) {
             return;
         }
@@ -2789,6 +2794,7 @@ impl Editor {
     }
 
     pub fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.author_rail.close_detail() { cx.notify(); }
         #[cfg(target_os = "ios")]
         self.dismiss_touch_menu();
         crate::gpui_compat::focus(window, &self.focus, cx);

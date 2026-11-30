@@ -10,6 +10,7 @@ pub(crate) const APP_ID: &str = env!("FEI_BUNDLE_ID");
 mod cloud_restore;
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
 mod cloud_sync;
+mod block_authors;
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
 mod handoff;
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]

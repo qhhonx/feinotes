@@ -114,6 +114,7 @@ struct FeiNavigationState: Decodable, Equatable, Sendable {
     let shared_session: Bool
     let document_shared: Bool
     let editing_collaborators: [String]
+    let author_highlights: Bool?
     let can_create: Bool
     let can_edit: Bool
     let table_active: Bool
@@ -688,6 +689,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
     private var focusAfterTransition = false
     #if FEI_MOBILE_QA
     private var replacedSharedAncestorForQA = false
+    private var replayedAuthorHandoffForQA = false
     #endif
 
     init(host: EditorHost) {
@@ -826,6 +828,11 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         if next.confirmation != oldState?.confirmation || (next.confirmation?.versions != nil && (next.busy != oldState?.busy || next.cloud_history != oldState?.cloud_history)) { showConfirmation(next.confirmation) }
         host.deliverPendingInvitation()
         #if FEI_MOBILE_QA
+        if !replayedAuthorHandoffForQA, next.author_highlights == true, next.title == "周末市集 · 协作准备",
+           ProcessInfo.processInfo.environment["FEI_QA_AUTHOR_HANDOFF"] == "1" {
+            replayedAuthorHandoffForQA = true
+            send("qa-author-handoff",scope: next.editor_scope)
+        }
         if next.kind == "note",next.title == "FEI_SHARED_WRITABLE",next.shared_session,
            oldState?.editor_scope != next.editor_scope,ProcessInfo.processInfo.environment["FEI_QA_SHARED_HANDOFF_EDITING"] == "1" {
             send("qa-shared-handoff-editing",scope: next.editor_scope)
@@ -1316,14 +1323,15 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             var items = [more,share]
             if !state.board_open { items += host?.navigationEditorTools.reversed() ?? [].reversed() }
             if !state.board_open,state.write_allowed,let id = state.current {
-                let editIcon = UIImage(systemName: "pencil.line") ?? UIImage(systemName: "pencil")
+                let editIcon = UIImage(systemName: "highlighter") ?? UIImage(systemName: "pencil")
                 let readIcon = UIImage(systemName: "book")
-                let mode = UIBarButtonItem(image: state.reading ? readIcon : editIcon,primaryAction: nil,
-                    menu: UIMenu(children: [
-                        UIAction(title: label("editing"),image: editIcon,state: state.reading ? .off : .on) { [weak self] _ in self?.send("editing",id: id,scope: state.editor_scope) },
-                        UIAction(title: label("reading"),image: readIcon,state: state.reading ? .on : .off) { [weak self] _ in self?.send("reading",id: id,scope: state.editor_scope) }
-                    ]))
+                let nextMode = state.reading ? "editing" : "reading"
+                let scope = state.editor_scope
+                let mode = UIBarButtonItem(image: state.reading ? readIcon : editIcon,primaryAction: UIAction { [weak self] _ in
+                    self?.send(nextMode,id: id,scope: scope)
+                })
                 mode.accessibilityLabel = label(state.reading ? "reading" : "editing")
+                mode.accessibilityHint = localized("切换阅读和编辑模式", "Switch between reading and editing")
                 mode.accessibilityIdentifier = "fei.note-mode"
                 if #available(iOS 26.0,*) { mode.sharesBackground = false }
                 items.insert(mode,at: 2)
@@ -1873,6 +1881,11 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         if state.labels["copy-object-link"] != nil {
             collaboration.append(menuAction("copy-object-link","link") { [weak self] in
                 self?.send("copy-object-link",id: id,scope: state.editor_scope)
+            })
+        }
+        if let visible = state.author_highlights {
+            collaboration.append(menuAction(visible ? "hide-author-highlights" : "author-highlights","person.text.rectangle") { [weak self] in
+                self?.send("author-highlights",id: id,scope: state.editor_scope)
             })
         }
         if state.shared_session,state.shared_sync != nil { collaboration.append(sharedSyncAction(state)) }

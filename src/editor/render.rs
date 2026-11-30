@@ -321,6 +321,9 @@ impl R<'_> {
             show_caret: caret_here && self.editing_caret() && self.ed.caret_visible,
             highlight: None,
             found: if self.ghost { vec![] } else { self.ed.find_hits(id) },
+            author_marks: self.author_paragraph(id, &text.text).map(|paragraph|
+                self.ed.author_rail.marks(id, paragraph)
+            ).unwrap_or_default(),
             eq_counter: self.eqnos.get(&id).copied().unwrap_or(0),
             button_edit: if self.ghost { None } else { self.ed.button_preview(id) },
             scroll: None,
@@ -421,6 +424,22 @@ impl R<'_> {
     }
 
     pub(super) fn block(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, gap_above: f32, cx: &mut Context<Editor>) -> AnyElement {
+        self.block_body(b, siblings, idx, env, gap_above, cx)
+    }
+
+    fn author_entry(&self, id: BlockId) -> Option<&crate::block_authors::BlockAuthors> {
+        if self.ghost || self.ed.preview || self.ed.marked.as_ref().is_some_and(|(block, _)| *block == id) { return None; }
+        self.ed.block_authors.as_ref()?.get(&id)
+    }
+
+    fn author_paragraph(&self, id: BlockId, text: &str) -> Option<&crate::block_authors::Paragraph> {
+        match self.author_entry(id)? {
+            crate::block_authors::BlockAuthors::Text(paragraph) if paragraph.text == text => Some(paragraph),
+            _ => None,
+        }
+    }
+
+    fn block_body(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, gap_above: f32, cx: &mut Context<Editor>) -> AnyElement {
         if crate::settings::feishu() && !cfg!(target_os="ios") { return self.block_feishu(b, siblings, idx, env, cx); }
 
         if !env.cell && !env.in_callout && !matches!(b.kind, BlockKind::Column { .. }) && !self.ghost {
@@ -1305,6 +1324,13 @@ pub(super) fn editor_chrome_insets() -> (f32, f32) {
 }
 
 impl Editor {
+    pub(crate) fn set_block_authors(&mut self, authors: Option<crate::block_authors::View>, cx: &mut Context<Self>) {
+        if self.block_authors == authors { return; }
+        self.block_authors = authors;
+        self.author_rail = Default::default();
+        cx.notify();
+    }
+
     /// Rebuilds the list items from the document and tells the list which of
     /// them changed (only those are re-measured; off-screen ones keep their
     /// heights).
@@ -1517,6 +1543,7 @@ impl Editor {
                     .pt(px(if cfg!(target_os = "ios") { (f32::from(window.viewport_size().height) - spec.line_height - 8.).clamp(0.,32.) } else { theme::style().num("page.top").max(32.) }))
                     .pb(px(if cfg!(target_os = "ios") { 16. } else { theme::style().num("title.gap").max(0.) }))
                     .children(self.header_entries(cx))
+                    .children(self.author_legend())
                     .child(
                         div()
                             .flex()
@@ -1554,6 +1581,10 @@ impl Editor {
                 }
                 let Some(b) = list.get(bi) else { return div().into_any_element() };
                 let depth = outer.len();
+                let root_ix = path[0];
+                let root = self.core.doc.blocks[root_ix].id;
+                let last_row = !matches!(self.items.get(ix + 1), Some(Item::Block { path: next, .. }) if next.first() == Some(&root_ix));
+                let author_margin = self.author_margin(root, b.id, depth == 0, last_row, gap, cx);
                 // 版本历史 显示改动: this block is new or was rewritten here.
                 if let Some(fill) = self.mark_fill(b.id) { bgs.push((depth, fill)) }
                 r.flat = flattens(b).then_some(b.id);
@@ -1576,6 +1607,7 @@ impl Editor {
                             .bg(fill)
                     }))
                     .child(r.block(b, list, bi, Env { depth, root: depth == 0, width: self.layout.content - 25. * depth as f32, ..TOP }, gap, cx))
+                    .children(author_margin)
                     .when_some(sel_depth, |d, sd| {
                         d.child(
                             div()
@@ -1701,6 +1733,8 @@ impl Editor {
         self.tick_image_ui(window, cx);
         // Overlays are positioned from last frame's layout, so build them
         // before the caches are reset for this frame.
+        self.refresh_author_rail();
+        let author_detail = self.author_detail(window, cx);
         let overlays = self.render_overlays(window, cx);
         let lightbox = self.lightbox_el(window, cx);
         let board = self.board_el();
@@ -1999,6 +2033,7 @@ impl Editor {
             .children(file_line)
             .children(catalogue)
             .children(overlays)
+            .children(author_detail)
             .children(col_overlay)
             .children(table_overlay)
             .children(block_overlay)
@@ -2015,6 +2050,22 @@ impl Editor {
 /// Wrapped rows per hard line of every laid-out code block.
 fn code_rows(cache: &HashMap<BlockId, super::text::TextLayout>) -> HashMap<BlockId, Vec<usize>> {
     cache.iter().filter(|(_, l)| l.mono).map(|(id, l)| (*id, l.rows_per_line())).collect()
+}
+
+impl Editor {
+    pub(super) fn with_object_attribution(&self, id: BlockId, body: AnyElement) -> AnyElement {
+        use crate::block_authors::BlockAuthors;
+        let Some(BlockAuthors::Insertion { kind, author }) = self.block_authors.as_ref().and_then(|view| view.get(&id)) else { return body; };
+        if self.preview || self.core.kind_of(id).is_none_or(|current| std::mem::discriminant(current) != *kind) {
+            return body;
+        }
+        div().relative().size_full().child(body).child(
+            div().absolute().bottom(px(8.)).left(px(12.)).flex().items_center().gap(px(5.))
+                .text_color(Theme::text_caption()).text_size(px(11.))
+                .child(div().size(px(6.)).rounded_full().bg(author.color()))
+                .child(crate::localized_format!("{} 插入", "Inserted by {}", author.label())),
+        ).into_any_element()
+    }
 }
 
 impl Render for Editor {

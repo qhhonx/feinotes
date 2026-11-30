@@ -607,6 +607,7 @@ impl Render for TextField {
             show_caret: focused && !self.hide_caret && self.sel.is_empty(),
             highlight: None,
             found: vec![],
+            author_marks: vec![],
             eq_counter: 0,
             button_edit: None,
             scroll: Some(self.scroll.clone()),

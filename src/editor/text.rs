@@ -366,6 +366,7 @@ pub struct RichTextElement {
     pub highlight: Option<Box<dyn Fn(&str) -> Vec<crate::highlight::Span>>>,
     /// 查找和替换 hits as (range, is_current), tinted over the glyphs.
     pub found: Vec<(Range<usize>, bool)>,
+    pub author_marks: Vec<(Range<usize>, Hsla)>,
     /// Equation numbers shown before this block (`katexEqnNo`).
     pub eq_counter: u32,
     /// The button whose 按钮设置 panel is open (`.editing`), shown with
@@ -1225,6 +1226,11 @@ impl Element for RichTextElement {
             #[cfg(target_os = "ios")]
             let _ = line.paint_background(point(o.x,o.y+tops.first().copied().unwrap_or(px(0.))), lh, gpui_align(line), Some(bounds), window, cx);
         }
+        for (range, color) in &self.author_marks {
+            for rect in layout.rects_for(range.clone()) {
+                window.paint_quad(fill(rect, color.opacity(0.15)).corner_radii(px(2.)));
+            }
+        }
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         for mark in &self.remote {
             if let Some(range) = &mark.range {
@@ -1314,6 +1320,17 @@ impl Element for RichTextElement {
                             cx,
                         );
                     }
+                }
+            }
+        }
+        // Opaque inline controls can cover the text fill. Mark their lower edge.
+        if !self.author_marks.is_empty() {
+            for eq in &prepaint.placed {
+                let at = self.author_marks.partition_point(|(range, _)| range.end <= eq.geom.ix);
+                if let Some((_, color)) = self.author_marks.get(at).filter(|(range, _)| range.contains(&eq.geom.ix)) {
+                    let r = eq.view;
+                    window.paint_quad(fill(Bounds::new(point(r.left(), r.bottom() - px(1.5)),
+                        size(r.size.width, px(1.5))), color.opacity(0.75)).corner_radii(px(1.)));
                 }
             }
         }

@@ -391,6 +391,16 @@ impl Workspace {
                 #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
                 { None::<MenuItem> }
             })
+            .when(self.can_view_block_authors(cx), |d| d.child(
+                menu_item("dm-block-authors", "shared-document", crate::settings::tr("显示作者", "Show Authors"), false, false)
+                    .child(Switch::new(self.showing_block_authors()))
+                    .child(self.home.track("doc-menu-block-authors"))
+                    .on_hover(hover_sub(None))
+                    .on_click(cx.listener(|w, _, _, cx| {
+                        w.close_doc_menu(cx);
+                        w.toggle_block_authors(cx);
+                    })),
+            ))
             .child(
                 menu_item("dm-download", "export",
                     if crate::FEI_NOTES { export_title(board_file) } else { crate::settings::text("下载为") },

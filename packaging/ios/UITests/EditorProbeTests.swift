@@ -1699,18 +1699,16 @@ extension XCUIApplication {
         }
     }
 
-    func switchToReadingMode() { chooseNoteMode(["阅读模式", "Reading mode"]) }
-    func switchToEditingMode() { chooseNoteMode(["编辑模式", "Editing mode"]) }
+    func switchToReadingMode() { switchNoteMode(to: ["阅读模式", "Reading mode"]) }
+    func switchToEditingMode() { switchNoteMode(to: ["编辑模式", "Editing mode"]) }
 
-    private func chooseNoteMode(_ titles: [String]) {
+    private func switchNoteMode(to titles: [String]) {
         let mode = buttons["fei.note-mode"]
-        XCTAssertTrue(mode.waitForExistence(timeout: 5))
+        guard mode.waitForExistence(timeout: 5) else { XCTFail("Missing document mode button"); return }
+        if titles.contains(mode.label) { return }
         mode.tap()
         let label = NSPredicate(format: "label IN %@",titles)
-        let menuChoice = menuItems.matching(label).firstMatch
-        if menuChoice.exists { menuChoice.tap(); return }
-        let choice = buttons.matching(label).firstMatch
-        XCTAssertTrue(choice.waitForExistence(timeout: 5))
-        choice.tap()
+        let changed = XCTNSPredicateExpectation(predicate: label,object: mode)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed],timeout: 5),.completed)
     }
 }

@@ -4,7 +4,7 @@
 //! legacy payload stays as a deterministic starting point for older notes.
 
 use anyhow::{Context, Result, ensure};
-use loro::{ExportMode, LoroDoc, LoroMap, LoroMovableList};
+use loro::{ExportMode, LoroDoc, LoroMap, LoroMovableList, LoroText};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -116,6 +116,7 @@ fn with_table(block: &Block) -> Result<Table> {
 
 pub(super) fn write(doc: &LoroDoc, meta: &LoroMap, desired: &Block) -> Result<()> {
     let previous = content::value(meta, "shape");
+    let new_table = previous.is_none();
     let base = previous.as_ref().map(|shape| serde_json::from_str::<Payload>(shape)?.decode(desired.id)).transpose()?;
     let (base, shape) = match (base, previous) {
         (Some(base), Some(shape)) if matches!(base.kind, BlockKind::Table(_)) => (base, shape),
@@ -127,22 +128,65 @@ pub(super) fn write(doc: &LoroDoc, meta: &LoroMap, desired: &Block) -> Result<()
     };
     let key = key(desired.id, &shape);
     let wanted = with_table(desired)?;
-    if grid(doc, &key).get("shell").is_some() {
+    let previous = if grid(doc, &key).get("shell").is_some() {
         let mut projected = base;
         render(doc, &shape, &mut projected)?;
         let current = with_table(&projected)?;
         if projected == *desired && current.axes.rows == wanted.axes.rows && current.axes.cols == wanted.axes.cols {
             return Ok(());
         }
-    } else {
+        Some(current)
+    } else if !new_table {
         // Both devices can upgrade the same legacy table offline. Seed its
         // existing cells with the same operations and no device-local parents.
         let seed = content::configured();
         seed.set_peer_id(identity(key.as_bytes(), 1 << 63) & (u64::MAX - 1))?;
-        capture(&seed, &key, &base, &with_table(&base)?)?;
+        let legacy = with_table(&base)?;
+        capture(&seed, &key, &base, &legacy)?;
         doc.import(&seed.export(ExportMode::updates(&Default::default()))?)?;
+        Some(legacy)
+    } else {
+        None
+    };
+    let mut existing = HashSet::new();
+    if let Some(previous) = previous {
+        visit_cell_blocks(&previous, |block| { existing.insert(block.id); });
     }
+    let mut markers = vec![];
+    visit_cell_blocks(&wanted, |block| {
+        if !block.kind.has_text() && !existing.contains(&block.id) {
+            markers.push(block.id);
+        }
+    });
+    for id in markers {
+        let marker = insertion_marker(doc, id);
+        if marker.is_empty() { marker.insert(0, "+")?; }
+    }
+    // New tables already have a unique block identifier, so their initial
+    // cells belong to the editing peer just like characters in a paragraph.
     capture(doc, &key, desired, &wanted)
+}
+
+fn visit_cell_blocks(table: &Table, mut f: impl FnMut(&Block)) {
+    fn walk(blocks: &[Block], f: &mut impl FnMut(&Block)) {
+        for block in blocks {
+            f(block);
+            walk(&block.children, f);
+        }
+    }
+    for (_, _, cell) in table.cells() { walk(&cell.blocks, &mut f); }
+}
+
+// Cell payloads don't have tree nodes. An immutable cursor gives an inserted
+// non-text cell block the same peer-and-counter evidence as a tree insertion.
+fn insertion_marker(doc: &LoroDoc, id: BlockId) -> LoroText {
+    doc.get_text(format!("cell-block-insertion-{}", id.0))
+}
+
+pub(super) fn insertion(doc: &LoroDoc, id: BlockId) -> Option<loro::ID> {
+    let marker = doc.try_get_text(format!("cell-block-insertion-{}", id.0))?;
+    if marker.len_unicode() != 1 { return None; }
+    marker.get_cursor(0, loro::cursor::Side::Middle)?.id
 }
 
 fn capture(doc: &LoroDoc, key: &str, block: &Block, table: &Table) -> Result<()> {

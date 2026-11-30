@@ -320,6 +320,7 @@ struct NavigationState {
     shared_session: bool,
     document_shared: bool,
     editing_collaborators: Vec<String>,
+    author_highlights: Option<bool>,
     can_create: bool,
     can_edit: bool,
     table_active: bool,
@@ -466,6 +467,8 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
         ("folders",tr("文件夹","Folders")),("select-note",tr("选择一篇文档","Select a document")),("show-browser",tr("显示文档列表","Show documents")),("focus-note",tr("专注正文","Focus on document")),("hide-browser",tr("隐藏文档列表","Hide documents")),
         ("sidebar-open",tr("已展开","Expanded")),("sidebar-closed",tr("已收起","Collapsed")),
         ("history",tr("版本历史","Version history")),("history-save",tr("保存当前版本","Save current version")),("history-named",tr("仅看命名版本","Named versions only")),("history-marks",tr("显示改动","Show changes")),("history-return",tr("返回版本列表","Back to version list")),("history-restore",tr("恢复此版本","Restore this version")),("history-copy",tr("另存为新文档","Save as a new document")),("history-name",tr("命名版本","Name version")),("history-delete",tr("删除此版本","Delete version")),("history-filter",tr("筛选版本","Filter versions")),("history-restore-confirm",tr("恢复此版本并替换当前正文？","Restore this version and replace the current document?")),("history-delete-confirm",tr("删除这个本机历史版本？","Delete this local version?")),
+        ("author-highlights",tr("显示作者","Show Authors")),
+        ("hide-author-highlights",tr("隐藏作者","Hide Authors")),
         ("doc-info",tr("文档信息","Document information")),("reorder",tr("调整顺序","Reorder")),("cloud-versions",tr("iCloud 历史版本","iCloud Version History")),("sharing",tr("共享文档","Shared documents")),("share-note",if shared_folder { folder_access } else if workspace.is_shared() { document_access } else { tr("共享","Share") }),
         ("share-object",tr("共享","Share")),("share-document",tr("共享文档","Share document")),("share-board",tr("共享画板","Share board")),("new-and-share",tr("新建并共享","Create and share")),("new-shared-document",crate::sharing::new_shared_title(NewSharedItem::Document)),("new-shared-board",crate::sharing::new_shared_title(NewSharedItem::Board)),("new-shared-folder",crate::sharing::new_shared_title(NewSharedItem::Folder)),("folders-first",tr("文件夹优先","Folders first")),("new-in-my-documents",tr("新建到我的文档","New in My Documents")),("export-document",crate::docmenu::export_title(false)),("export-board",crate::docmenu::export_title(true)),("stop-sharing",tr("停止共享","Stop sharing")),("shared-folder-access",folder_access),("shared-document-access",document_access),("shared-sync-status",tr("同步状态","Sync status")),("sync-diagnostics",crate::cloud_sync::diagnostics_ui::action_title()),("editing-collaborators",tr("正在编辑","Editing")),
         ("sync-needs-attention",tr("同步需要处理","Sync needs attention")),
@@ -657,6 +660,7 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
         current: workspace.current.clone(), busy: workspace.library_switching || workspace.store.file_task_busy() || workspace.file_history.busy || workspace.sharing_busy(), cloud_active: has_cloud(), cloud_start_pending: crate::ipad_session::resuming(), shared_session: workspace.is_shared(), can_create: !workspace.is_shared() || workspace.can_create_in_shared_folder(workspace.creation_parent().as_deref(),cx),
         document_shared: kind == "note" && (workspace.is_shared() || workspace.current.as_ref().is_some_and(|id|
             workspace.entries.iter().any(|entry| &entry.id == id && workspace.published_document_share(entry, cx)))),
+        author_highlights: workspace.can_view_block_authors(cx).then(|| workspace.showing_block_authors()),
         editing_collaborators: if kind == "note" && workspace.is_shared() { workspace.online_collaborators(cx).iter().filter_map(|person| person.name.as_ref().map(ToString::to_string)).collect() } else { vec![] },
         can_edit: crate::cloud_sync::shared::can_edit_in(workspace.store.root(),cx) && workspace.editor.as_ref().is_none_or(|ed| !ed.read(cx).read_only), confirmation, appearance: crate::settings::prefs().appearance, creation_ack:NAVIGATION.with(|p|p.borrow().creation_ack), theme: native_theme() };
     NAVIGATION.with(|published| {
@@ -796,6 +800,12 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                                 && std::env::var_os("FEI_QA_SHARED_HANDOFF_EDITING").is_some()
                                 && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => {
                                 workspace.resume_shared_handoff_fixture(window, cx);
+                            }
+                            #[cfg(all(target_abi = "sim", feature = "mobile-qa"))]
+                            "qa-author-handoff" if crate::ipad_session::offline_invitation_fixture()
+                                && std::env::var_os("FEI_QA_AUTHOR_HANDOFF").is_some()
+                                && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => {
+                                workspace.replay_author_handoff_fixture(window, cx).expect("Author Handoff replay failed");
                             }
                             #[cfg(feature = "mobile-qa")]
                             "qa-shared-browser-refresh" if workspace.mobile_personal_browser(cx)
@@ -1114,6 +1124,8 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                             }
                         }
                         "close-settings" => workspace.mobile_close_settings(window,cx),
+                        "author-highlights" if command.scope.as_deref() == Some(editor_scope(workspace).as_str())
+                            && command.id.as_deref() == workspace.current.as_deref() => workspace.toggle_block_authors(cx),
                         "close-document-sharing" if workspace.mobile_contextual_sharing() && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => workspace.close_sharing(window,cx),
                         "compose" | "browse-compose" | "editor-compose" => {
                             let Some(serial) = command.selection_serial else { return };

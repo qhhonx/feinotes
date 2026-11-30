@@ -42,7 +42,7 @@ pub(in crate::cloud_sync) fn seed(journal: &mut Journal, store: &mut Store) -> R
     for n in 1..=23 {
         received.blocks[0].text = RichText::plain(format!("DIAG_BODY_PRIVATE remote {n}"));
         let data = content::edit(&remote, journal.peer + 1, &received)?.context("Missing synthetic remote edit")?;
-        edits.push(Edit { id: uuid::Uuid::new_v4().to_string(), note: id.clone(), data: super::super::Bytes(data), collaborator: false });
+        edits.push(Edit { id: uuid::Uuid::new_v4().to_string(), note: id.clone(), data: super::super::Bytes(data), collaborator: false, author: None });
     }
     journal.receive(page(edits, vec![], b"DIAG_SIGNED_CURSOR_PRIVATE"))?;
     journal.merge(&Default::default())?;

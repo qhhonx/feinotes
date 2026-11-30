@@ -483,6 +483,7 @@ pub struct Workspace {
     pub(crate) draft: Option<crate::store::NewNoteDraft>,
     departing_focus: Option<FocusHandle>,
     pub editor: Option<Entity<Editor>>,
+    pub(crate) authors_editor: Option<EntityId>,
     pub search: Entity<TextField>,
     /// Keyboard highlight inside search results.
     pub search_sel: Option<usize>,
@@ -693,6 +694,7 @@ impl Workspace {
             if ws.conflict_review.is_some() && (!crate::cloud_sync::can_review_conflict(ws.store.root(), cx)
                 || !ws.current.as_deref().is_some_and(|id| crate::cloud_sync::document_conflict(ws.store.root(), id, cx)))
             { ws.conflict_review = None; }
+            ws.refresh_block_authors(cx);
             if matches!(ws.view, View::Doc | View::Settings | View::Shared | View::Trash) || ws.is_shared() || ws.sharing.sheet.is_some() {
                 ws.refresh_sync_issues(cx);
                 cx.notify();
@@ -921,6 +923,7 @@ impl Workspace {
             draft: None,
             departing_focus: None,
             editor: None,
+            authors_editor: None,
             search,
             search_sel: None,
             sidebar_open: !quick,
@@ -1780,6 +1783,7 @@ impl Workspace {
         if view != View::Doc {
             self.remember_scroll(cx);
             if self.draft.is_some() && !self.drop_pristine_draft(cx) && !self.flush(cx) { return; }
+            self.hide_block_authors(cx);
         }
         let view = if view == View::Doc && self.editor.is_none() { View::Home } else { view };
         if view == View::Trash {
@@ -2230,6 +2234,7 @@ impl Workspace {
                 });
                 self.status = SaveStatus::Saved;
                 self.unsaved = false;
+                self.refresh_block_authors(cx);
                 self.sort();
                 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
                 self.refresh_shared_entry(cx);
@@ -2930,6 +2935,7 @@ fn apply_cloud_notes(root: &std::path::Path, notes: &[crate::cloud_sync::NoteCha
             }
             ws.sync_links(cx);
             ws.refresh_shared_entry(cx);
+            ws.refresh_block_authors(cx);
             cx.notify();
         });
     }

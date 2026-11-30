@@ -100,7 +100,7 @@ fn section(title: &'static str) -> Div {
 impl Workspace {
     /// The open document is in 阅读模式.
     pub fn reading(&self) -> bool {
-        self.current.as_deref().is_some_and(|id| self.reading_document(id))
+        self.showing_block_authors() || self.current.as_deref().is_some_and(|id| self.reading_document(id))
     }
 
     pub(crate) fn reading_document(&self, id: &str) -> bool {
@@ -109,13 +109,13 @@ impl Workspace {
     }
 
     pub fn set_mode(&mut self, reading: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_mode_with_focus(reading, true, window, cx);
+        self.set_mode_with_focus(reading, true, true, window, cx);
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-    pub(crate) fn apply_handoff_mode(&mut self, reading: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn apply_handoff_mode(&mut self, reading: bool, show_confirmation: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.reading() != reading {
-            self.set_mode_with_focus(reading, false, window, cx);
+            self.set_mode_with_focus(reading, false, show_confirmation, window, cx);
             if self.reading() != reading { return; }
         }
         // A sync refresh can update the document's metadata while the open
@@ -132,10 +132,10 @@ impl Workspace {
 
     #[cfg(target_os = "ios")]
     pub(crate) fn set_mode_from_navigation(&mut self, reading: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_mode_with_focus(reading, false, window, cx);
+        self.set_mode_with_focus(reading, false, true, window, cx);
     }
 
-    fn set_mode_with_focus(&mut self, reading: bool, focus_input: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_mode_with_focus(&mut self, reading: bool, focus_input: bool, show_confirmation: bool, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if self.is_shared() && (crate::cloud_sync::shared::editing_paused(&self.store, cx)
             || !crate::cloud_sync::shared::access(&self.store, cx).is_some_and(|access| access.can_write())) { return; }
@@ -145,22 +145,25 @@ impl Workspace {
         if self.reading() == reading {
             return;
         }
-        // The snapshot reading mode keeps must be what is on disk.
-        if !self.save_before(cx, move |w, window, cx| w.set_mode_with_focus(reading, focus_input, window, cx)) {
-            return;
-        }
-        if self.is_shared() {
-            let mut settings = self.store.settings();
-            if reading { settings.shared_reading.insert(id); }
-            else { settings.shared_reading.remove(&id); }
-            if self.store.save_settings(&settings).is_err() {
-                self.show_toast_kind(ToastKind::Error, crate::settings::tr("无法保存阅读设置", "Could not save reading preference"), cx);
+        if self.reading_document(&id) != reading {
+            // The snapshot reading mode keeps must be what is on disk.
+            if !self.save_before(cx, move |w, window, cx| w.set_mode_with_focus(reading, focus_input, show_confirmation, window, cx)) {
                 return;
             }
-        } else {
-            if let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == id) { e.meta.reading = reading; }
-            let _ = self.store.update_meta(&id, |m| m.reading = reading);
+            if self.is_shared() {
+                let mut settings = self.store.settings();
+                if reading { settings.shared_reading.insert(id); }
+                else { settings.shared_reading.remove(&id); }
+                if self.store.save_settings(&settings).is_err() {
+                    self.show_toast_kind(ToastKind::Error, crate::settings::tr("无法保存阅读设置", "Could not save reading preference"), cx);
+                    return;
+                }
+            } else {
+                if let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == id) { e.meta.reading = reading; }
+                let _ = self.store.update_meta(&id, |m| m.reading = reading);
+            }
         }
+        self.hide_block_authors(cx);
         if let Some(ed) = &self.editor {
             ed.update(cx, |e, cx| e.set_read_only(reading, cx));
             if focus_input {
@@ -169,7 +172,9 @@ impl Workspace {
                 if !reading { gpui_mobile::show_keyboard(); }
             }
         }
-        self.show_toast_kind(ToastKind::Info, if reading { crate::settings::text("已切换为阅读模式") } else { crate::settings::text("已切换为编辑模式") }, cx);
+        if show_confirmation {
+            self.show_toast_kind(ToastKind::Info, if reading { crate::settings::text("已切换为阅读模式") } else { crate::settings::text("已切换为编辑模式") }, cx);
+        }
     }
 
     pub fn set_info_row(&mut self, info: crate::store::InfoRow) {

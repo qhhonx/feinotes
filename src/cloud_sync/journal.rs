@@ -661,7 +661,10 @@ impl Journal {
         // Preexisting versions may include conflict copies. Protect all of
         // them when opening a library from a build that did not classify them.
         if !has_recovery { db.execute("ALTER TABLE sync_history ADD COLUMN recovery INTEGER NOT NULL DEFAULT 1", [])?; }
-        if room.is_some() { activity::schema(&db)?; }
+        if room.is_some() {
+            activity::schema(&db)?;
+            super::author_evidence::schema(&db)?;
+        }
         let tx = db.transaction()?;
         // Add metadata to the conflict row so earlier clients still clear it when resolving a conflict.
         let has_diagnostic = tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('sync_document_conflicts')
@@ -672,6 +675,15 @@ impl Journal {
                 ALTER TABLE sync_document_conflicts ADD COLUMN recovery_seen INTEGER;")?;
         }
         tx.execute("UPDATE sync_document_conflicts SET recovery_id = lower(hex(randomblob(16))) WHERE recovery_id IS NULL", [])?;
+        if room.is_some() && get_state(&tx, "author_evidence_v1")?.is_none() {
+            if get_state(&tx, "token")?.is_some() {
+                // Replay the shared journal once to recover authors on its
+                // retained records. The independent activity cursor is unchanged.
+                tx.execute("DELETE FROM state WHERE key = 'token'", [])?;
+                put_state(&tx, "author_evidence_backfill", b"1")?;
+            }
+            put_state(&tx, "author_evidence_v1", b"1")?;
+        }
         let scope = room.as_ref().map(serde_json::to_vec).transpose()?;
         match get_state(&tx, "shared_scope")? {
             Some(saved) => ensure!(scope.as_ref() == Some(&saved), "Shared document scope changed"),
@@ -1044,7 +1056,7 @@ impl Journal {
             let size: i64 = row.get(2)?;
             // Allow a large record by itself, while batching small note edits.
             if !edits.is_empty() && bytes + size > 8 * 1024 * 1024 { break; }
-            edits.push(Edit { id: row.get(0)?, note, data: super::Bytes(row.get(3)?), collaborator: false });
+            edits.push(Edit { id: row.get(0)?, note, data: super::Bytes(row.get(3)?), collaborator: false, author: None });
             bytes += size;
         }
         drop(rows);
@@ -1255,6 +1267,16 @@ impl Journal {
         Ok(())
     }
 
+    pub(super) fn block_authors(&self, id: &str, body: &Document) -> Result<crate::block_authors::View> {
+        let Some(room) = self.room.as_ref().filter(|room| room.permits(id)) else { return Ok(Default::default()); };
+        if self.access == Some(Access::Revoked) || has_conflict(&self.db, id)? { return Ok(Default::default()); }
+        let Some(doc) = self.text_state(id)? else { return Ok(Default::default()); };
+        let local = super::author_evidence::identity(&room.note, &self.account);
+        let mut spans = super::author_evidence::read(&self.db, id)?;
+        spans.extend(crate::block_authors::Span::local(&doc.oplog_vv(), self.peer, local.clone()));
+        Ok(content::block_authors(&doc, body, spans, Some(&local)))
+    }
+
     pub fn text_state(&self, id: &str) -> Result<Option<LoroDoc>> {
         note(&self.db, id)?.filter(|note| !note.held)
             .map(|note| open_note(&self.db, id, &note.snapshot)).transpose()
@@ -1296,12 +1318,17 @@ impl Journal {
             ensure!(page.edits.iter().all(|edit| room.permits(&edit.note))
                 && (access.can_write() || page.uploaded.is_empty()), "Invalid shared document changes");
             put_state(&tx, "shared_access", &serde_json::to_vec(&access)?)?;
-            activity::observe(&tx, &room.note, &page.edits)?;
+            let backfill = get_state(&tx, "author_evidence_backfill")?.is_some();
+            activity::observe(&tx, &room.note, &page.edits, backfill)?;
+            if backfill && !page.more {
+                tx.execute("DELETE FROM state WHERE key = 'author_evidence_backfill'", [])?;
+            }
             activity::remember_access(&tx, access)?;
             if access == Access::Revoked {
                 ensure!(page.edits.is_empty() && page.token.is_none(), "A revoked share returned note content");
                 archive_owner_ended(&tx, room)?;
                 tx.execute("DELETE FROM library_entries", [])?;
+                tx.execute("DELETE FROM shared_author_evidence", [])?;
             }
         }
         if let Some(receipt) = &page.retention {
@@ -1312,6 +1339,7 @@ impl Journal {
         for id in page.uploaded { uploaded |= tx.execute("DELETE FROM outbox WHERE id = ?1", [id])? != 0; }
         let mut catalogue_received = false;
         for edit in page.edits {
+            if self.room.is_some() { super::author_evidence::remember(&tx, &edit)?; }
             // Save the full CloudKit payload before advancing the cursor. A
             // checkpoint may contain an unrenderable protected version.
             if tx.execute("INSERT OR IGNORE INTO inbox VALUES (?1, ?2, ?3)", params![edit.id, edit.note, edit.data.0])? != 0 {
@@ -1643,7 +1671,7 @@ fn merge_recovers_a_checkpoint_envelope_already_in_the_inbox() -> Result<()> {
     let outbox = journal.request_with_uploads(true)?.edits;
     assert!(!outbox.is_empty());
     let catalogue = content::open(&get_state(&journal.db, "catalogue")?.context("Missing catalogue snapshot")?)?;
-    let checkpoint = retention::pack(&retention::Index { versions: vec![], records: vec![outbox[0].id.clone()] },
+    let checkpoint = retention::pack(&retention::Index { versions: vec![], records: vec![outbox[0].id.clone()], ..Default::default() },
         &catalogue.export(ExportMode::Snapshot)?)?;
     let cursor = b"saved cloud cursor";
     put_state(&journal.db, "token", cursor)?;
@@ -1693,7 +1721,7 @@ fn equivalent_cloud_block_aliases_preserve_descendants_and_future_edits() -> Res
     tree.mov(child, Some(duplicate))?;
     let data = remote.export(ExportMode::updates(&before))?;
     journal.receive(Changes { retention: None, uploaded: vec![], edits: vec![Edit { id: "duplicate-block".into(),
-        note: id.clone(), data: super::Bytes(data), collaborator: false }], token: Some(super::Bytes(vec![1])),
+        note: id.clone(), data: super::Bytes(data), collaborator: false, author: None }], token: Some(super::Bytes(vec![1])),
         more: false, legacy: false, room_access: None, #[cfg(feature = "devtools")] cursor_replayed: false, upload_quota_exceeded: false })?;
     journal.merge(&Default::default())?;
     let mut merged = store.load_for_edit(&id, false)?;
@@ -1754,7 +1782,7 @@ fn permanent_delete_wins_over_late_restore_and_archives_offline_body() -> Result
     let uploaded: Vec<_> = journal.request()?.edits.into_iter().map(|edit| edit.id).collect();
     let edits = [("purge", catalogue::SCOPE, purge), ("late-restore", catalogue::SCOPE, stale_restore),
         ("late-body", id.as_str(), body_update)].map(|(id, note, data)| Edit {
-            id: id.into(), note: note.into(), data: super::Bytes(data), collaborator: false,
+            id: id.into(), note: note.into(), data: super::Bytes(data), collaborator: false, author: None,
         });
     for _ in 0..2 {
         journal.receive(Changes { retention: None, uploaded: uploaded.clone(), edits: edits.to_vec(), token: Some(super::Bytes(vec![1])),
@@ -1838,7 +1866,7 @@ fn acknowledged_local_updates_survive_reopen_and_compact_after_merge() -> Result
     remote_doc.blocks[0].text.replace(0..0, &crate::model::RichText::plain("远端"));
     let data = content::edit(&remote, journal.peer + 1, &remote_doc)?.context("Missing concurrent update")?;
     journal.receive(Changes { retention: None, uploaded: vec![], edits: vec![Edit { id: "remote".into(), note: id.clone(),
-        data: super::Bytes(data), collaborator: false }], token: Some(super::Bytes(vec![2])),
+        data: super::Bytes(data), collaborator: false, author: None }], token: Some(super::Bytes(vec![2])),
         more: false, legacy: false, room_access: None, #[cfg(feature = "devtools")] cursor_replayed: false, upload_quota_exceeded: false })?;
     journal.merge(&Default::default())?;
     assert_eq!(store.load_for_edit(&id, false)?.plain_text(), "远端原文本机");
@@ -1912,12 +1940,12 @@ fn stalled_apply_refetches_a_missing_predecessor_without_discarding_queues() -> 
     let start = state.oplog_vv();
     set_front(&state, "predecessor")?;
     state.commit();
-    let predecessor = Edit { id: "missing".into(), note: id.clone(), collaborator: false,
+    let predecessor = Edit { id: "missing".into(), note: id.clone(), collaborator: false, author: None,
         data: super::Bytes(state.export(ExportMode::updates(&start))?) };
     let after_first = state.oplog_vv();
     set_front(&state, "received later")?;
     state.commit();
-    let later = Edit { id: "later".into(), note: id.clone(), collaborator: false,
+    let later = Edit { id: "later".into(), note: id.clone(), collaborator: false, author: None,
         data: super::Bytes(state.export(ExportMode::updates(&after_first))?) };
     let new_local = store.create_from(&crate::docxml::parse("<title>Local outbox</title>")?)?;
     journal.receive(page(vec![later.clone()], vec![], 2))?;
@@ -1966,7 +1994,7 @@ fn catalogue_continues_applying_independent_folders_while_a_predecessor_is_missi
         #[cfg(feature = "devtools")] cursor_replayed: false,
     };
     let edit = |name: &str, doc: &LoroDoc, since| -> Result<Edit> {
-        Ok(Edit { id: name.into(), note: catalogue::SCOPE.into(), collaborator: false,
+        Ok(Edit { id: name.into(), note: catalogue::SCOPE.into(), collaborator: false, author: None,
             data: super::Bytes(doc.export(ExportMode::updates(&since))?) })
     };
     let delayed = LoroDoc::new();
@@ -2096,7 +2124,7 @@ fn linear_history_is_bounded_without_expiring_conflict_recovery() -> Result<()> 
     let source = content::open(&content::seed(&document)?)?;
     let deliver = |journal: &mut Journal, payloads: Vec<Vec<u8>>| -> Result<()> {
         let edits = payloads.into_iter().map(|bytes| Edit { id: uuid::Uuid::new_v4().to_string(), note: id.clone(),
-            data: super::Bytes(bytes), collaborator: false }).collect();
+            data: super::Bytes(bytes), collaborator: false, author: None }).collect();
         journal.receive(Changes { retention: None, uploaded: vec![], edits, token: Some(super::Bytes(vec![1])),
             more: false, legacy: false, room_access: None, #[cfg(feature = "devtools")] cursor_replayed: false, upload_quota_exceeded: false })?;
         journal.merge(&Default::default())?;
@@ -2161,7 +2189,7 @@ fn measure_history_growth() -> Result<()> {
     let source = content::open(&content::seed(&document)?)?;
     let mut journal = Journal::open(&fixture.0, None)?;
     let mut batch = vec![Edit { id: uuid::Uuid::new_v4().to_string(), note: id.clone(),
-        data: super::Bytes(source.export(ExportMode::Snapshot)?), collaborator: false }];
+        data: super::Bytes(source.export(ExportMode::Snapshot)?), collaborator: false, author: None }];
     let start = std::time::Instant::now();
     let mut record_bytes = 0;
     for index in 0..=600u64 {
@@ -2173,7 +2201,7 @@ fn measure_history_growth() -> Result<()> {
             text.replace(0..0, &crate::model::RichText::plain(format!("{index:03} ")));
             let update = content::edit(&source, 2, &document)?.context("Missing benchmark edit")?;
             record_bytes += update.len();
-            batch.push(Edit { id: uuid::Uuid::new_v4().to_string(), note: id.clone(), data: super::Bytes(update), collaborator: false });
+            batch.push(Edit { id: uuid::Uuid::new_v4().to_string(), note: id.clone(), data: super::Bytes(update), collaborator: false, author: None });
         }
         if index % 20 == 0 {
             journal.receive(Changes { retention: None, uploaded: vec![], edits: std::mem::take(&mut batch), token: Some(super::Bytes(vec![1])),
@@ -2309,7 +2337,7 @@ fn cloud_checkpoint_restores_and_accepts_an_offline_branch() -> Result<()> {
     assert_eq!(content::render(&restored.text_state(&id)?.unwrap())?, doc);
     old.get_map("extra").insert("offline","kept")?;
     let late = Edit { id: uuid::Uuid::new_v4().to_string(), note: id.clone(),
-        data: super::Bytes(old.export(ExportMode::updates(&old_base))?), collaborator: false };
+        data: super::Bytes(old.export(ExportMode::updates(&old_base))?), collaborator: false, author: None };
     j.receive(receipt(vec![late.clone()], cleanup.remove))?;
     restored.receive(receipt(vec![late],vec![]))?;
     for local in [&mut j,&mut restored] { local.merge(&Default::default())?; }

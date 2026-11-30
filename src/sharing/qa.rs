@@ -15,6 +15,50 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
     if let Some(action) = name.strip_prefix("shared-drop ") { return shared_drop(action, primary, cx); }
     if let Some(action) = name.strip_prefix("move-matrix-") { return move_matrix(action, primary, cx); }
     match name {
+        "author-highlights-open" => primary.update(cx, |ws,window,cx| -> Result<()> {
+            let rooms: Vec<Room> = serde_json::from_slice(&std::fs::read(root.join("qa-session-rooms.json"))?)?;
+            let room = rooms.iter().find(|room| room.title == "周末市集 · 协作准备").context("Missing authors fixture")?;
+            ws.open_shared_note(room, window, cx);
+            Ok(())
+        })??,
+        "author-highlights-menu" => primary.update(cx, |ws,_,cx| -> Result<()> {
+            ensure!(ws.can_view_block_authors(cx), "Expected the author action for the shared document");
+            ws.doc_menu = true;
+            cx.notify();
+            Ok(())
+        })??,
+        "author-highlights-on" | "author-highlights-off" => primary.update(cx, |ws,_,cx| -> Result<()> {
+            let editor = ws.editor.as_ref().context("Missing authors fixture editor")?.read(cx);
+            if name.ends_with("-on") {
+                ensure!(editor.read_only && ws.reading(), "Showing authors must temporarily enter reading");
+                let blocks = editor.block_authors.as_ref().context("Highlights did not open")?;
+                ensure!(blocks.values().any(|entry| matches!(entry,
+                    crate::block_authors::BlockAuthors::Text(p) if p.authors.len() == 2 && p.marks.len() == 2)),
+                    "The editor must show both actual contributors in the same paragraph");
+            } else {
+                ensure!(editor.block_authors.is_none(), "Highlights did not close");
+                ensure!(editor.read_only == ws.reading(), "The editor did not restore the chosen mode");
+            }
+            Ok(())
+        })??,
+        "author-mode-edit" | "author-mode-read" => primary.update(cx, |ws,window,cx| -> Result<()> {
+            let reading = name == "author-mode-read";
+            ws.set_mode(reading, window, cx);
+            let id = ws.current.as_deref().context("Missing shared document")?;
+            let editor = ws.editor.as_ref().context("Missing author fixture editor")?.read(cx);
+            ensure!(ws.reading_document(id) == reading && editor.read_only == reading, "Mode action did not take effect");
+            ensure!(editor.block_authors.is_none(), "Entering editing must clear author display");
+            Ok(())
+        })??,
+        "author-handoff" => primary.update(cx, |ws,window,cx| ws.replay_author_handoff_fixture(window, cx))??,
+        "author-mode-assert-edit" | "author-mode-assert-read" => primary.update(cx, |ws,_,cx| -> Result<()> {
+            let reading = name == "author-mode-assert-read";
+            let id = ws.current.as_deref().context("Missing shared document")?;
+            let editor = ws.editor.as_ref().context("Missing author fixture editor")?.read(cx);
+            ensure!(ws.reading_document(id) == reading, "Showing or hiding authors changed the saved mode");
+            ensure!(editor.read_only == (reading || ws.showing_block_authors()), "Editor mode differs from the author and reading state");
+            Ok(())
+        })??,
         "document-status-list" | "document-status-grid" | "document-status-search" | "document-status-menu-open" =>
             primary.update(cx, |ws,window,cx| -> Result<()> {
                 let entry = ws.entries.iter().find(|entry| entry.title.starts_with("长标题验收"))

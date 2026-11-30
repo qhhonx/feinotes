@@ -121,11 +121,18 @@ public func quietCloudSimulateSyncResume(_ kind: Int32) {
 }
 #endif
 
+private struct EditAuthor: Codable {
+    let id: String
+    let name: String?
+    let owner: Bool
+}
+
 private struct Edit: Codable {
     let id: String
     let note: String
     let data: Data
     let collaborator: Bool?
+    let author: EditAuthor?
 
     func recordID(in zone: CKRecordZone.ID) -> CKRecord.ID { CKRecord.ID(recordName: id, zoneID: zone) }
     var digest: Data { Data(SHA256.hash(data: data)) }
@@ -352,7 +359,7 @@ private func exchange(_ request: Exchange, revision: UInt64, completion: SyncCom
           request.activityOnly != true || (request.room != nil && request.edits.isEmpty) else { throw SyncError.invalid }
     let syncZone = try request.room?.zone() ?? CKRecordZone.ID(zoneName: zoneName)
     let container = CKContainer(identifier: containerID)
-    try await shareAccount(container, expected: request.account)
+    let editorAccount = try await shareAccount(container, expected: request.account)
     try await CloudAccess.shared.require(account: request.account, channel: request.channel)
     try checkCloudAccountRevision(revision)
     let db = request.room.map { shareDatabase(container, $0) } ?? container.privateCloudDatabase
@@ -463,6 +470,7 @@ private func exchange(_ request: Exchange, revision: UInt64, completion: SyncCom
             let records = Set(fetch).union(wanted)
             let full = records.isEmpty ? [:] : try await db.records(for: Array(records), desiredKeys: nil)
             var missingAttachments: Set<String> = []
+            var editorNames: [String: PresenceMember]?
             for id in records {
                 guard let result = full[id] else { throw SyncError.invalid }
                 let record: CKRecord
@@ -478,7 +486,22 @@ private func exchange(_ request: Exchange, revision: UInt64, completion: SyncCom
                       let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= maxUpdate else {
                     throw SyncError.invalid
                 }
-                let edit = Edit(id: record.recordID.recordName, note: note, data: try Data(contentsOf: file), collaborator: collaborator)
+                var editor: EditAuthor?
+                if let room = request.room, !activityOnly, note != sharedAssetScope, note != "00000000-0000-0000-0000-000000000001",
+                   let creator = record.creatorUserRecordID?.recordName,
+                   creator == record.lastModifiedUserRecordID?.recordName {
+                    if editorNames == nil {
+                        editorNames = (try? await PresenceMembers.shared.fetch(db, zone: syncZone, account: editorAccount,
+                                                                                revision: revision, refresh: false)) ?? [:]
+                        try checkCloudAccountRevision(revision)
+                    }
+                    let account = creator == CKCurrentUserDefaultName ? editorAccount : creator
+                    let accountKey = SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
+                    let authorKey = SHA256.hash(data: Data((room.note + ":" + accountKey).utf8))
+                        .prefix(16).map { String(format: "%02x", $0) }.joined()
+                    editor = EditAuthor(id: authorKey, name: editorNames?[account]?.displayName, owner: account == (room.owner ?? editorAccount))
+                }
+                let edit = Edit(id: record.recordID.recordName, note: note, data: try Data(contentsOf: file), collaborator: collaborator, author: editor)
                 try edit.validate()
                 if let room = request.room, !room.permits(note) { throw SyncError.invalid }
                 guard record["digest"] as? Data == edit.digest else { throw SyncError.invalid }

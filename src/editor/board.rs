@@ -232,8 +232,8 @@ impl Editor {
 
     /// The open board, filling the note pane under the app's header.
     pub(super) fn board_el(&self) -> Option<AnyElement> {
-        let (_, view, _) = self.boards.open.as_ref()?;
-        Some(view.clone().into_any_element())
+        let (id, view, _) = self.boards.open.as_ref()?;
+        Some(self.with_object_attribution(*id, view.clone().into_any_element()))
     }
 
     /// Leaves the open board for the document it's in (the header's

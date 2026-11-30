@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright 2026 Fei Notes contributors. See LICENSES.md.
 pub(crate) mod activity;
+mod author_evidence;
 mod assets;
 pub(crate) mod backup;
 mod catalogue;
@@ -123,7 +124,9 @@ impl<'de> Deserialize<'de> for Bytes {
 #[derive(Clone, Serialize, Deserialize)]
 struct Edit { id: String, note: String, data: Bytes,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    collaborator: bool }
+    collaborator: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    author: Option<crate::block_authors::Identity> }
 
 #[derive(Serialize)]
 struct Exchange { #[serde(skip_serializing_if = "Vec::is_empty")] downloads: Vec<String>, #[serde(skip_serializing_if = "Option::is_none")] maintenance: Option<retention::Maintenance>, account: String, channel: Option<String>, token: Option<Bytes>, edits: Vec<Edit>, legacy: bool,
@@ -248,6 +251,12 @@ fn current(root: &Path, generation: uuid::Uuid, cx: &App) -> bool { session(root
 pub(crate) struct SyncStatuses(HashMap<PathBuf, SyncStatus>);
 impl Global for SyncStatuses {}
 pub(crate) fn status<'a>(root: &Path, cx: &'a App) -> Option<&'a SyncStatus> { cx.try_global::<SyncStatuses>()?.0.get(root) }
+pub(crate) fn block_authors(root: &Path, id: &str, body: &crate::model::Document, cx: &App) -> crate::block_authors::View {
+    session(root, cx).filter(|session| session.account_revision == account_revision()
+        && !root.join("require-account-verification").exists())
+        .and_then(|session| session.journal.block_authors(id, body).ok()).unwrap_or_default()
+}
+
 pub(crate) fn scope<'a>(root: &Path, cx: &'a App) -> Option<&'a shared::Scope> { session(root, cx)?.journal.room() }
 
 pub(crate) fn shared_attachment_pending(root: &Path, source: &str, cx: &App) -> bool {

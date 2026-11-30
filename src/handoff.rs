@@ -41,6 +41,10 @@ impl Position {
         }
     }
 
+    fn reading(self) -> bool {
+        matches!(self, Self::Reading { .. } | Self::Board { reading: true, .. })
+    }
+
     fn kind(self) -> &'static std::ffi::CStr {
         match self {
             Self::Reading { .. } => c"reading",
@@ -48,6 +52,24 @@ impl Position {
             Self::Board { .. } => c"board",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum AuthorView { FromEditing, FromReading }
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+struct DisplayedPosition {
+    // Keep the location fields in their existing position object. Older
+    // clients ignore extra fields here, but reject them on the activity.
+    #[serde(flatten)]
+    location: Position,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authors: Option<AuthorView>,
+}
+
+impl From<Position> for DisplayedPosition {
+    fn from(location: Position) -> Self { Self { location, authors: None } }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -58,7 +80,7 @@ pub(crate) struct Activity {
     library: [u8; 16],
     revision: Revision,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    position: Option<Position>,
+    position: Option<DisplayedPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     caret: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -73,7 +95,9 @@ impl Activity {
         if activity.version != 1 || activity.shared_room.as_ref().is_some_and(|scope|
             link.kind != Kind::Shared || scope.validate().is_err() || (!scope.folder && scope.note != link.object.to_string())
         ) { return None; }
-        if activity.position.is_some_and(|position| !position.valid()) { return None; }
+        if activity.position.is_some_and(|position| !position.location.valid()
+            || (position.authors.is_some() && (link.kind != Kind::Shared || !position.location.reading())))
+        { return None; }
         if let Some(caret) = &activity.caret { decode_caret(caret)?; }
         match &activity.revision {
             Revision::Clock(clock) => { decode_clock(clock)?; }
@@ -122,7 +146,7 @@ fn trace(event: &std::ffi::CStr, detail: &std::ffi::CStr) {
 
 pub(crate) fn enqueue(payload: &str) {
     if let Some(activity) = Activity::decode(payload) {
-        trace(c"received position", activity.position.map_or(c"none", Position::kind));
+        trace(c"received position", activity.position.map_or(c"none", |position| position.location.kind()));
         INCOMING.with(|incoming| incoming.replace(Some(activity)));
     }
 }
@@ -138,8 +162,8 @@ pub unsafe extern "C" fn fei_handoff_receive(payload: *const std::ffi::c_char) {
 fn publish(next: Option<Activity>) {
     PUBLISHED.with_borrow_mut(|published| {
         if published.as_ref().map(|(activity, _)| activity) != next.as_ref() {
-            let previous = published.as_ref().and_then(|(activity, _)| activity.position).map(Position::kind);
-            let position = next.as_ref().and_then(|activity| activity.position).map(Position::kind);
+            let previous = published.as_ref().and_then(|(activity, _)| activity.position).map(|position| position.location.kind());
+            let position = next.as_ref().and_then(|activity| activity.position).map(|position| position.location.kind());
             if let Some(position) = position.filter(|position| Some(*position) != previous) {
                 trace(c"publishing position", position);
             }
@@ -241,7 +265,11 @@ impl Outgoing {
             _ => None,
         };
         let revision = self.revision.clone().ok_or(OutgoingStatus::Revision)?;
-        Ok(Activity { version: 1, document: link.url(), library, revision, position: Some(position), caret, shared_room })
+        let authors = ws.showing_block_authors().then(|| {
+            if ws.reading_document(id) { AuthorView::FromReading } else { AuthorView::FromEditing }
+        });
+        let position = Some(DisplayedPosition { location: position, authors });
+        Ok(Activity { version: 1, document: link.url(), library, revision, position, caret, shared_room })
     }
 }
 
@@ -353,11 +381,33 @@ impl Workspace {
         if editor.core.doc.title.text != "FEI_SHARED_WRITABLE" { return; }
         let Some(block) = editor.core.doc.blocks.iter().find(|block| block.text.text == "共享正文") else { return; };
         let Ok(mut activity) = Outgoing::default().activity(self, cx) else { return; };
-        activity.position = Some(Position::Editing { anchor: Anchor { pos: Pos::new(block.id, "共".len()), row: 1 } });
+        activity.position = Some(Position::Editing { anchor: Anchor { pos: Pos::new(block.id, "共".len()), row: 1 } }.into());
         activity.caret = None;
         // The offline fixture is already open. Start at the verified shared-room continuation.
         activity.revision = Revision::Digest(document_digest(editor.handoff_document()));
         self.await_shared_handoff(id, activity, window, cx);
+    }
+
+    #[cfg(any(all(target_os = "macos", feature = "devtools"), all(target_os = "ios", target_abi = "sim", feature = "mobile-qa")))]
+    pub(crate) fn replay_author_handoff_fixture(&mut self, window: &mut Window, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        use anyhow::{Context, ensure};
+        let id = self.current.clone().context("Missing shared author fixture")?;
+        let editor = self.editor.as_ref().context("Missing author fixture editor")?;
+        ensure!(self.is_shared() && self.showing_block_authors()
+            && editor.read(cx).core.doc.title.text == "周末市集 · 协作准备", "Expected the isolated shared author fixture");
+        let saved_reading = self.reading_document(&id);
+        let mut activity = Outgoing::default().activity(self, cx).map_err(|_| anyhow::anyhow!("Could not publish the author fixture"))?;
+        let expected = if saved_reading { AuthorView::FromReading } else { AuthorView::FromEditing };
+        ensure!(activity.position.is_some_and(|position| position.authors == Some(expected) && position.location.reading()),
+            "Author display and its prior mode were not published");
+        activity.revision = Revision::Digest(document_digest(editor.read(cx).handoff_document()));
+        let activity = Activity::decode(&serde_json::to_string(&activity)?).context("Could not receive the author fixture")?;
+        self.hide_block_authors(cx);
+        self.apply_handoff_mode(!saved_reading, false, window, cx);
+        self.await_shared_handoff(id.clone(), activity, window, cx);
+        ensure!(self.showing_block_authors() && self.reading_document(&id) == saved_reading, "Handoff did not restore the author view");
+        eprintln!("AUTHOR_HANDOFF_OK {}", if saved_reading { "from-reading" } else { "from-editing" });
+        Ok(())
     }
 
     pub(crate) fn cancel_handoff_if_left(&mut self) {
@@ -531,7 +581,7 @@ impl Workspace {
     fn finish_handoff(&mut self, id: &str, activity: &Activity, window: &mut Window, cx: &mut Context<Self>) {
         let local_edit = self.handoff.local_edit;
         self.handoff = Handoff::default();
-        if let Some(mut position) = activity.position
+        if let Some(DisplayedPosition { location: mut position, authors }) = activity.position
             && !local_edit && !self.unsaved && let Some(editor) = self.editor.clone()
             && editor.read(cx).marked.is_none()
         {
@@ -539,8 +589,10 @@ impl Workspace {
                 && let Some(cursor) = activity.caret.as_deref().and_then(decode_caret)
                 && let Some(pos) = cloud_sync::resolve_handoff_caret(self.store.root(), id, anchor.pos, &cursor, cx)
             { anchor.pos = pos; }
-            let reading = matches!(position, Position::Reading { .. } | Position::Board { reading: true, .. });
-            self.apply_handoff_mode(reading, window, cx);
+            let reading = authors.map_or_else(|| position.reading(), |mode| mode == AuthorView::FromReading);
+            self.hide_block_authors(cx);
+            self.apply_handoff_mode(reading, authors.is_none(), window, cx);
+            if authors.is_some() { self.restore_block_authors(cx); }
             let restored = editor.update(cx, |editor, cx| editor.restore_handoff_position(position, window, cx));
             trace(c"position restored", restored);
             #[cfg(target_os = "ios")]
@@ -548,7 +600,7 @@ impl Workspace {
                 self.resume_handoff_input(&editor, window, cx);
             }
         } else if let Some(position) = activity.position {
-            trace(c"position skipped", position.kind());
+            trace(c"position skipped", position.location.kind());
         }
         cx.notify();
     }
@@ -650,7 +702,7 @@ impl RequiredRevision {
 
 #[cfg(test)]
 mod tests {
-    use super::{Activity, Anchor, MAX_PAYLOAD, Position, Revision, document_digest, object_link};
+    use super::{Activity, Anchor, AuthorView, MAX_PAYLOAD, Position, Revision, document_digest, object_link};
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use crate::{editor::core::TITLE, model::{Document, RichText}};
     use crate::cloud_sync::object_link::{Kind, Link};
@@ -660,7 +712,7 @@ mod tests {
     fn activity(revision: Revision, position: Position) -> Activity {
         let library = object_link::personal_scope("fixture-account", Some("fixture-library"));
         let document = Link { kind: Kind::Personal, scope: library, object: Uuid::new_v4() }.url();
-        Activity { version: 1, document, library, revision, position: Some(position), caret: None, shared_room: None }
+        Activity { version: 1, document, library, revision, position: Some(position.into()), caret: None, shared_room: None }
     }
 
     #[test]
@@ -672,12 +724,40 @@ mod tests {
             Position::Board { anchor, center: [100., -50.], zoom: 1.5, reading: true });
         let encode = |activity: &Activity| serde_json::to_string(activity).unwrap();
         assert_eq!(Activity::decode(&encode(&activity)), Some(activity.clone()));
-        activity.position = Some(Position::Board { anchor, center: [0.; 2], zoom: 0., reading: false });
+        activity.position = Some(Position::Board { anchor, center: [0.; 2], zoom: 0., reading: false }.into());
         assert_eq!(Activity::decode(&encode(&activity)), None);
-        activity.position = Some(Position::Editing { anchor });
+        activity.position = Some(Position::Editing { anchor }.into());
         activity.revision = Revision::Clock("not-an-encoded-clock".into());
         assert_eq!(Activity::decode(&encode(&activity)), None);
         assert_eq!(Activity::decode(&"a".repeat(MAX_PAYLOAD + 1)), None);
+    }
+
+    #[test]
+    fn shared_authors_keep_the_legacy_reading_anchor_and_round_trip_the_prior_mode() {
+        let anchor = Anchor { pos: Pos::new(TITLE, 0), row: 3 };
+        let reading = Position::Reading { anchor };
+        let mut packet = activity(Revision::Digest(document_digest(&Document::default())), reading);
+        let link = Link::parse(&packet.document).unwrap();
+        packet.document = Link { kind: Kind::Shared, ..link }.url();
+        let legacy = serde_json::to_value(&packet).unwrap();
+        assert_eq!(legacy["position"], serde_json::to_value(reading).unwrap());
+        assert_eq!(Activity::decode(&legacy.to_string()), Some(packet.clone()));
+
+        for mode in [AuthorView::FromEditing, AuthorView::FromReading] {
+            packet.position.as_mut().unwrap().authors = Some(mode);
+            let mut value = serde_json::to_value(&packet).unwrap();
+            assert_eq!(Activity::decode(&value.to_string()), Some(packet.clone()));
+            // Old readers decode exactly this nested enum and ignore its optional metadata.
+            assert_eq!(serde_json::from_value::<Position>(value["position"].clone()).unwrap(), reading);
+            value["position"].as_object_mut().unwrap().remove("authors");
+            assert_eq!(value, legacy);
+        }
+
+        packet.document = link.url();
+        assert!(Activity::decode(&serde_json::to_string(&packet).unwrap()).is_none());
+        packet.document = Link { kind: Kind::Shared, ..link }.url();
+        packet.position.as_mut().unwrap().location = Position::Editing { anchor };
+        assert!(Activity::decode(&serde_json::to_string(&packet).unwrap()).is_none());
     }
 
     #[test]

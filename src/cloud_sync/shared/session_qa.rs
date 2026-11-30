@@ -50,6 +50,36 @@ pub(crate) fn prepare(root: &Path) -> Result<PathBuf> {
         }
         rooms.push(room);
     }
+    if std::env::var_os("QUIET_SYNC_QA_BLOCK_AUTHORS").is_some() {
+        use crate::block_authors::Identity;
+        use crate::cloud_sync::{Bytes, Changes, Edit, content};
+        use crate::model::RichText;
+        let title = "周末市集 · 协作准备";
+        let mut room = Room { scope: Scope { note: uuid::Uuid::new_v4().to_string(), owner: None, folder: false }, title: title.into() };
+        let graph = content::configured();
+        let mut note = crate::docxml::parse("<title>周末市集 · 协作准备</title><h1>布展安排</h1><p>周六早上九点布展。各摊位先领桌牌，再到入口集合。</p><p>志愿者轮班表放在签到台，家长和小朋友从东门入场。</p>")?;
+        let edit = |data, id: &str, name: &str, owner| Edit { id: uuid::Uuid::new_v4().to_string(),
+            note: room.scope.note.clone(), data: Bytes(data), collaborator: true,
+            author: Some(Identity { id: id.repeat(16), name: Some(name.into()), owner }) };
+        let rich = note.blocks.len();
+        note.blocks.extend(crate::docxml::parse(include_str!("../author_highlights_fixture.xml"))?.blocks);
+        let a = content::edit(&graph, 71, &note)?.context("Missing initial author edit")?;
+        note.blocks[1].text = RichText::plain("周六早上九点布展。各摊位先领桌牌，再到入口集合。记得带插线板。");
+        note.blocks.push(crate::model::Block::text("遇到下雨，签到台移到大厅内。"));
+        let crate::model::BlockKind::Table(table) = &mut note.blocks[rich + 1].kind else {
+            anyhow::bail!("Expected fixture table");
+        };
+        table.rows[1][1].blocks[0].text = crate::model::RichText::plain("早班 · 周宁接班");
+        let b = content::edit(&graph, 72, &note)?.context("Missing second author edit")?;
+        let edits = vec![edit(a, "10", "林夏", true), edit(b, "21", "周宁", false)];
+        room.scope.owner = Some("synthetic-author-owner".into());
+        let guest = stage(&personal, &room, None)?;
+        let mut reader = Journal::open(&guest, None)?;
+        reader.receive(Changes { retention: None, uploaded: vec![], edits, token: Some(Bytes(vec![1])),
+            more: false, legacy: false, room_access: Some(Access::ReadWrite), cursor_replayed: false, upload_quota_exceeded: false })?;
+        reader.merge(&Default::default())?;
+        rooms.push(room);
+    }
     if std::env::var_os("QUIET_SYNC_QA_UNREAD_UI").is_some() {
         let room = original::prepare_local(&personal, &original, "Personal fixture".into(), false)?;
         let root = room_root(&personal, &room.scope.note)?;
