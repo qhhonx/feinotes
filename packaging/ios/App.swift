@@ -397,15 +397,6 @@ final class EditorHost: FeiRouteController {
         return route.presentedViewController == nil && navigation.presentedViewController == nil
             && window.rootViewController?.presentedViewController == nil
     }
-    func handoffKeyboardLaidOut(scope: String) -> Bool {
-        guard handoffEditorReady(scope: scope), editorOwnsFirstResponder,
-              let frame = editorView, let window = frame.window, !frame.isScrolling,
-              !keyboardEndFrame.isNull else { return false }
-        let keyboard = window.convert(keyboardEndFrame, from: window.screen.coordinateSpace)
-        let visibleBottom = frame.convert(frame.bounds, to: window).maxY - editorChromeInsets.bottom
-        return window.bounds.intersects(keyboard) && visibleBottom <= keyboard.minY + 1
-    }
-
     func refreshEditorLayout() {
         guard let frameView = editorView,let parent = frameView.controller.parent as? FeiRouteController else { return }
         let expanded = usesTopTools(in: parent)
@@ -769,12 +760,6 @@ func feiIOSHandoffReadingInset() -> Float { EditorHost.active?.handoffReadingIns
 @_cdecl("fei_ios_handoff_editor_ready")
 func feiIOSHandoffEditorReady(_ scope: UnsafePointer<CChar>) -> Bool {
     EditorHost.active?.handoffEditorReady(scope: String(cString: scope)) == true
-}
-
-@MainActor
-@_cdecl("fei_ios_handoff_keyboard_laid_out")
-func feiIOSHandoffKeyboardLaidOut(_ scope: UnsafePointer<CChar>) -> Bool {
-    EditorHost.active?.handoffKeyboardLaidOut(scope: String(cString: scope)) == true
 }
 
 private let editorFrameLog = OSLog(subsystem: "app.feinotes",category: "EditorPerformance")
