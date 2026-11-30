@@ -329,9 +329,19 @@ final class EditorProbeTests: XCTestCase {
         let note = app.tables["fei.notes.list"].staticTexts["FEI_SHARED_WRITABLE"].firstMatch
         XCTAssertTrue(note.waitForExistence(timeout: 12))
         note.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "Editing Handoff must open native input without a tap on the document")
-        app.typeText("X")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "Editing Handoff must open native input without a tap on the document")
         let editor = app.otherElements["fei.qa.editor-state"]
+        let lineVisible = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in
+            guard let json = (editor.value as? String)?.data(using: .utf8),
+                  let state = (try? JSONSerialization.jsonObject(with: json)) as? [String:Any],
+                  let blocks = state["blocks"] as? [[String:Any]],
+                  let rect = blocks.first(where: { $0["text"] as? String == "共享正文" })?["rect"] as? [CGFloat],
+                  rect.count == 4, rect[1] >= 0 else { return false }
+            return editor.frame.minY + rect[1] + rect[3] <= keyboard.frame.minY - 8
+        },object: editor)
+        XCTAssertEqual(XCTWaiter.wait(for: [lineVisible],timeout: 8), .completed, "The restored line must stay above the software keyboard")
+        app.typeText("X")
         let insertion = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in
             (editor.value as? String)?.contains("共X享正文") == true
         },object: editor)

@@ -114,6 +114,8 @@ unsafe extern "C" {
     fn fei_handoff_status(status: *const std::ffi::c_char);
     #[cfg(target_os = "ios")]
     fn fei_ios_handoff_editor_ready(scope: *const std::ffi::c_char) -> bool;
+    #[cfg(target_os = "ios")]
+    fn fei_ios_handoff_keyboard_laid_out(scope: *const std::ffi::c_char) -> bool;
 }
 
 fn trace(event: &std::ffi::CStr, detail: &std::ffi::CStr) {
@@ -349,14 +351,19 @@ impl Workspace {
     pub(crate) fn resume_shared_handoff_fixture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_shared() { return; }
         let Some(id) = self.current.clone() else { return; };
-        let Some(editor) = self.editor.as_ref().map(|editor| editor.read(cx)) else { return; };
-        if editor.core.doc.title.text != "FEI_SHARED_WRITABLE" { return; }
-        let Some(block) = editor.core.doc.blocks.iter().find(|block| block.text.text == "共享正文") else { return; };
+        let Some(editor) = self.editor.clone() else { return; };
+        let mut doc = editor.read(cx).core.doc.clone();
+        if doc.title.text != "FEI_SHARED_WRITABLE" { return; }
+        let Some(index) = doc.blocks.iter().position(|block| block.text.text == "共享正文") else { return; };
+        let pos = Pos::new(doc.blocks[index].id, "共".len());
+        let paragraphs = 16;
+        doc.blocks.splice(index..index, (1..=paragraphs).map(|number| crate::model::Block::text(&format!("Handoff test paragraph {number}"))));
+        editor.update(cx, |editor, cx| editor.receive_document(&crate::editor::core::Core::new(doc), cx));
         let Ok(mut activity) = Outgoing::default().activity(self, cx) else { return; };
-        activity.position = Some(Position::Editing { anchor: Anchor { pos: Pos::new(block.id, "共".len()), row: 1 } });
+        activity.position = Some(Position::Editing { anchor: Anchor { pos, row: index + paragraphs + 1 } });
         activity.caret = None;
         // The offline fixture is already open. Start at the verified shared-room continuation.
-        activity.revision = Revision::Digest(document_digest(editor.handoff_document()));
+        activity.revision = Revision::Digest(document_digest(editor.read(cx).handoff_document()));
         self.await_shared_handoff(id, activity, window, cx);
     }
 
@@ -561,19 +568,31 @@ impl Workspace {
         let selection = editor.read(cx).core.sel;
         // The Rust editor can finish opening before UIKit attaches its input view.
         cx.spawn_in(window, async move |this, cx| {
-            let started = Instant::now();
-            while started.elapsed() < Duration::from_secs(3) {
+            let mut deadline = Instant::now() + Duration::from_secs(3);
+            let mut requested_keyboard = false;
+            while Instant::now() < deadline {
                 cx.background_executor().timer(Duration::from_millis(50)).await;
                 let done = this.update_in(cx, |ws, window, cx| {
                     if ws.view != View::Doc || ws.current != id || ws.unsaved { return true; }
                     let Some(editor) = ws.editor.as_ref().filter(|editor| editor.entity_id() == editor_id) else { return true; };
-                    let editor = editor.read(cx);
-                    if editor.read_only || editor.board_open() || editor.core.sel != selection || editor.marked.is_some() { return true; }
-                    if !unsafe { fei_ios_handoff_editor_ready(scope.as_ptr()) } { return false; }
-                    let focus = editor.focus_handle(cx);
-                    crate::gpui_compat::focus(window, &focus, cx);
-                    gpui_mobile::show_keyboard();
-                    trace(c"input activated", c"editing");
+                    let state = editor.read(cx);
+                    if state.read_only || state.board_open() || state.core.sel != selection || state.marked.is_some() { return true; }
+                    if !requested_keyboard {
+                        if !unsafe { fei_ios_handoff_editor_ready(scope.as_ptr()) } { return false; }
+                        crate::gpui_compat::focus(window, &state.focus_handle(cx), cx);
+                        gpui_mobile::show_keyboard();
+                        requested_keyboard = true;
+                        deadline = Instant::now() + Duration::from_secs(3);
+                        trace(c"input activated", c"editing");
+                        return false;
+                    }
+                    if !unsafe { fei_ios_handoff_keyboard_laid_out(scope.as_ptr()) } { return false; }
+                    // The initial reveal was measured before the keyboard reduced the viewport.
+                    editor.clone().update(cx, |editor, cx| {
+                        editor.autoscroll = true;
+                        cx.notify();
+                    });
+                    trace(c"caret revealed", c"keyboard layout");
                     true
                 }).unwrap_or(true);
                 if done { break; }
