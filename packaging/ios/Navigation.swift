@@ -127,6 +127,77 @@ struct FeiNavigationState: Decodable, Equatable, Sendable {
     let labels: [String: String]
 }
 
+// UIKit lays out and draws the bar items. Only their status marks use the item's frame.
+private final class FeiMarkedBarItem: UIBarButtonItem {
+    weak var hostingBar: UINavigationBar?
+    override var isEnabled: Bool {
+        didSet { if oldValue != isEnabled,mark != nil { hostingBar?.setNeedsLayout() } }
+    }
+    var mark: FeiBarMark.Kind? {
+        didSet { if oldValue != mark { hostingBar?.setNeedsLayout() } }
+    }
+}
+
+private final class FeiBarMark: UIView {
+    enum Kind { case online, warning }
+    let kind: Kind
+
+    init(_ kind: Kind) {
+        self.kind = kind
+        let size: CGFloat = kind == .online ? 4 : 10
+        super.init(frame: CGRect(x: 0,y: 0,width: size,height: size))
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        if kind == .online {
+            layer.cornerRadius = size / 2
+            backgroundColor = tintColor
+        } else {
+            let glyph = UIImageView(image: UIImage(systemName: "exclamationmark.circle.fill"))
+            glyph.frame = bounds
+            glyph.contentMode = .scaleAspectFit
+            addSubview(glyph)
+        }
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unsupported") }
+    override func tintColorDidChange() {
+        super.tintColorDidChange()
+        if kind == .online { backgroundColor = tintColor }
+    }
+}
+
+final class FeiDocumentNavigationBar: UINavigationBar {
+    static func navigationController(root: UIViewController) -> UINavigationController {
+        let navigation = UINavigationController(navigationBarClass: FeiDocumentNavigationBar.self,toolbarClass: nil)
+        navigation.setViewControllers([root],animated: false)
+        return navigation
+    }
+
+    private let online = FeiBarMark(.online)
+    private let warning = FeiBarMark(.warning)
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        var visible: [FeiBarMark] = []
+        for case let item as FeiMarkedBarItem in topItem?.rightBarButtonItems ?? [] {
+            item.hostingBar = self
+            guard let kind = item.mark,!item.isHidden else { continue }
+            guard let frame = item.frame(in: self),!frame.isEmpty,frame.intersects(bounds) else { continue }
+            let mark = kind == .online ? online : warning
+            let trailing: CGFloat = effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1
+            let offset = min(frame.width / 2 - mark.bounds.width / 2,kind == .online ? 16 : 13)
+            let scale = traitCollection.displayScale
+            let x = frame.midX + trailing * offset - mark.bounds.midX
+            let y = frame.midY - 9 - mark.bounds.midY
+            mark.frame.origin = CGPoint(x: (x * scale).rounded() / scale,y: (y * scale).rounded() / scale)
+            mark.tintColor = item.tintColor
+            mark.alpha = item.isEnabled ? 1 : 0.35
+            if mark.superview !== self { addSubview(mark) }
+            visible.append(mark)
+        }
+        for mark in [online,warning] where mark.superview === self && !visible.contains(mark) { mark.removeFromSuperview() }
+    }
+}
+
 @MainActor
 class FeiRouteController: UIViewController {
     var isWorkspaceBrowser = false
@@ -1291,6 +1362,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             return
         }
         route.barIdentity = identity
+        defer { controller.navigationController?.navigationBar.setNeedsLayout() }
         moreBadgeRevision = (state.shared_sync?.attention == true,state.theme ?? .system)
         buttonsController = controller
         buttonsKind = state.kind
@@ -1307,12 +1379,13 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             done.accessibilityIdentifier = "fei.board.done"
             controller.navigationItem.rightBarButtonItem = done
         } else if state.kind == "note" {
-            let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis"),primaryAction: nil,menu: deferredActions(note: true))
+            let more = FeiMarkedBarItem(image: UIImage(systemName: "ellipsis"),primaryAction: nil,menu: deferredActions(note: true))
             more.accessibilityLabel = state.labels["note-more"]
             more.accessibilityIdentifier = "fei.more"
             updateSharedSyncButton(more,state: state,folder: false)
             let activity = state.editing_collaborators.count
-            let share = UIBarButtonItem(image: shareImage(shared: shared,count: activity),style: .plain,target: self,action: #selector(shareNote))
+            let share = FeiMarkedBarItem(image: UIImage(systemName: shared ? "person.2" : "person.badge.plus"),style: .plain,target: self,action: #selector(shareNote))
+            share.mark = shared && activity > 0 ? .online : nil
             share.accessibilityLabel = state.labels[shared ? "already-shared" : "share-object"]
             share.accessibilityIdentifier = "fei.share"
             share.isEnabled = !state.busy
@@ -1320,7 +1393,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
                 share.accessibilityValue = "\(state.editing_collaborators.count) \(label("online-collaborators"))"
             }
             shareOverview?.popoverPresentationController?.sourceItem = share
-            var items = [more,share]
+            var items: [UIBarButtonItem] = [more,share]
             if !state.board_open { items += host?.navigationEditorTools.reversed() ?? [].reversed() }
             if !state.board_open,state.write_allowed,let id = state.current {
                 let editIcon = UIImage(systemName: "highlighter") ?? UIImage(systemName: "pencil")
@@ -1369,7 +1442,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             empty.tintColor = .systemRed
             controller.navigationItem.rightBarButtonItem = empty
         } else if (state.kind == "notes" || state.kind == "folder") && !hasPadWorkspace {
-            let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis"),primaryAction: nil,menu: deferredActions(note: false))
+            let more = FeiMarkedBarItem(image: UIImage(systemName: "ellipsis"),primaryAction: nil,menu: deferredActions(note: false))
             more.accessibilityLabel = state.labels["folder-more"]
             more.accessibilityIdentifier = "fei.library-actions"
             updateSharedSyncButton(more,state: state,folder: true)
@@ -1535,88 +1608,6 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         guard let state,state.kind == "note",state.can_edit,!state.busy else { return }
         send("toolbar-command",value: redo ? "redo" : "undo",id: state.current,scope: state.editor_scope)
     }
-    private lazy var shareToolbarImages = (
-        invite: Self.renderShareImage(shared: false),
-        shared: Self.renderShareImage(shared: true),
-        online: Self.renderShareImage(shared: true,online: true)
-    )
-
-    private func shareImage(shared: Bool,count: Int = 0) -> UIImage? {
-        guard shared else { return shareToolbarImages.invite }
-        return count > 0 ? shareToolbarImages.online : shareToolbarImages.shared
-    }
-
-    private static func renderShareImage(shared: Bool,online: Bool = false) -> UIImage? {
-        let name = shared ? "person.2" : "person.badge.plus"
-        let configuration = UIImage.SymbolConfiguration(pointSize: 16,weight: .regular)
-        guard let symbol = UIImage(systemName: name,withConfiguration: configuration) else { return nil }
-        guard let ink = visibleSymbolBounds(symbol) else { return symbol }
-        let canvas = CGSize(width: 26,height: 24)
-        let inkWidth: CGFloat = 22.5
-        let scale = inkWidth / ink.width
-        return UIGraphicsImageRenderer(size: canvas).image { _ in
-            symbol.draw(in: CGRect(x: (canvas.width - inkWidth) / 2 - ink.minX * scale,
-                                   y: canvas.height / 2 - ink.midY * scale,
-                                   width: symbol.size.width * scale,height: symbol.size.height * scale))
-            if online {
-                UIColor.black.setFill()
-                UIBezierPath(ovalIn: CGRect(x: 22,y: 1.5,width: 4,height: 4)).fill()
-            }
-        }.withRenderingMode(.alwaysTemplate)
-    }
-
-    private static func visibleSymbolBounds(_ symbol: UIImage) -> CGRect? {
-        // Measure the symbol's ink rather than its image margins so sharing states align.
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 4
-        let sample = UIGraphicsImageRenderer(size: symbol.size,format: format).image { _ in symbol.draw(at: .zero) }
-        guard let image = sample.cgImage else { return nil }
-        let width = image.width
-        let height = image.height
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        var pixels = [UInt8](repeating: 0,count: width * height * 4)
-        let drewImage = pixels.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context = CGContext(data: buffer.baseAddress,width: width,height: height,bitsPerComponent: 8,
-                                          bytesPerRow: width * 4,space: colorSpace,
-                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
-            context.draw(image,in: CGRect(x: 0,y: 0,width: width,height: height))
-            return true
-        }
-        guard drewImage else { return nil }
-        var minX = width, minY = height, maxX = -1, maxY = -1
-        for y in 0..<height {
-            for x in 0..<width where pixels[(y * width + x) * 4 + 3] >= 128 {
-                minX = min(minX,x); minY = min(minY,y)
-                maxX = max(maxX,x); maxY = max(maxY,y)
-            }
-        }
-        guard maxX >= minX,maxY >= minY else { return nil }
-        return CGRect(x: CGFloat(minX)/sample.scale,y: CGFloat(minY)/sample.scale,
-                      width: CGFloat(maxX-minX+1)/sample.scale,height: CGFloat(maxY-minY+1)/sample.scale)
-    }
-
-    private func toolbarGlyph(_ symbol: UIImage,size: CGSize,verticalOffset: CGFloat = 0,badge: String?) -> UIImage {
-        UIGraphicsImageRenderer(size: size).image { context in
-            let origin = CGPoint(x: (size.width-symbol.size.width)/2,y: (size.height-symbol.size.height)/2 + verticalOffset)
-            symbol.draw(at: origin)
-            guard let badgeText = badge else { return }
-            // Older systems use a template badge so the complete icon inherits modal dimming.
-            let badge = badgeText as NSString
-            let font = UIFont.monospacedDigitSystemFont(ofSize: badge.length > 2 ? 6.5 : 7.5,weight: .semibold)
-            let attributes: [NSAttributedString.Key:Any] = [.font:font,.foregroundColor:UIColor.black]
-            let textSize = badge.size(withAttributes: attributes)
-            let width = max(10,ceil(textSize.width) + 3)
-            let bounds = CGRect(x: size.width - width,y: 0,width: width,height: 10)
-            context.cgContext.setBlendMode(.clear)
-            UIBezierPath(roundedRect: bounds.insetBy(dx: -0.75,dy: -0.75),cornerRadius: 6).fill()
-            context.cgContext.setBlendMode(.normal)
-            UIColor.black.setFill()
-            UIBezierPath(roundedRect: bounds,cornerRadius: 5).fill()
-            context.cgContext.setBlendMode(.destinationOut)
-            badge.draw(at: CGPoint(x: bounds.midX - textSize.width / 2,y: bounds.midY - textSize.height / 2),withAttributes: attributes)
-        }.withRenderingMode(.alwaysTemplate)
-    }
-
     private func hasSharedFolderShortcut(_ state: FeiNavigationState,browser: Bool) -> Bool {
         state.folder_access && (browser ? state.browser?.personal == false && state.browser?.folder != nil : state.kind == "folder")
     }
@@ -1626,7 +1617,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         let candidate = browser ? state.browser?.folder : state.routes.last?.key.replacingOccurrences(of: "folder:",with: "")
         let folder = state.items.first { $0.id == candidate && $0.folder && !$0.id.hasPrefix("collection-") }
         guard shared || folder != nil else { return nil }
-        let item = UIBarButtonItem(image: shareImage(shared: shared),primaryAction: UIAction { [weak self] _ in
+        let item = UIBarButtonItem(image: UIImage(systemName: shared ? "person.2" : "person.badge.plus"),primaryAction: UIAction { [weak self] _ in
             guard let self,let current = self.state,!current.busy else { return }
             if shared {
                 guard current.folder_access else { return }
@@ -1912,7 +1903,6 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         item.accessibilityLabel = folder ? state.labels["folder-more"] : state.labels["note-more"]
         let attention = state.shared_sync?.attention == true
         item.accessibilityValue = attention ? state.labels["sync-needs-attention"] : nil
-        let symbol = UIImage(systemName: "ellipsis",withConfiguration: UIImage.SymbolConfiguration(pointSize: 17))
         let theme = state.theme ?? .system
         let shared = state.shared_session
         if #available(iOS 26.0,*) {
@@ -1921,12 +1911,9 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             badge.foregroundColor = theme.syncWarningInk
             badge.font = .systemFont(ofSize: 8,weight: .bold)
             item.badge = shared && attention ? badge : nil
-            item.image = symbol
-            return
+        } else if let item = item as? FeiMarkedBarItem {
+            item.mark = shared && attention ? .warning : nil
         }
-        guard shared,let symbol else { item.image = symbol; return }
-        // Keep the pre-iOS 26 sync warning in the same slot as the unbadged item.
-        item.image = toolbarGlyph(symbol,size: CGSize(width: 27,height: 25),badge: attention ? "!" : nil)
     }
 
     private func restoreSharedSyncIfNeeded() {
@@ -2110,7 +2097,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
     }
 
     func browserActionsItem() -> UIBarButtonItem {
-        let item = UIBarButtonItem(image: UIImage(systemName: "ellipsis"),primaryAction: nil,menu: deferredActions(note: false,browser: true))
+        let item = FeiMarkedBarItem(image: UIImage(systemName: "ellipsis"),primaryAction: nil,menu: deferredActions(note: false,browser: true))
         item.accessibilityIdentifier = "fei.library-actions"
         item.accessibilityLabel = label("more")
         item.isEnabled = state?.busy == false

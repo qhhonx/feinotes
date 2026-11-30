@@ -31,7 +31,7 @@ final class EditorScene: UIResponder, UIWindowSceneDelegate {
             window.rootViewController = FeiPadWorkspaceController(host: host)
         } else {
             host.configureNavigationTitleMode()
-            let navigation = UINavigationController(rootViewController: host)
+            let navigation = FeiDocumentNavigationBar.navigationController(root: host)
             navigation.navigationBar.prefersLargeTitles = true
             window.rootViewController = navigation
         }

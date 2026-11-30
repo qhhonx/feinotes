@@ -60,8 +60,8 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
         root.routeKey = "ipad-browser"
         root.configureNavigationTitleMode()
         browserRoot = root
-        browserNavigation = UINavigationController(rootViewController: root)
-        editorNavigation = UINavigationController(rootViewController: host)
+        browserNavigation = FeiDocumentNavigationBar.navigationController(root: root)
+        editorNavigation = FeiDocumentNavigationBar.navigationController(root: host)
         super.init(style: .doubleColumn)
         host.padWorkspace = self
         delegate = self
@@ -228,7 +228,10 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
             actions.append(composeItem)
         }
         let trailing = close+actions+(usesOverlay && !isCollapsed ? [dismiss ?? sidebarDismissButton()] : [])
-        if browser.notesList?.isSelecting != true && browser.notesList?.tableView.isEditing != true && browser.navigationItem.rightBarButtonItems?.map(ObjectIdentifier.init) != trailing.map(ObjectIdentifier.init) { browser.navigationItem.rightBarButtonItems = trailing }
+        if browser.notesList?.isSelecting != true && browser.notesList?.tableView.isEditing != true && browser.navigationItem.rightBarButtonItems?.map(ObjectIdentifier.init) != trailing.map(ObjectIdentifier.init) {
+            browser.navigationItem.rightBarButtonItems = trailing
+            browserNavigation.navigationBar.setNeedsLayout()
+        }
         browser.notesList?.configureSearch(in: browser,expanded: !isCollapsed)
         empty.text = next.labels["select-note"]
         empty.isHidden = !showsEmptyDetail

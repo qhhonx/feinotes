@@ -662,6 +662,7 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
             selectAllItem.title=labels[selection.selected.count == min(selection.ids.count,selection.limit) && !selection.ids.isEmpty ? "deselect-all" : "select-all"]
             selectAllItem.accessibilityIdentifier="fei.notes.selection.all"
             selectionDone.title=labels["done"]; selectionDone.accessibilityIdentifier="fei.notes.selection.done"
+            if controller.navigationItem.rightBarButtonItems?.first !== selectionDone { controller.navigationController?.navigationBar.setNeedsLayout() }
             controller.navigationItem.leftBarButtonItems=[selectAllItem]; controller.navigationItem.rightBarButtonItems=[selectionDone]
             let enabled = !isBusy && !selection.moving
             selectionDone.isEnabled=enabled; selectAllItem.isEnabled=enabled && !selection.ids.isEmpty
