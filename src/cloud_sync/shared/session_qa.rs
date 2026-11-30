@@ -6,6 +6,13 @@ use super::*;
 
 pub(crate) fn prepare(root: &Path) -> Result<PathBuf> {
     let personal = root.join("a".repeat(64));
+    if std::env::var_os("QUIET_SYNC_QA_DIAGNOSTICS").is_some()
+        && std::env::var_os("QUIET_SYNC_QA_DIAGNOSTICS_RESUME").is_some()
+    {
+        ensure!(root.join("pause-cloud").is_file() && personal.join(crate::store::SQLITE_FILE).is_file(),
+            "Diagnostics resume requires the paused synthetic library");
+        return Ok(personal);
+    }
     ensure!(!personal.exists(), "Shared-session QA requires a fresh synthetic library");
     let source = personal.join(".restore-source");
     let mut file = Store::open_at(source.clone())?;
@@ -13,6 +20,13 @@ pub(crate) fn prepare(root: &Path) -> Result<PathBuf> {
         blocks: vec![crate::model::Block::text("private body")], ..Default::default() })?;
     fs::write(source.join(".cloud-restore-ready"), format!("{}\n", "a".repeat(64)))?;
     Store::initialize_sqlite(&personal)?;
+    if std::env::var_os("QUIET_SYNC_QA_DIAGNOSTICS").is_some() {
+        let mut store = Store::open_sqlite_at(personal.clone())?;
+        let channel = std::env::var("QUIET_SYNC_QA_CHANNEL").ok();
+        let mut journal = Journal::open(&personal, channel)?;
+        super::super::journal::diagnostics_fixture::seed(&mut journal, &mut store)?;
+    }
+
     let mut rooms = vec![];
     for (title, received) in [("Shared owner fixture", false), ("Shared reader fixture", true)] {
         let seed = if received { root.join("synthetic-owner") } else { personal.clone() };

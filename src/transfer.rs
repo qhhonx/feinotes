@@ -307,7 +307,7 @@ fn downloads() -> PathBuf {
 
 /// Where to save `name`: the system save panel (Downloads first), or a
 /// scripted answer.
-fn save_path(name: &str, cx: &mut App) -> impl std::future::Future<Output = Option<PathBuf>> + use<> {
+pub(crate) fn save_path(name: &str, cx: &mut App) -> impl std::future::Future<Output = Option<PathBuf>> + use<> {
     let picked = crate::devtools::take_pick().and_then(|p| p.into_iter().next());
     let prompt = picked.is_none().then(|| cx.prompt_for_new_path(&downloads(), Some(name)));
     async move {

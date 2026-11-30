@@ -530,12 +530,11 @@ private final class FeiSharedSyncController: UITableViewController {
     }
 
     override func numberOfSections(in tableView: UITableView) -> Int {
-        guard let snapshot else { return 0 }
-        return snapshot.action == nil ? 1 : 2
+        return snapshot == nil ? 0 : 2
     }
 
     override func tableView(_ tableView: UITableView,numberOfRowsInSection section: Int) -> Int {
-        section == 0 ? 1 + (snapshot?.rows.filter { $0.count == 2 }.count ?? 0) : 1
+        section == 0 ? 1 + (snapshot?.rows.filter { $0.count == 2 }.count ?? 0) : (snapshot?.action == nil ? 1 : 2)
     }
 
     override func tableView(_ tableView: UITableView,titleForHeaderInSection section: Int) -> String? {
@@ -547,10 +546,11 @@ private final class FeiSharedSyncController: UITableViewController {
         guard let snapshot else { return cell }
         if indexPath.section == 1 {
             var content = cell.defaultContentConfiguration()
-            content.text = labels[snapshot.action == "retry" ? "sync-retry" : "sync-settings"]
+            let diagnostics = snapshot.action == nil || indexPath.row == 1
+            content.text = labels[diagnostics ? "sync-diagnostics" : (snapshot.action == "retry" ? "sync-retry" : "sync-settings")]
             content.textProperties.color = view.tintColor
             cell.contentConfiguration = content
-            cell.accessibilityIdentifier = "fei.shared-sync.action"
+            cell.accessibilityIdentifier = diagnostics ? "fei.shared-sync.diagnostics" : "fei.shared-sync.action"
             cell.accessibilityTraits = .button
         } else if indexPath.row == 0 {
             var content = cell.defaultContentConfiguration()
@@ -574,7 +574,7 @@ private final class FeiSharedSyncController: UITableViewController {
 
     override func tableView(_ tableView: UITableView,didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath,animated: true)
-        if indexPath.section == 1,let operation = snapshot?.action { action?(operation) }
+        if indexPath.section == 1 { action?(indexPath.row == 0 ? (snapshot?.action ?? "diagnostics") : "diagnostics") }
     }
 }
 
@@ -1964,8 +1964,10 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         let scope = state.editor_scope
         let id = state.current
         card.update(status,labels: state.labels,warning: (state.theme ?? .system).syncWarningColor) { [weak self,weak card] operation in
-            guard let self,let next = self.state,next.editor_scope == scope,next.current == id,next.shared_sync?.action == operation,!next.busy else { return }
-            if operation == "retry" { self.send("shared-sync-retry",id: id,scope: scope) }
+            guard let self,let next = self.state,next.editor_scope == scope,next.current == id,let sync = next.shared_sync,
+                  operation == "diagnostics" || sync.action == operation,!next.busy else { return }
+            if operation == "diagnostics" { self.send("shared-sync-diagnostics",id: id,scope: scope) }
+            else if operation == "retry" { self.send("shared-sync-retry",id: id,scope: scope) }
             else {
                 card?.navigationController?.dismiss(animated: true) { [weak self] in
                     self?.send("shared-sync-settings",id: id,scope: scope)

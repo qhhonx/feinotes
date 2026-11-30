@@ -6,6 +6,8 @@ pub(crate) mod backup;
 mod catalogue;
 mod organizer;
 pub(crate) mod conflict_ui;
+pub(crate) mod diagnostics;
+pub(crate) mod diagnostics_ui;
 pub(crate) use journal::conflict::ConflictVersions;
 mod content;
 mod history;
@@ -163,7 +165,14 @@ fn exchange_page(request: Exchange) -> Result<(Changes, bool)> {
     let value = result?;
     check_account_revision(revision)?;
     if let Some(error) = value.get("error").and_then(serde_json::Value::as_str) {
-        let phase = match value.get("errorKind").and_then(serde_json::Value::as_str) {
+        let kind = value.get("errorKind").and_then(serde_json::Value::as_str);
+        let step = match value.get("errorStage").and_then(serde_json::Value::as_str) {
+            Some("uploading") => Some(SyncPhase::Uploading),
+            Some("downloading") => Some(SyncPhase::Downloading),
+            Some("connecting") => Some(SyncPhase::Connecting),
+            _ => None,
+        };
+        let phase = match kind {
             Some("offline") => SyncPhase::Offline,
             Some("account") => SyncPhase::Account,
             Some("accountChecking") => SyncPhase::AccountChecking,
@@ -172,13 +181,10 @@ fn exchange_page(request: Exchange) -> Result<(Changes, bool)> {
             Some("quota") => SyncPhase::Quota,
             Some("subscriptionRequired") => SyncPhase::SubscriptionRequired,
             Some("testflightVerification") => SyncPhase::TestFlightVerification,
-            _ => match value.get("errorStage").and_then(serde_json::Value::as_str) {
-                Some("uploading") => SyncPhase::Uploading,
-                Some("downloading") => SyncPhase::Downloading,
-                _ => SyncPhase::Connecting,
-            },
+            _ => step.unwrap_or(SyncPhase::Connecting),
         };
-        return Err(CloudFailure { phase, message: error.into() }.into());
+        let failure = if kind == Some("timeout") { diagnostics::Failure::Timeout } else { diagnostics::Failure::CloudKit };
+        return Err(CloudFailure { phase, failure, step, message: error.into() }.into());
     }
     let cursor_advanced = value.get("cursorAdvanced").and_then(serde_json::Value::as_bool).unwrap_or(false);
     let page: Changes = serde_json::from_value(value)?;
@@ -228,6 +234,7 @@ struct Session {
     retry_attachments: bool,
     shared_asset_inventory_confirmed: bool,
     progress: progress::Monitor,
+    diagnostics: diagnostics::History,
     account_revision: u64,
 }
 
@@ -301,7 +308,8 @@ pub(crate) fn release_unused(cx: &mut App) {
     for root in roots { release(&root, cx); }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum SyncPhase {
     #[default]
     Connecting,
@@ -322,7 +330,13 @@ pub(crate) enum SyncPhase {
     Failed,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+impl SyncPhase {
+    fn suppresses_diagnostics(self) -> bool {
+        matches!(self, Self::Account | Self::AccountChecking | Self::SignedOut | Self::AccountChanged | Self::Revoked)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub(crate) struct ApplyWait {
     pub catalogue_predecessor: bool,
     pub documents_awaiting_catalogue: u32,
@@ -335,6 +349,7 @@ pub(crate) struct ApplyWait {
 
 #[derive(Default, PartialEq, Eq)]
 pub(crate) struct SyncStatus {
+    counts_available: bool,
     pub phase: SyncPhase,
     pub uploads: u32,
     pub downloads: u32,
@@ -348,6 +363,7 @@ pub(crate) struct SyncStatus {
     pub apply_wait: ApplyWait,
     pub retry_requested: bool,
     last_success: Option<u64>,
+    diagnostic_failure: Option<(diagnostics::Failure, Option<SyncPhase>)>,
 }
 
 
@@ -364,7 +380,8 @@ pub(crate) fn account_revision() -> u64 { unsafe { quiet_cloud_account_revision(
 
 pub(crate) fn check_account_revision(revision: u64) -> Result<()> {
     if account_revision() == revision { return Ok(()); }
-    Err(CloudFailure { phase: SyncPhase::AccountChecking, message: "The iCloud account status changed during this request.".into() }.into())
+    Err(CloudFailure { phase: SyncPhase::AccountChecking, failure: diagnostics::Failure::CloudKit,
+        step: None, message: "The iCloud account status changed during this request.".into() }.into())
 }
 
 extern "C" fn sync_resumed(kind: i32) {
@@ -391,7 +408,12 @@ pub(crate) fn simulate_resume(kind: &str) -> Result<()> {
 }
 
 #[derive(Debug)]
-struct CloudFailure { phase: SyncPhase, message: String }
+struct CloudFailure {
+    phase: SyncPhase,
+    failure: diagnostics::Failure,
+    step: Option<SyncPhase>,
+    message: String,
+}
 
 impl std::fmt::Display for CloudFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.message) }
@@ -468,7 +490,7 @@ pub(crate) fn last_success(root: &Path, cx: &App) -> Option<u64> {
     status.last_success
 }
 
-fn update_status(root: &Path, cx: &mut App, phase: SyncPhase) { update_status_after_exchange(root, cx, phase, false); }
+fn update_status(root: &Path, cx: &mut App, phase: SyncPhase) { update_status_after_exchange(root, cx, phase, false, None); }
 
 #[cfg(any(feature = "devtools", target_os = "ios"))]
 #[cfg_attr(target_os = "ios", cfg(feature = "mobile-qa"))]
@@ -502,17 +524,19 @@ pub(crate) fn personal_status_fixture(name: &str) -> Option<SyncPhase> {
     })
 }
 
-fn update_status_after_exchange(root: &Path, cx: &mut App, phase: SyncPhase, authorized: bool) {
+fn update_status_after_exchange(root: &Path, cx: &mut App, phase: SyncPhase, authorized: bool,
+    failure: Option<(diagnostics::Failure, Option<SyncPhase>)>)
+{
     #[cfg(target_os = "ios")]
     #[cfg(feature = "mobile-qa")]
     if crate::ipad_session::sync_badge_fixture() && (scope(root,cx).is_some()
         || std::env::var("FEI_QA_PERSONAL_SYNC_STATE").ok().is_some_and(|name|personal_status_fixture(&name).is_some())) { return; }
 
     let journal = journal(root, cx);
-    let ((uploads, downloads, held, attachments), conflicts, catalogue_paused, phase) =
+    let ((uploads, downloads, held, attachments), conflicts, catalogue_paused, phase, counts_available) =
         match (journal.counts(), journal.pending_work(), journal.catalogue_paused()) {
-        (Ok(counts), Ok((_, _, conflicts)), Ok(paused)) => (counts, conflicts, paused, phase),
-        _ => ((0, 0, 0, 0), 0, false, SyncPhase::Failed),
+        (Ok(counts), Ok((_, _, conflicts)), Ok(paused)) => (counts, conflicts, paused, phase, true),
+        _ => ((0, 0, 0, 0), 0, false, SyncPhase::Failed, false),
     };
     let before = status(root, cx).expect("session status");
     let access_paused = !authorized && (phase == SyncPhase::SubscriptionRequired || before.access_paused);
@@ -522,9 +546,17 @@ fn update_status_after_exchange(root: &Path, cx: &mut App, phase: SyncPhase, aut
     let refresh_access = before.access_paused != access_paused || before.phase != phase
         && matches!(phase, SyncPhase::AccountChecking | SyncPhase::AccountChanged | SyncPhase::SignedOut);
     let progress = &session(root, cx).unwrap().progress;
-    let status = SyncStatus { phase, uploads, downloads, held, attachments, conflicts, catalogue_paused, access_paused,
-        access_verified, stalled: progress.stalled(), apply_wait: journal.apply_wait, retry_requested: false, last_success: progress.last_success };
-    if before != &status {
+    let diagnostic_failure = if counts_available { failure } else { Some((diagnostics::Failure::LocalJournal, None)) };
+    let status = SyncStatus { counts_available, phase, uploads, downloads, held, attachments, conflicts, catalogue_paused, access_paused,
+        access_verified, stalled: progress.stalled(), apply_wait: journal.apply_wait, retry_requested: false,
+        last_success: progress.last_success, diagnostic_failure };
+    let changed = before != &status;
+    let current_account = account_is_current(root, cx) && !phase.suppresses_diagnostics();
+    if current_account {
+        let session = cx.global_mut::<Sync>().0.get_mut(root).unwrap();
+        session.diagnostics.record_local(root, session.journal.identity().0, crate::time::now(), &status);
+    }
+    if changed {
         #[cfg(target_os = "ios")]
         if scope(root, cx).is_none() && std::env::var("FEI_LOCAL_ACCEPTANCE_MODE").as_deref() == Ok("inhouse") {
             // Keep this bounded and free of document data, account IDs and raw error strings.
@@ -552,7 +584,7 @@ fn finish_exchange(root: &Path, generation: uuid::Uuid, phase: SyncPhase, round:
     let session = cx.global_mut::<Sync>().0.get_mut(root).expect("current sync session");
     session.progress.completed(Instant::now(),round);
     if clean { record_success(session); }
-    update_status_after_exchange(root,cx,phase,true);
+    update_status_after_exchange(root,cx,phase,true,None);
     true
 }
 
@@ -644,7 +676,7 @@ fn install_session_in(store: SharedStore, opened: Journal, parent: Option<PathBu
         None
     });
     cx.global_mut::<Sync>().0.insert(root.clone(), Session { journal: opened, store, generation, sender: retry_tx.clone(), presence_wake,
-        retry_attachments: false, shared_asset_inventory_confirmed: false, progress: progress::Monitor::new(last_success), account_revision: account_revision() });
+        retry_attachments: false, shared_asset_inventory_confirmed: false, diagnostics: Default::default(), progress: progress::Monitor::new(last_success), account_revision: account_revision() });
     cx.update_global::<SyncStatuses, _>(|statuses, _| { statuses.0.insert(root.clone(), SyncStatus::default()); });
     let watch = ACCOUNT_WATCH.get_or_init(Default::default);
     let first = { let mut watch = watch.lock().unwrap(); let first = watch.is_empty(); watch.insert(root.clone(), (marker, retry_tx, account_tx)); first };
@@ -655,6 +687,13 @@ fn install_session_in(store: SharedStore, opened: Journal, parent: Option<PathBu
     let local_session_qa = local_session_qa || crate::ipad_session::offline_invitation_fixture();
     if first && !local_session_qa { unsafe { quiet_cloud_watch_sync_resume(sync_resumed) }; }
     update_status(&root, cx, SyncPhase::Connecting);
+    #[cfg(any(all(target_os = "macos", feature = "devtools"), all(target_os = "ios", target_abi = "sim", feature = "mobile-qa")))]
+    if local_session_qa && !room && pause.as_ref().is_some_and(|path| path.is_file())
+        && std::env::var_os("FEI_QA_DIAGNOSTICS_STALL").is_some()
+    {
+        update_status_after_exchange(&root, cx, SyncPhase::Downloading, false,
+            Some((diagnostics::Failure::Timeout, Some(SyncPhase::Downloading))));
+    }
     if let Err(error) = presence::start(cx, root.clone(), generation, pause.clone(), presence_rx) { release(&root, cx); return Err(error); }
     if !room {
         activity::start(cx, root.clone(), account, pause.clone(), generation, discover_owned, !local_session_qa);
@@ -756,6 +795,7 @@ fn install_session_in(store: SharedStore, opened: Journal, parent: Option<PathBu
                 let (more, quota_exceeded) = (page.more, page.upload_quota_exceeded);
                 failure_phase = SyncPhase::Applying;
                 let scope_session = cx.global_mut::<Sync>().0.get_mut(&root).unwrap();
+                if scope_session.account_revision != revision { scope_session.diagnostics = Default::default(); }
                 scope_session.account_revision = revision;
                 if !page.uploaded.is_empty() || !page.edits.is_empty() {
                     crate::logging::write(&format!("CloudKit sync uploaded={} downloaded={}", page.uploaded.len(), page.edits.len()));
@@ -844,7 +884,9 @@ fn install_session_in(store: SharedStore, opened: Journal, parent: Option<PathBu
                 }
                 Err(error) => {
                     reported_ready = false;
-                    let phase = error.downcast_ref::<CloudFailure>().map_or(failure_phase, |error| error.phase);
+                    let (phase, diagnostic_failure) = error.downcast_ref::<CloudFailure>()
+                        .map_or((failure_phase, (diagnostics::Failure::SyncRound, None)),
+                            |failure| (failure.phase, (failure.failure, failure.step)));
                     if !crate::gpui_compat::async_update(cx, |cx| {
                         if !current(&root,generation,cx) { return false; }
                         if matches!(phase, SyncPhase::AccountChanged | SyncPhase::SignedOut) {
@@ -855,7 +897,7 @@ fn install_session_in(store: SharedStore, opened: Journal, parent: Option<PathBu
                             }
                         }
                         cx.global_mut::<Sync>().0.get_mut(&root).unwrap().progress.failed(Instant::now(), phase, round);
-                        update_status(&root, cx, phase);
+                        update_status_after_exchange(&root, cx, phase, false, Some(diagnostic_failure));
                         true
                     }).unwrap_or(false) { break; }
                     let error = format!("{error:#}");

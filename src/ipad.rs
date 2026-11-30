@@ -181,6 +181,8 @@ pub unsafe extern "C" fn fei_ipad_start(library: *const c_char) -> bool {
     let app = Application::with_platform(Rc::new(gpui_mobile::IosPlatform::new()))
         .with_assets(Assets)
         .run_embedded(|cx| {
+            #[cfg(feature = "cloudkit-sync")]
+            crate::cloud_sync::diagnostics::start_cleanup(cx);
             if let Err(error) = open_editor(cx) { eprintln!("Fei Notes editor startup: {error:#}"); }
         });
     APPLICATION.with(|slot| *slot.borrow_mut() = Some(app));
@@ -437,16 +439,16 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
     let sharing_title = workspace.mobile_sharing_title(cx);
     let body_view = if sharing_title.is_some() { previous } else { workspace.view };
     if in_settings && sharing_title.is_none() {
-        if workspace.settings_page == settings::Page::SharedSync {
-            routes.push(NavigationRoute { key:"settings:SharedSync".into(), title:settings::Page::SharedSync.title().into() });
-        } else {
-            if !workspace.cloud_settings_from_share && (workspace.mobile_settings_root || workspace.settings_page != settings::Page::Shared) {
-                routes.push(NavigationRoute { key: "settings".into(), title: tr("设置", "Settings").into() });
+        use settings::Page;
+        let page = workspace.settings_page;
+        if !page.shared_sync_scope() && !workspace.cloud_settings_from_share && (workspace.mobile_settings_root || page != Page::Shared) {
+            routes.push(NavigationRoute { key: "settings".into(), title: tr("设置", "Settings").into() });
+        }
+        if !workspace.mobile_settings_root {
+            if let Some(parent) = page.sync_issues_parent().or(workspace.mobile_settings_parent) {
+                routes.push(NavigationRoute { key:format!("settings:{parent:?}"),title:parent.title().into() });
             }
-            if !workspace.mobile_settings_root {
-                if let Some(parent) = workspace.mobile_settings_parent { routes.push(NavigationRoute { key:format!("settings:{parent:?}"),title:parent.title().into() }); }
-                routes.push(NavigationRoute { key: format!("settings:{:?}",workspace.settings_page), title: workspace.settings_page.title().into() });
-            }
+            routes.push(NavigationRoute { key:format!("settings:{page:?}"),title:page.title().into() });
         }
     }
     if workspace.view == View::Trash {
@@ -465,7 +467,7 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
         ("sidebar-open",tr("已展开","Expanded")),("sidebar-closed",tr("已收起","Collapsed")),
         ("history",tr("版本历史","Version history")),("history-save",tr("保存当前版本","Save current version")),("history-named",tr("仅看命名版本","Named versions only")),("history-marks",tr("显示改动","Show changes")),("history-return",tr("返回版本列表","Back to version list")),("history-restore",tr("恢复此版本","Restore this version")),("history-copy",tr("另存为新文档","Save as a new document")),("history-name",tr("命名版本","Name version")),("history-delete",tr("删除此版本","Delete version")),("history-filter",tr("筛选版本","Filter versions")),("history-restore-confirm",tr("恢复此版本并替换当前正文？","Restore this version and replace the current document?")),("history-delete-confirm",tr("删除这个本机历史版本？","Delete this local version?")),
         ("doc-info",tr("文档信息","Document information")),("reorder",tr("调整顺序","Reorder")),("cloud-versions",tr("iCloud 历史版本","iCloud Version History")),("sharing",tr("共享文档","Shared documents")),("share-note",if shared_folder { folder_access } else if workspace.is_shared() { document_access } else { tr("共享","Share") }),
-        ("share-object",tr("共享","Share")),("share-document",tr("共享文档","Share document")),("share-board",tr("共享画板","Share board")),("new-and-share",tr("新建并共享","Create and share")),("new-shared-document",crate::sharing::new_shared_title(NewSharedItem::Document)),("new-shared-board",crate::sharing::new_shared_title(NewSharedItem::Board)),("new-shared-folder",crate::sharing::new_shared_title(NewSharedItem::Folder)),("folders-first",tr("文件夹优先","Folders first")),("new-in-my-documents",tr("新建到我的文档","New in My Documents")),("export-document",crate::docmenu::export_title(false)),("export-board",crate::docmenu::export_title(true)),("stop-sharing",tr("停止共享","Stop sharing")),("shared-folder-access",folder_access),("shared-document-access",document_access),("shared-sync-status",tr("同步状态","Sync status")),("editing-collaborators",tr("正在编辑","Editing")),
+        ("share-object",tr("共享","Share")),("share-document",tr("共享文档","Share document")),("share-board",tr("共享画板","Share board")),("new-and-share",tr("新建并共享","Create and share")),("new-shared-document",crate::sharing::new_shared_title(NewSharedItem::Document)),("new-shared-board",crate::sharing::new_shared_title(NewSharedItem::Board)),("new-shared-folder",crate::sharing::new_shared_title(NewSharedItem::Folder)),("folders-first",tr("文件夹优先","Folders first")),("new-in-my-documents",tr("新建到我的文档","New in My Documents")),("export-document",crate::docmenu::export_title(false)),("export-board",crate::docmenu::export_title(true)),("stop-sharing",tr("停止共享","Stop sharing")),("shared-folder-access",folder_access),("shared-document-access",document_access),("shared-sync-status",tr("同步状态","Sync status")),("sync-diagnostics",crate::cloud_sync::diagnostics_ui::action_title()),("editing-collaborators",tr("正在编辑","Editing")),
         ("sync-needs-attention",tr("同步需要处理","Sync needs attention")),
         ("sync-retry",tr("立即同步","Sync now")),("sync-settings",tr("前往 iCloud 设置","Open iCloud Settings")),
         ("already-shared",tr("已共享","Shared")),("online-collaborators",tr("在线协作者","Online collaborators")),
@@ -1095,6 +1097,9 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                         "shared-library-settings" if workspace.is_shared() && !workspace.library_switching && !workspace.sharing_busy()
                             && matches!(workspace.view,crate::app::View::Doc | crate::app::View::Folder | crate::app::View::Home)
                             && id == workspace.current && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => workspace.mobile_open_settings_for(true,cx),
+                        "shared-sync-diagnostics" if !workspace.library_switching && workspace.is_shared()
+                            && matches!(workspace.view,crate::app::View::Doc | crate::app::View::Folder) && id == workspace.current
+                            && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => workspace.preview_current_diagnostics(cx),
                         "shared-sync-retry" | "shared-sync-settings" if !workspace.library_switching
                             && matches!(workspace.view,crate::app::View::Doc | crate::app::View::Folder) && id == workspace.current
                             && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => {

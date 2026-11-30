@@ -154,7 +154,7 @@ fn write_document(doc: &LoroDoc, content: &Document, jitter: u8, fine_tables: bo
         }).or_insert(node.id);
     }
     // Prefer a visible occurrence over an older copy under the undo root.
-    if duplicates { ids.extend(visible_ids(&tree, &aliases)?); }
+    if duplicates { ids.extend(visible_ids(doc, &tree, &aliases)?); }
     // Keep removed nodes under a hidden root so undo can reuse their identity.
     let trash = if let Some(id) = ids.remove(&BlockId(0)) { id } else {
         let id = tree.create(None)?;
@@ -219,29 +219,41 @@ impl std::error::Error for ConflictingBlockShapes {}
 
 // Replicas can contain several tree nodes for one logical block. Their text
 // is shared by block identifier. Only equivalent shapes can be projected once.
-fn first_occurrence(tree: &LoroTree, ids: &mut HashMap<BlockId, TreeID>, id: BlockId, node: TreeID) -> Result<bool> {
+fn first_occurrence(doc: &LoroDoc, tree: &LoroTree, ids: &mut HashMap<BlockId, TreeID>, id: BlockId, node: TreeID) -> Result<bool> {
     if let Some(&first) = ids.get(&id) {
         let shape = value(&tree.get_meta(node)?, "shape").context("Missing block payload")?;
-        ensure!(value(&tree.get_meta(first)?, "shape").as_deref() == Some(shape.as_str()), ConflictingBlockShapes);
+        let previous = value(&tree.get_meta(first)?, "shape");
+        if previous.as_deref() != Some(shape.as_str()) {
+            use super::diagnostics::RecoveryReason;
+            let error = anyhow::Error::new(ConflictingBlockShapes);
+            if let Some(previous) = previous
+                && let Ok(Some(left)) = super::table::branch_ids(doc, id, &previous)
+                && let Ok(Some(right)) = super::table::branch_ids(doc, id, &shape)
+                && !left.is_disjoint(&right)
+            {
+                return Err(error.context(RecoveryReason::OverlappingTableCellIds));
+            }
+            return Err(error);
+        }
         return Ok(false);
     }
     ids.insert(id, node);
     Ok(true)
 }
 
-fn visible_ids(tree: &LoroTree, aliases: &TableAliases) -> Result<HashMap<BlockId, TreeID>> {
-    fn visit(tree: &LoroTree, nodes: Vec<TreeID>, aliases: &TableAliases, ids: &mut HashMap<BlockId, TreeID>) -> Result<()> {
+fn visible_ids(doc: &LoroDoc, tree: &LoroTree, aliases: &TableAliases) -> Result<HashMap<BlockId, TreeID>> {
+    fn visit(doc: &LoroDoc, tree: &LoroTree, nodes: Vec<TreeID>, aliases: &TableAliases, ids: &mut HashMap<BlockId, TreeID>) -> Result<()> {
         for node in nodes {
             let raw = block_id(tree, node)?;
             if raw == TITLE { continue; }
             let id = aliases.get(&node).copied().unwrap_or(raw);
-            first_occurrence(tree, ids, id, node)?;
-            visit(tree, tree.children(node).unwrap_or_default(), aliases, ids)?;
+            first_occurrence(doc, tree, ids, id, node)?;
+            visit(doc, tree, tree.children(node).unwrap_or_default(), aliases, ids)?;
         }
         Ok(())
     }
     let mut ids = HashMap::new();
-    visit(tree, tree.roots(), aliases, &mut ids)?;
+    visit(doc, tree, tree.roots(), aliases, &mut ids)?;
     Ok(ids)
 }
 
@@ -255,7 +267,7 @@ pub(super) fn project(doc: &LoroDoc) -> Result<(Document, bool)> {
             let raw = block_id(tree, node)?;
             if raw == TITLE { continue; }
             let id = aliases.get(&node).copied().unwrap_or(raw);
-            let first = first_occurrence(tree, ids, id, node)?;
+            let first = first_occurrence(doc, tree, ids, id, node)?;
             let mut children = read_nodes(doc, tree, aliases, ids, tree.children(node).unwrap_or_default())?;
             if !first {
                 // Retain distinct descendants contributed under the other occurrence.

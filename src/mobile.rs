@@ -87,7 +87,7 @@ mod shell {
             if self.view == View::Settings {
                 if !self.mobile_settings_root && self.settings_page==Page::Shared { self.close_sharing(window,cx); }
                 else if self.mobile_settings_root || self.settings_page == Page::SharedSync { self.mobile_close_settings(window,cx); }
-                else if self.settings_page == Page::CloudAccess { self.close_settings(cx); }
+                else if matches!(self.settings_page,Page::CloudAccess | Page::SyncIssues { .. }) { self.close_settings(cx); }
                 else if let Some(parent) = self.mobile_settings_parent.take() { self.open_settings(parent,cx); }
                 else if self.cloud_settings_from_share { self.mobile_close_settings(window,cx); }
                 else {

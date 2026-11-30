@@ -56,6 +56,7 @@ targets:
       - Settings.swift
       - EditorToolbar.swift
       - Files.swift
+      - SyncDiagnostics.swift
       - Printing.swift
       - ThemeEditor.swift
       - TextActions.swift

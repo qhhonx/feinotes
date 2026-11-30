@@ -223,6 +223,7 @@ private struct Changes: Encodable {
 
 private func syncErrorKind(_ error: Error) -> String {
     if case SyncError.accountChecking = error { return "accountChecking" }
+    if case SyncError.timeout = error { return "timeout" }
     if case CloudAccessError.required = error { return "subscriptionRequired" }
     if case CloudAccessError.testflightVerification = error { return "testflightVerification" }
     if case SyncError.account = error { return "account" }

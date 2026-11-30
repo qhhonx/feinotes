@@ -13,11 +13,14 @@ use std::{collections::{HashMap, HashSet}, fs::{File, OpenOptions}, io::{Read, W
 use crate::{editor::core::{Core, Pos, keep_outside_history}, model::Document, shared_store::SharedStore, store::{DocKind, Meta, Store, SQLITE_FILE}};
 use super::{AttachmentIssue, Changes, Edit, Exchange, NoteChange, SyncIssue, activity, assets, catalogue, content};
 use super::history::History;
+use super::diagnostics::{RECOVERY_LIMIT, Recoveries, Recovery, RecoveryReason};
 use super::retention;
 use super::shared::{self, Access};
 
 pub(super) mod recovery;
 pub(super) mod conflict;
+#[cfg(any(test, feature = "devtools"))]
+pub(super) mod diagnostics_fixture;
 
 #[cfg(panic = "abort")]
 compile_error!("CloudKit journal recovery requires panic unwinding");
@@ -98,9 +101,13 @@ pub(super) fn has_conflict(db: &Connection, id: &str) -> Result<bool> {
     Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM sync_document_conflicts WHERE note = ?1)", [id], |row| row.get(0))?)
 }
 
-fn block_document(db: &Connection, id: &str) -> Result<()> {
-    db.execute("INSERT INTO sync_document_conflicts (note, retry) VALUES (?1, 0)
-        ON CONFLICT(note) DO UPDATE SET retry = 0", [id])?;
+fn block_document(db: &Connection, id: &str, reason: RecoveryReason) -> Result<()> {
+    db.execute("INSERT INTO sync_document_conflicts (note, retry, recovery_id, recovery_reason, recovery_seen)
+        VALUES (?1, 0, ?2, ?3, ?4) ON CONFLICT(note) DO UPDATE SET retry = 0,
+        recovery_id = coalesce(recovery_id, excluded.recovery_id),
+        recovery_seen = coalesce(recovery_seen, excluded.recovery_seen),
+        recovery_reason = excluded.recovery_reason",
+        params![id, uuid::Uuid::new_v4().to_string(), reason as i64, crate::time::now() as i64])?;
     Ok(())
 }
 
@@ -175,6 +182,15 @@ impl std::fmt::Display for ReplayFailure {
 }
 
 impl std::error::Error for ReplayFailure {}
+
+fn recovery_reason(error: &anyhow::Error) -> RecoveryReason {
+    if let Some(reason) = error.downcast_ref::<RecoveryReason>() { return *reason; }
+    match error.downcast_ref::<ReplayFailure>() {
+        Some(ReplayFailure::Rejected) => RecoveryReason::ReplayRejected,
+        Some(ReplayFailure::Panicked) => RecoveryReason::ReplayPanicked,
+        None => RecoveryReason::ConflictingBlockStructure,
+    }
+}
 
 fn with_replay_candidate<T>(candidate: LoroDoc, run: impl FnOnce(&LoroDoc) -> Result<T, loro::LoroError>)
     -> Result<(LoroDoc, T), ReplayFailure>
@@ -531,7 +547,8 @@ fn apply_document(db: &Connection, root: &Path, id: &str, room: Option<&shared::
     let changed = if loro.oplog_vv() != before || retry {
         let (doc, repaired) = content::project(&loro).map_err(|error| {
             crate::logging::write(&format!("Could not project synced document: {error:#}"));
-            content::ConflictingBlockShapes
+            if error.is::<content::ConflictingBlockShapes>() { error }
+            else { anyhow::Error::new(content::ConflictingBlockShapes).context(RecoveryReason::ProjectionUnavailable) }
         })?;
         let merged_front = front(&loro);
         let mut paths = content::local_assets(&doc);
@@ -646,6 +663,15 @@ impl Journal {
         if !has_recovery { db.execute("ALTER TABLE sync_history ADD COLUMN recovery INTEGER NOT NULL DEFAULT 1", [])?; }
         if room.is_some() { activity::schema(&db)?; }
         let tx = db.transaction()?;
+        // Add metadata to the conflict row so earlier clients still clear it when resolving a conflict.
+        let has_diagnostic = tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('sync_document_conflicts')
+            WHERE name = 'recovery_id')", [], |row| row.get::<_, bool>(0))?;
+        if !has_diagnostic {
+            tx.execute_batch("ALTER TABLE sync_document_conflicts ADD COLUMN recovery_id TEXT;
+                ALTER TABLE sync_document_conflicts ADD COLUMN recovery_reason INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE sync_document_conflicts ADD COLUMN recovery_seen INTEGER;")?;
+        }
+        tx.execute("UPDATE sync_document_conflicts SET recovery_id = lower(hex(randomblob(16))) WHERE recovery_id IS NULL", [])?;
         let scope = room.as_ref().map(serde_json::to_vec).transpose()?;
         match get_state(&tx, "shared_scope")? {
             Some(saved) => ensure!(scope.as_ref() == Some(&saved), "Shared document scope changed"),
@@ -783,7 +809,7 @@ impl Journal {
         if !matches!(&result, Ok((_, (_, false)))) { self.history.remove(id); }
         match result {
             Err(error) if error.is::<content::ConflictingBlockShapes>() => {
-                let (meta, ()) = store.save_sqlite_with(id, doc, |tx, _| block_document(tx, id))?;
+                let (meta, ()) = store.save_sqlite_with(id, doc, |tx, _| block_document(tx, id, recovery_reason(&error)))?;
                 Ok((meta, true))
             }
             result => result.map(|(meta, (warning, _))| (meta, warning)),
@@ -974,7 +1000,7 @@ impl Journal {
             let doc = match content::render(&branch) {
                 Ok(doc) => doc,
                 Err(error) if error.is::<content::ConflictingBlockShapes>() => {
-                    block_document(&tx, &edit.note)?;
+                    block_document(&tx, &edit.note, recovery_reason(&error))?;
                     paths_by_note.remove(edit.note.as_str());
                     conflicts.insert(edit.note.clone());
                     continue;
@@ -1116,6 +1142,40 @@ impl Journal {
         // Ask CloudKit for predecessors again. Preserve all downloaded edits,
         // local snapshots, versions and the outbox while the cursor is rebuilt.
         Ok(self.db.execute("DELETE FROM state WHERE key IN ('token', 'legacy_token')", [])? != 0)
+    }
+
+    pub(super) fn diagnostic_recoveries(&self, focus: Option<&str>) -> Result<Recoveries> {
+        let mut query = self.db.prepare("WITH cases AS (
+            SELECT note, recovery_id, recovery_reason, recovery_seen, coalesce(note = ?1, 0) AS focused,
+                count(*) OVER () AS total
+            FROM sync_document_conflicts
+            ORDER BY focused DESC, recovery_seen DESC, note
+            LIMIT ?2
+        ), uploads AS (
+            SELECT note, count(*) AS pending FROM outbox WHERE note IN (SELECT note FROM cases) GROUP BY note
+        ), downloads AS (
+            SELECT note, count(*) AS pending FROM inbox WHERE note IN (SELECT note FROM cases) GROUP BY note
+        )
+        SELECT recovery_id, recovery_reason, recovery_seen, coalesce(uploads.pending, 0),
+            coalesce(downloads.pending, 0), focused, total
+        FROM cases LEFT JOIN uploads USING (note) LEFT JOIN downloads USING (note)
+        ORDER BY focused DESC, recovery_seen DESC, cases.note")?;
+        let mut rows = query.query(params![focus, RECOVERY_LIMIT])?;
+        let mut result = Recoveries::default();
+        while let Some(row) = rows.next()? {
+            let raw: Option<String> = row.get(0)?;
+            let reference = raw.and_then(|raw| uuid::Uuid::parse_str(&raw).ok()).map(|id| id.to_string());
+            if row.get::<_, bool>(5)? { result.focused_reference = reference.clone(); }
+            result.total = row.get(6)?;
+            result.cases.push(Recovery {
+                reference,
+                reason: RecoveryReason::from_code(row.get(1)?),
+                first_seen_unix_seconds: row.get::<_, Option<i64>>(2)?.and_then(|time| u64::try_from(time).ok()),
+                pending_uploads: row.get(3)?,
+                pending_apply: row.get(4)?,
+            });
+        }
+        Ok(result)
     }
 
     pub(super) fn retry_conflicts(&mut self) -> Result<()> {
@@ -1408,7 +1468,7 @@ impl Journal {
                 Err(error) if error.is::<content::ConflictingBlockShapes>() || error.is::<ReplayFailure>() => {
                     candidate.rollback()?;
                     candidate.commit()?;
-                    block_document(&tx, &id)?;
+                    block_document(&tx, &id, recovery_reason(&error))?;
                     if error.is::<ReplayFailure>() { self.history.remove(&id); }
                 }
                 Err(error) => return Err(error),

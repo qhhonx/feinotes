@@ -307,6 +307,8 @@ fn main() { web::main() }
 
 #[cfg(not(any(target_os = "ios", target_family = "wasm")))]
 fn main() {
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    cloud_sync::diagnostics::mark_app_start();
     // `--self-test`: runs the built-in release checks in launches of its own.
     if !FEI_NOTES && let Some(code) = selftest::command() { std::process::exit(code) }
     logging::init();
@@ -357,6 +359,8 @@ fn run_app(_discover: bool) {
     // available); clicking the Dock icon then brings the main window back.
     app.on_reopen(|cx| if cx.windows().is_empty() && cx.has_global::<shared_store::SharedStore>() && !onboarding::pending() { open_main_window(false, None, cx); });
     app.run(move |cx: &mut App| {
+        #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+        cloud_sync::diagnostics::start_cleanup(cx);
         app::bind_keys(cx);
         #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
         if _discover {

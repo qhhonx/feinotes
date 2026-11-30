@@ -584,6 +584,8 @@ pub enum Page {
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     SharedSync,
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    SyncIssues { shared: bool },
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     Cloud,
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     CloudAccess,
@@ -593,6 +595,20 @@ pub enum Page {
 }
 
 impl Page {
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(crate) fn shared_sync_scope(self) -> bool {
+        matches!(self, Self::SharedSync | Self::SyncIssues { shared: true })
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(crate) fn sync_issues_parent(self) -> Option<Self> {
+        match self {
+            Self::SyncIssues { shared: true } => Some(Self::SharedSync),
+            Self::SyncIssues { shared: false } => Some(Self::Cloud),
+            _ => None,
+        }
+    }
+
     pub(crate) fn title(self) -> &'static str {
         match self {
             Page::General => tr("通用", "General"),
@@ -601,6 +617,8 @@ impl Page {
             Page::Library => tr("文档库", "Library"),
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             Page::SharedSync => tr("共享同步状态", "Shared sync status"),
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            Page::SyncIssues { .. } => tr("未同步的内容", "Items That Couldn’t Sync"),
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             Page::Cloud => "iCloud",
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -619,7 +637,7 @@ impl Page {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             Page::SharedSync => "storage",
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-            Page::Cloud | Page::CloudAccess => "cloud",
+            Page::Cloud | Page::CloudAccess | Page::SyncIssues { .. } => "cloud",
             #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
             Page::Shared => "doc",
             Page::About => "info",
@@ -676,7 +694,7 @@ fn cloud_disable_detail() -> &'static str {
 }
 
 #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
-fn release_bundle_string(key: &std::ffi::CStr) -> Option<String> {
+pub(crate) fn release_bundle_string(key: &std::ffi::CStr) -> Option<String> {
     use objc::{class, msg_send, sel, sel_impl, runtime::{BOOL, Object, YES}};
     unsafe {
         let bundle: *mut Object = msg_send![class!(NSBundle), mainBundle];
@@ -1715,10 +1733,14 @@ impl Workspace {
         #[cfg(not(target_os = "ios"))]
         {
             #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
-            if self.settings_page == Page::SharedSync {
+            if self.settings_page.shared_sync_scope() {
                 self.open_settings(Page::Library, cx);
                 self.refresh_library_cloud(_window, cx);
                 return;
+            }
+            #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+            if self.view != View::Settings && self.settings_page.sync_issues_parent().is_some() {
+                self.open_settings(Page::Cloud, cx);
             }
             self.show_view(View::Settings, cx);
             #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
@@ -1747,7 +1769,10 @@ impl Workspace {
         crate::devtools::rows_begin(window);
         let current = (self.view == View::Settings).then_some(self.settings_page);
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-        let current = if current == Some(Page::CloudAccess) { Some(Page::Cloud) } else { current };
+        let current = current.map(|page| match page {
+            Page::CloudAccess | Page::SyncIssues { shared: false } => Page::Cloud,
+            page => page,
+        });
         let in_trash = self.view == View::Trash;
         let nav_row = |page: Option<Page>, cx: &mut Context<Self>| {
             let on = if page.is_some() { page == current } else { in_trash };
@@ -1818,6 +1843,10 @@ impl Workspace {
     /// Back to where 设置 was opened from.
     pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        if let Some(parent) = self.settings_page.sync_issues_parent() {
+            return self.open_settings(parent, cx);
+        }
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if self.settings_page == Page::CloudAccess {
             self.cancel_cloud_enable();
             #[cfg(target_os = "ios")]
@@ -1864,9 +1893,13 @@ impl Workspace {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             Page::SharedSync => {
                 let mut rows = vec![cloud_sync_row(self, self.store.root(), cx)];
-                rows.extend(self.sync_issues_rows(self.store.root(), cx));
+                rows.extend(self.sync_issues_entry(self.store.root(), cx));
+                #[cfg(target_os = "macos")]
+                rows.push(self.sync_diagnostics_row(cx));
                 group(None, rows).into_any_element()
             }
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            Page::SyncIssues { shared } => self.render_sync_issues(shared, cx).into_any_element(),
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             Page::Cloud => div().flex().flex_col().gap(px(8.))
                 .when(self.cloud_settings_from_share,|d|d.child(self.cloud_back_row(tr("‹ 共享同步状态","‹ Shared sync status"),cx)))
@@ -2237,7 +2270,7 @@ impl Workspace {
 
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     pub(crate) fn settings_sync_root(&self, cx: &App) -> Option<std::path::PathBuf> {
-        if self.settings_page == Page::SharedSync { return Some(self.store.root().to_path_buf()); }
+        if self.settings_page.shared_sync_scope() { return Some(self.store.root().to_path_buf()); }
         self.personal_settings_store(cx).map(|store| store.root().to_path_buf())
     }
 
@@ -2253,7 +2286,8 @@ impl Workspace {
 
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     fn cloud_back_row(&self, label: &'static str, cx: &mut Context<Self>) -> Div {
-        div().flex().child(link_button("cloud-back", label)
+        div().flex().child(link_button("cloud-back", label).relative()
+            .children(crate::devtools::anchor_probe("cloud-back"))
             .on_click(cx.listener(|w, _, _, cx| w.close_settings(cx))))
     }
 
@@ -2391,7 +2425,10 @@ impl Workspace {
                 rows.push(self.subscription_entry(cx));
             }
             if self.show_trial_entry() { rows.push(self.trial_row(cx).into_any_element()); }
-            return group(None, rows);
+            let page = div().flex().flex_col().gap(px(16.)).child(group(None, rows));
+            #[cfg(target_os = "macos")]
+            let page = page.child(group(None, vec![self.sync_diagnostics_row(cx)]));
+            return page;
         }
         let Some(store) = self.personal_settings_store(cx) else { return group(None, vec![]); };
         let root = store.root();
@@ -2412,7 +2449,7 @@ impl Workspace {
         rows.extend(sync.rows.into_iter().map(|(_,label,value)|row(label,None,div()
             .text_size(px(crate::mobile::ui_font())).line_height(px(crate::mobile::ui_font() + 7.))
             .text_color(Theme::text_caption()).child(value)).into_any_element()));
-        rows.extend(self.sync_issues_rows(root,cx));
+        rows.extend(self.sync_issues_entry(root,cx));
         if sync.action != Action::Plans && !crate::cloud_trial::testflight() && cloud_subscription::sheet_available() {
             rows.push(self.subscription_entry(cx));
         }
@@ -2420,10 +2457,20 @@ impl Workspace {
         let disable = if self.library_switching { setting_status(tr("正在准备文档库", "Preparing library")).into_any_element() }
         else { button("cloud-disable",tr("关闭…","Turn Off…"))
             .on_click(cx.listener(|w, _, _, cx| w.begin_cloud_disable(cx))).into_any_element() };
-        div().flex().flex_col().gap(px(16.))
-            .child(group(Some(tr("同步状态","Sync status")), rows))
-            .child(group(None,vec![row(tr("关闭 iCloud 同步","Turn Off iCloud Sync"),
-                desc(cloud_disable_detail()),disable).into_any_element()]))
+        let page = div().flex().flex_col().gap(px(16.))
+            .child(group(Some(tr("同步状态","Sync status")), rows));
+        #[cfg(target_os = "macos")]
+        let page = page.child(group(None,vec![self.sync_diagnostics_row(cx)]));
+        page.child(group(None,vec![row(tr("关闭 iCloud 同步","Turn Off iCloud Sync"),
+            desc(cloud_disable_detail()),disable).into_any_element()]))
+    }
+
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    fn sync_diagnostics_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        row(crate::cloud_sync::diagnostics_ui::settings_title(), None,
+            button("sync-diagnostics", tr("导出…", "Export…")).relative()
+                .children(crate::devtools::anchor_probe("sync-diagnostics"))
+                .on_click(cx.listener(|w, _, _, cx| w.preview_settings_diagnostics(cx)))).into_any_element()
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -2654,51 +2701,75 @@ impl Workspace {
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-    fn sync_issues_rows(&self, root: &std::path::Path, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(status) = crate::cloud_sync::status(root, cx) else { return vec![]; };
-        let scoped_to_share = self.settings_page == Page::SharedSync;
-        let expanded = self.sync_issues.is_some();
-        if !expanded && status.held == 0 && status.attachments == 0 && status.conflicts == 0 { return vec![]; }
-        let action = if expanded { tr("收起", "Hide Details") } else { tr("查看详情", "Show Details") };
-        let mut rows = vec![row(tr("未同步的内容", "Items That Couldn’t Sync"), None,
-            button("cloud-issues", action).on_click(cx.listener(|w, _, _, cx| {
-                if w.sync_issues.is_some() { w.sync_issues = None; }
-                else {
-                    let Some(root) = w.settings_sync_root(cx) else { return; };
-                    match crate::cloud_sync::issues(&root, cx) {
-                        Ok(issues) => w.sync_issues = Some(issues),
-                        Err(error) => w.show_toast_kind(ui::ToastKind::Error, &error.to_string(), cx),
-                    }
+    fn sync_issues_entry(&self, root: &std::path::Path, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !has_sync_issues(root, cx) { return None; }
+        let title = Page::SyncIssues { shared: false }.title();
+        Some(row(title, None, ui::icon("chevron-right", 16., Theme::text_caption()))
+            .id("cloud-issues").relative().cursor_pointer()
+            .hover(|style| style.bg(crate::theme::raised(Theme::bg_body())))
+            .children(crate::devtools::anchor_probe("cloud-issues"))
+            .on_click(cx.listener(|w, _, _, cx| w.open_sync_issues(cx))).into_any_element())
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    fn open_sync_issues(&mut self, cx: &mut Context<Self>) {
+        if self.view != View::Settings || !matches!(self.settings_page, Page::Cloud | Page::SharedSync) { return; }
+        if !self.settings_sync_root(cx).is_some_and(|root| has_sync_issues(&root, cx)) { return; }
+        self.open_settings(Page::SyncIssues { shared: self.settings_page == Page::SharedSync }, cx);
+        self.refresh_sync_issues(cx);
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(crate) fn refresh_sync_issues(&mut self, cx: &mut Context<Self>) {
+        if self.view != View::Settings || self.settings_page.sync_issues_parent().is_none() { return; }
+        self.sync_issues = self.settings_sync_root(cx).and_then(|root| crate::cloud_sync::issues(&root,cx).ok());
+        cx.notify();
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    fn render_sync_issues(&self, shared: bool, cx: &mut Context<Self>) -> Div {
+        let back = if shared { tr("‹ 共享同步状态", "‹ Shared sync status") } else { "‹ iCloud" };
+        let content = div().flex().flex_col().gap(px(16.))
+            .child(self.cloud_back_row(back,cx));
+        let mut rows = vec![];
+        match &self.sync_issues {
+            None => rows.push(row(tr("无法读取未同步的内容", "Couldn’t load items that couldn’t sync"), None,
+                button("reload-sync-issues", tr("重试", "Try Again"))
+                    .on_click(cx.listener(|w, _, _, cx| w.refresh_sync_issues(cx)))).into_any_element()),
+            Some(issues) if issues.is_empty() => rows.push(row(tr("没有待处理的项目", "No Items Need Attention"), None, div()).into_any_element()),
+            Some(issues) => {
+                for issue in issues {
+                    let id = issue.id.clone();
+                    let trashed = issue.trashed;
+                    let title = issue.title.as_deref().map_or_else(|| tr("尚未载入的文档", "Document not yet loaded").into(), crate::model::display_title);
+                    let action = (issue.title.is_some() && (!shared || !trashed)).then(|| button(SharedString::from(format!("open-sync-issue-{}", issue.id)),
+                        if trashed { tr("打开回收站", "Open Trash") } else { tr("打开文档", "Open Document") })
+                        .on_click(cx.listener(move |w, _, window, cx| {
+                            if w.settings_page == (Page::SyncIssues { shared }) { w.open_sync_issue(&id, window, cx); }
+                        })));
+                    rows.push(row(title, Some(sync_issue_detail(issue).into()), div().children(action)).into_any_element());
                 }
-                cx.notify();
-            }))).into_any_element()];
-        if let Some(issues) = &self.sync_issues {
-            if issues.is_empty() {
-                rows.push(row(tr("没有待处理的项目", "No Items Need Attention"), None, div()).into_any_element());
-            }
-            for issue in issues {
-                let id = issue.id.clone();
-                let trashed = issue.trashed;
-                let detail = sync_issue_detail(issue);
-                let Some(title) = issue.title.as_deref() else {
-                    rows.push(row(tr("尚未载入的文档", "Document not yet loaded"), Some(detail.into()), div()).into_any_element());
-                    continue;
-                };
-                let title = crate::model::display_title(title);
-                let action = (!scoped_to_share || !trashed).then(|| button(SharedString::from(format!("open-sync-issue-{}", issue.id)),
-                    if trashed { tr("打开回收站", "Open Trash") } else { tr("打开文档", "Open Document") })
-                    .on_click(cx.listener(move |w, _, window, cx| {
-                        if trashed { w.open_settings_trash(cx); }
-                        else if !scoped_to_share && w.is_shared() { w.navigate_personal(View::Home, Some(id.clone()), window, cx); }
-                        else { w.open(&id, window, cx); }
-                    })));
-                rows.push(row(title, Some(detail.into()), div().children(action)).into_any_element());
-            }
-            if issues.len() == 30 {
-                rows.push(row(tr("显示前 30 篇待处理文档", "Showing the First 30 Affected Documents"), None, div()).into_any_element());
+                if issues.len() == 30 {
+                    rows.push(row(tr("显示前 30 篇待处理文档", "Showing the First 30 Affected Documents"), None, div()).into_any_element());
+                }
             }
         }
-        rows
+        content.child(group(None, rows))
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    fn open_sync_issue(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Page::SyncIssues { shared } = self.settings_page else { return; };
+        let Some(issue) = self.sync_issues.as_ref().and_then(|issues| issues.iter()
+            .find(|issue| issue.id == id && issue.title.is_some())) else { return; };
+        if issue.trashed {
+            if shared { return; }
+            #[cfg(target_os = "macos")]
+            self.open_settings_trash(cx);
+            #[cfg(target_os = "ios")]
+            self.personal_action(window,cx,|w,_,cx|w.mobile_open_trash(cx));
+        } else if !shared && self.is_shared() { self.navigate_personal(View::Home, Some(id.into()), window, cx); }
+        else { self.open(id, window, cx); }
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -2847,6 +2918,11 @@ impl Workspace {
             ])))
             .into_any_element()
     }
+}
+
+#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+fn has_sync_issues(root: &std::path::Path, cx: &App) -> bool {
+    crate::cloud_sync::status(root, cx).is_some_and(|s| s.held > 0 || s.attachments > 0 || s.conflicts > 0)
 }
 
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -4064,7 +4140,7 @@ mod tests {
 }
 
 #[cfg(target_os = "ios")]
-fn release_bundle_string(key: &std::ffi::CStr) -> Option<String> {
+pub(crate) fn release_bundle_string(key: &std::ffi::CStr) -> Option<String> {
     unsafe extern "C" { fn fei_ios_product_value(key: *const std::ffi::c_char) -> *mut std::ffi::c_char; fn free(value: *mut std::ffi::c_void); }
     let value = unsafe { fei_ios_product_value(key.as_ptr()) };
     if value.is_null() { return None; }

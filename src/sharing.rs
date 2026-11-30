@@ -725,6 +725,13 @@ impl Workspace {
                     } else { w.open_cloud_settings_from_share(window,cx); }
                 }))));
         }
+        #[cfg(target_os = "macos")]
+        let body = body.child(div().flex().justify_end().child(action("shared-sync-diagnostics", cloud_sync::diagnostics_ui::action_title(), true)
+            .on_click(cx.listener(|w, _, window, cx| {
+                if !w.sharing.sync_panel_open { return; }
+                w.close_sharing(window, cx);
+                w.preview_current_diagnostics(cx);
+            }))));
         Some(deferred(anchored().anchor(Anchor::TopRight).position(point(anchor.right(), anchor.bottom()+px(4.)))
             .snap_to_window_with_margin(px(8.)).child(sharing_popover("shared-sync-popover").padded()
                 .w((window.viewport_size().width-px(16.)).min(px(330.)))

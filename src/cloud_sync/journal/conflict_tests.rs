@@ -448,9 +448,9 @@ fn normal_journals_project_the_same_tables_and_reuse_existing_outbox_after_resta
     let left_queue = queued(&left.db, &id)?;
     let right_queue = queued(&right.db, &id)?;
     // One end is an older installation with a conflict parked before upgrade.
-    block_document(&left.db, &id)?;
+    block_document(&left.db, &id, RecoveryReason::Unclassified)?;
     left.receive(page(theirs.clone(), vec![], 2))?;
-    block_document(&left.db, &id)?;
+    block_document(&left.db, &id, RecoveryReason::Unclassified)?;
     left.db.execute("DELETE FROM state WHERE key = ?1", [DOCUMENT_REPLAY_UPGRADE])?;
     drop(left);
     let mut left = Journal::open(&a.0, None)?;
@@ -637,5 +637,97 @@ fn shared_editors_and_readers_project_identical_tables_without_permission_change
         assert!(guest.request()?.edits.is_empty());
         assert_eq!(queued(&guest.db, &id)?, guest_queue);
     }
+    Ok(())
+}
+
+#[test]
+fn sync_diagnostics_replay_preserves_both_versions_and_hides_private_fields() -> Result<()> {
+    use crate::cloud_sync::{SyncPhase, SyncStatus, diagnostics::{Failure, History, Platform, Preview, Scope}};
+    let fixture = HistoryFixture::new()?;
+    let mut store = Store::open_sqlite_at(fixture.0.clone())?;
+    let mut journal = Journal::open(&fixture.0, None)?;
+    let (id, local, received) = diagnostics_fixture::seed(&mut journal, &mut store)?;
+    let raw_log = "DIAG_BODY_PRIVATE DIAG_TITLE_PRIVATE DIAG_ATTACHMENT_PRIVATE.txt DIAG_ATTACHMENT_BYTES_PRIVATE \
+        real@DIAG_ACCOUNT_PRIVATE.invalid DIAG_DEVICE_PRIVATE DIAG_TOKEN_PRIVATE \
+        https://example.invalid/DIAG_SIGNED_URL_PRIVATE?signature=DIAG_SIGNED_CURSOR_PRIVATE \
+        /Users/DIAG_PATH_PRIVATE/library.sqlite3 DIAG_CURSOR_PRIVATE";
+    std::fs::write(fixture.0.join("quiet-md.log"), raw_log)?;
+    let before = queued(&journal.db, &id)?;
+    let versions = journal.conflict_versions(&id)?;
+    assert_eq!(versions.local.document, local);
+    assert_eq!(versions.received.as_ref().unwrap().document, received);
+    let recoveries = journal.diagnostic_recoveries(None)?;
+    let known = &recoveries.cases[0];
+    assert_eq!(known.reason, RecoveryReason::OverlappingTableCellIds);
+    assert!(known.first_seen_unix_seconds.is_some());
+
+    let time = crate::time::now();
+    let mut history = History::default();
+    let status = SyncStatus { phase: SyncPhase::Offline, uploads: 2, downloads: 23, conflicts: 1, counts_available: true,
+        diagnostic_failure: Some((Failure::CloudKit, Some(SyncPhase::Downloading))), ..Default::default() };
+    history.record(time - 1, &SyncStatus { phase: SyncPhase::Applying, diagnostic_failure: None, ..status });
+    history.record(time, &status);
+    history.record(time, &status);
+    let report = |journal: &Journal, focus: Option<&str>| Preview::assemble(time, Platform {
+        device_family: "mac", app_version: Some("1.1.3".into()), build: Some("1039".into()), system_version: Some("27.0.0".into()),
+    }, Scope::Personal, Some(&status), Some(&history), Some(journal.diagnostic_recoveries(focus)?));
+    let first = report(&journal, None)?;
+    drop(journal);
+    let journal = Journal::open(&fixture.0, None)?;
+    let repeated = report(&journal, Some(&id))?;
+    assert_ne!(first.name, repeated.name);
+    assert!(first.reference.is_none());
+    assert!(repeated.reference.is_some());
+    let value: serde_json::Value = serde_json::from_str(&first.text)?;
+    assert_eq!(value["status"]["phase"], "offline");
+    assert_eq!(value["schema_version"], 3);
+    assert_eq!(value["status"]["failure"], "cloud_kit");
+    assert_eq!(value["status"]["failed_exchange_step"], "downloading");
+    assert_eq!(value["recoveries"]["total"], 1);
+    assert!(value["recoveries"]["focused_reference"].is_null());
+    let case = &value["recoveries"]["cases"][0];
+    assert_eq!(case["reason"], "overlapping_table_cell_ids");
+    assert_eq!(case["pending_uploads"], 2);
+    assert_eq!(case["pending_apply"], 23);
+    assert_eq!(case["reference"].as_str(), repeated.reference.as_deref());
+    let focused: serde_json::Value = serde_json::from_str(&repeated.text)?;
+    assert_eq!(focused["recoveries"]["cases"], value["recoveries"]["cases"]);
+    assert_eq!(focused["recoveries"]["focused_reference"], case["reference"]);
+    assert_eq!(value["recent_sync_events"].as_array().unwrap().len(), 2);
+    assert_eq!(value["recent_sync_events"][1]["failure"], "cloud_kit");
+    for marker in raw_log.split_whitespace().chain([id.as_str(), &journal.account, "library.sqlite3", "Local table", "Cloud table"]) {
+        assert!(!first.text.contains(marker), "Unexpected marker {marker}");
+    }
+    assert_eq!(queued(&journal.db, &id)?, before);
+    assert_eq!(journal.diagnostic_recoveries(None)?.cases[0].pending_apply, 23);
+    assert_eq!(store.load_for_edit(&id, false)?, local);
+    Ok(())
+}
+
+#[test]
+fn sync_diagnostics_recovery_summary_is_bounded_and_includes_focus() -> Result<()> {
+    use crate::cloud_sync::diagnostics::RECOVERY_LIMIT;
+    let fixture = HistoryFixture::new()?;
+    let journal = Journal::open(&fixture.0, None)?;
+    assert_eq!(journal.diagnostic_recoveries(None)?.total, 0);
+    let reference = uuid::Uuid::new_v4().to_string();
+    for time in 0..=RECOVERY_LIMIT {
+        let note = format!("DIAG_PRIVATE_{time}");
+        let stored_reference = if time == 0 { &reference } else { "/DIAG_INVALID_REFERENCE" };
+        journal.db.execute("INSERT INTO sync_document_conflicts
+            (note, retry, recovery_id, recovery_reason, recovery_seen) VALUES (?1, 0, ?2, 2, ?3)",
+            params![note, stored_reference, time])?;
+    }
+    let overview = journal.diagnostic_recoveries(None)?;
+    assert_eq!(overview.total, RECOVERY_LIMIT + 1);
+    assert_eq!(overview.cases.len(), RECOVERY_LIMIT as usize);
+    assert!(overview.cases.iter().all(|case| case.reference.is_none()));
+    let focused = journal.diagnostic_recoveries(Some("DIAG_PRIVATE_0"))?;
+    assert_eq!(focused.total, overview.total);
+    assert_eq!(focused.cases.len(), overview.cases.len());
+    assert_eq!(focused.focused_reference.as_deref(), Some(reference.as_str()));
+    assert_eq!(focused.cases[0].reference, focused.focused_reference);
+    let serialized = serde_json::to_string(&focused)?;
+    assert!(!serialized.contains("DIAG_"));
     Ok(())
 }

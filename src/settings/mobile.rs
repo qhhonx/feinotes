@@ -76,6 +76,10 @@ fn theme_preview(st: &themes::Style) -> Value {
     })
 }
 
+fn native_sync_issues_entry(root: &std::path::Path, cx: &App) -> Option<Row> {
+    has_sync_issues(root,cx).then(|| Row::new("sync-issues",Page::SyncIssues { shared: false }.title()).kind("page"))
+}
+
 impl Workspace {
     fn native_settings_scope(&self) -> String {
         let appearance = if self.settings_page == Page::Appearance {
@@ -160,10 +164,12 @@ impl Workspace {
             Page::SharedSync => {
                 let root = self.store.root();
                 let mut rows = self.native_sync_rows(root,cx);
-                rows.extend(self.native_sync_issue_rows(root,cx));
+                rows.extend(native_sync_issues_entry(root,cx));
                 sections.push(section(tr("iCloud 同步","iCloud Sync"),rows));
+                sections.push(section("",vec![Row::new("sync-diagnostics", crate::cloud_sync::diagnostics_ui::settings_title()).kind("page")]));
                 sections.push(section("",vec![Row::new("return-personal",tr("退出共享视图","Exit shared view"))]));
             }
+            Page::SyncIssues { shared } => sections.push(section("",self.native_sync_issue_rows(shared))),
             Page::Shortcuts => {
                 let mut rows = crate::shortcuts::rows(cx).into_iter().map(|(id,title,key)|Row::new(format!("shortcut:{id}"),title).kind("shortcut").value(key)).collect::<Vec<_>>();
                 rows.push(Row::new("shortcuts-reset",tr("全部恢复默认","Reset all shortcuts")).danger());
@@ -199,6 +205,7 @@ impl Workspace {
     fn native_cloud_sections(&self,cx:&App,sections:&mut Vec<Value>) {
         use super::personal_sync::{self, Action};
         let mut plans_in_sync_actions = false;
+        let mut disable = None;
         if crate::cloud_restore::local_only() {
             sections.push(section("",vec![
                 Row::new("cloud-off",tr("同步未开启","Sync is off")).kind("info").detail(self.enable_cloud_message()),
@@ -223,11 +230,11 @@ impl Workspace {
                 _ => None,
             };
             if let Some(action) = action { sections.push(section("",vec![action])); }
-            let issues = self.native_sync_issue_rows(store.root(),cx);
-            if !issues.is_empty() { sections.push(section("",issues)); }
-            sections.push(section("",vec![Row::new("cloud-disable",tr("关闭 iCloud 同步…","Turn Off iCloud Sync…"))
-                .detail(cloud_disable_detail())]));
+            if let Some(issues) = native_sync_issues_entry(store.root(),cx) { sections.push(section("",vec![issues])); }
+            disable = Some(Row::new("cloud-disable",tr("关闭 iCloud 同步…","Turn Off iCloud Sync…")).detail(cloud_disable_detail()));
         }
+        sections.push(section("",vec![Row::new("sync-diagnostics", crate::cloud_sync::diagnostics_ui::settings_title()).kind("page")]));
+        if let Some(disable) = disable { sections.push(section("",vec![disable])); }
         let mut access = vec![];
         if !plans_in_sync_actions && !crate::cloud_trial::testflight() && cloud_subscription::sheet_available() {
             let mut plans = Row::new("page:CloudAccess",tr("查看方案","View Plans"));
@@ -250,22 +257,23 @@ impl Workspace {
         rows
     }
 
-    fn native_sync_issue_rows(&self, root: &std::path::Path, cx: &App) -> Vec<Row> {
-        let status = crate::cloud_sync::status(root,cx);
-        if !status.is_some_and(|s|s.held>0 || s.attachments>0 || s.conflicts>0) && self.sync_issues.is_none() { return vec![]; }
-        let mut rows = vec![Row::new("sync-issues",tr("未同步的内容","Items That Couldn’t Sync")).value(if self.sync_issues.is_some() { tr("收起","Hide details") } else { tr("查看详情","Show details") })];
-        if let Some(issues) = &self.sync_issues {
-            for issue in issues {
-                let detail = super::sync_issue_detail(issue);
-                let row = if let Some(title) = issue.title.as_deref() {
-                    Row::new(format!("sync-issue:{}",issue.id),display_title(title)).detail(detail)
-                        .kind(if self.settings_page == Page::SharedSync && issue.trashed { "info" } else { "page" })
-                } else {
-                    Row::new("sync-conflict",tr("尚未载入的文档","Document not yet loaded")).detail(detail).kind("info")
-                };
-                rows.push(row);
-            }
-            if issues.is_empty() { rows.push(Row::new("no-issues",tr("没有待处理的项目","No items need attention")).kind("info")); }
+    fn native_sync_issue_rows(&self, shared: bool) -> Vec<Row> {
+        let Some(issues) = &self.sync_issues else {
+            return vec![Row::new("issues-unavailable",tr("无法读取未同步的内容","Couldn’t load items that couldn’t sync")).kind("info"),
+                Row::new("reload-sync-issues",tr("重试","Try Again"))];
+        };
+        if issues.is_empty() {
+            return vec![Row::new("no-issues",tr("没有待处理的项目","No items need attention")).kind("info")];
+        }
+        let mut rows: Vec<_> = issues.iter().map(|issue| {
+            let title = issue.title.as_deref().map_or_else(|| tr("尚未载入的文档","Document not yet loaded").into(), display_title);
+            let can_open = issue.title.is_some() && (!shared || !issue.trashed);
+            Row::new(format!("sync-issue:{}",issue.id),title).detail(super::sync_issue_detail(issue))
+                .kind(if can_open { "page" } else { "info" })
+                .value(if can_open && issue.trashed { tr("打开回收站","Open Trash") } else { "" })
+        }).collect();
+        if issues.len() == 30 {
+            rows.push(Row::new("issues-limit",tr("显示前 30 篇待处理文档","Showing the First 30 Affected Documents")).kind("info"));
         }
         rows
     }
@@ -552,22 +560,15 @@ impl Workspace {
             "cloud-enable"=>self.begin_cloud_enable(window,cx),
             "page:CloudAccess"=>self.open_cloud_access(window,cx),
             "cloud-disable"=>self.begin_cloud_disable(cx),
+            "sync-diagnostics"=>self.preview_settings_diagnostics(cx),
             "sync-retry"=>if let Some(root) = self.settings_sync_root(cx)
                 && (self.settings_page != Page::Cloud || super::personal_sync::read(&root,cx).action == super::personal_sync::Action::Sync) {
                 crate::cloud_sync::retry(&root,cx);
             },
             "verify-cloud-account" if self.settings_page == Page::Cloud =>
                 if let Some(root) = self.settings_sync_root(cx) { crate::cloud_sync::recheck_account(&root,cx); },
-            "sync-issues"=>{
-                if self.sync_issues.is_some() { self.sync_issues=None; }
-                else if let Some(root) = self.settings_sync_root(cx) {
-                    match crate::cloud_sync::issues(&root,cx) {
-                        Ok(issues)=>self.sync_issues=Some(issues),
-                        Err(e)=>self.show_toast_kind(ui::ToastKind::Error,&e.to_string(),cx),
-                    }
-                }
-                cx.notify();
-            },
+            "sync-issues"=>self.open_sync_issues(cx),
+            "reload-sync-issues"=>self.refresh_sync_issues(cx),
             "trial"=>{self.confirm=Some(crate::app::Confirm::StartCloudTrial); cx.notify();},
             "share-accept"=>if !crate::cloud_restore::local_only() && !self.sharing.busy {
                 self.sharing.link.update(cx,|f,cx|f.set_text(value,cx));
@@ -632,11 +633,7 @@ impl Workspace {
                     let binding = match value {"@reset"=>None,"@clear"=>Some(String::new()),_=>Some(value.into())};
                     self.shortcut_error=crate::shortcuts::change(key,binding,cx).err().map(|e|(key.into(),e.to_string())); cx.notify();
                 } else if let Some(note) = id.strip_prefix("sync-issue:") {
-                    if self.sync_issues.as_ref().and_then(|issues|issues.iter().find(|i|i.id==note)).is_some_and(|i|i.trashed) {
-                        if self.settings_page != Page::SharedSync { self.personal_action(window,cx,|w,_,cx|w.mobile_open_trash(cx)); }
-                    } else if self.is_shared() && self.settings_page != Page::SharedSync {
-                        self.navigate_personal(View::Home,Some(note.into()),window,cx);
-                    } else { self.open(note,window,cx); }
+                    self.open_sync_issue(note,window,cx);
                 }
             }
         }

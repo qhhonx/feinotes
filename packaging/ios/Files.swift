@@ -52,7 +52,18 @@ final class FeiFileExporter: NSObject, UIDocumentPickerDelegate, UIAdaptivePrese
         picker.presentationController?.delegate = self
     }
 
-    private func openShareSheet(_ url: URL,from presenter: UIViewController) {
+    func shareFromPreview(_ url: URL,from presenter: UIViewController,failed: @escaping () -> Void) {
+        let folder = url.deletingLastPathComponent()
+        guard stagingFolder == nil,presenter.viewIfLoaded?.window != nil,presenter.presentedViewController == nil else {
+            discardExportFolder(folder)
+            failed()
+            return
+        }
+        stagingFolder = folder
+        openShareSheet(url,from: presenter,failed: failed)
+    }
+
+    private func openShareSheet(_ url: URL,from presenter: UIViewController,failed: (() -> Void)? = nil) {
         let activity = UIActivityViewController(activityItems: [url],applicationActivities: nil)
         if let popover = activity.popoverPresentationController,let view = presenter.viewIfLoaded {
             popover.sourceView = view
@@ -60,13 +71,14 @@ final class FeiFileExporter: NSObject, UIDocumentPickerDelegate, UIAdaptivePrese
             popover.permittedArrowDirections = []
         }
         activeActivity = activity
-        activity.completionWithItemsHandler = { [weak self,weak activity] _,_,_,_ in
+        activity.completionWithItemsHandler = { [weak self,weak activity] _,_,_,error in
             guard let self,let activity,self.activeActivity === activity else { return }
             self.finish()
+            if error != nil { failed?() }
         }
         presenter.present(activity,animated: true) { [weak self,weak activity] in
             guard let self,let activity,self.activeActivity === activity else { return }
-            if activity.presentingViewController == nil { self.finish() }
+            if activity.presentingViewController == nil { self.finish(); failed?() }
         }
         activity.presentationController?.delegate = self
     }

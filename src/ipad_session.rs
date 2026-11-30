@@ -26,6 +26,7 @@ unsafe extern "C" {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fei_ios_configure_library(base: *const c_char, channel: *const c_char) -> bool {
+    crate::cloud_sync::diagnostics::mark_app_start();
     if base.is_null() || channel.is_null() { return false; }
     let (Ok(base),Ok(channel)) = (unsafe { CStr::from_ptr(base) }.to_str(), unsafe { CStr::from_ptr(channel) }.to_str()) else { return false };
     let (base,Ok(channel)) = (PathBuf::from(base),uuid::Uuid::parse_str(channel)) else { return false };

@@ -25,11 +25,17 @@ impl Workspace {
     pub(crate) fn render_conflict_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.has_conflict_banner(cx) { return None; }
         Some(div().id("document-sync-conflict").flex_none().w_full().px(px(16.)).py(px(5.)).flex().items_center()
-            .justify_between().gap(px(8.)).bg(Theme::bg_body()).border_b_1().border_color(Theme::line_divider())
+            .justify_between().flex_wrap().gap(px(8.)).bg(Theme::bg_body()).border_b_1().border_color(Theme::line_divider())
             .child(div().min_w_0().text_size(px(13.)).text_color(Theme::danger())
                 .child(ui::ui_para(tr("此文档需要处理", "This document needs attention"))))
-            .child(touch_target(Button::outline("review-sync-conflict").sized(ButtonSize::Sm).label(tr("查看版本", "Review versions")))
-                .on_click(cx.listener(|w, _, window, cx| w.review_conflict(window, cx))))
+            .child(div().flex().flex_wrap().items_center().gap(px(6.))
+                .child(touch_target(Button::outline("review-sync-conflict").sized(ButtonSize::Sm).label(tr("查看版本", "Review versions")))
+                    .on_click(cx.listener(|w, _, window, cx| w.review_conflict(window, cx))))
+                .child(touch_target(Button::ghost("export-conflict-diagnostics").sized(ButtonSize::Sm).label(super::diagnostics_ui::action_title()).relative()
+                    .children(crate::devtools::anchor_probe("export-conflict-diagnostics")))
+                    .on_click(cx.listener(|w, _, _, cx| {
+                        if w.has_conflict_banner(cx) { w.preview_current_diagnostics(cx); }
+                    }))))
             .into_any_element())
     }
 

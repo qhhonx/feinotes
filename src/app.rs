@@ -470,6 +470,10 @@ pub struct Workspace {
     pub sync_issues: Option<Vec<crate::cloud_sync::SyncIssue>>,
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     pub(crate) conflict_review: Option<crate::cloud_sync::conflict_ui::ConflictReview>,
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    pub(crate) sync_diagnostics: Option<crate::cloud_sync::diagnostics::Preview>,
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    pub(crate) sync_diagnostics_saving: bool,
     pub(crate) native_sidebar: crate::native_header::NativeSidebar,
     pub store: SharedStore,
     /// Changed only through `set` / `edit` / `take`, which move its `generation` (entries.rs).
@@ -690,12 +694,7 @@ impl Workspace {
                 || !ws.current.as_deref().is_some_and(|id| crate::cloud_sync::document_conflict(ws.store.root(), id, cx)))
             { ws.conflict_review = None; }
             if matches!(ws.view, View::Doc | View::Settings | View::Shared | View::Trash) || ws.is_shared() || ws.sharing.sheet.is_some() {
-                if ws.sync_issues.is_some()
-                    && let Some(root) = ws.settings_sync_root(cx)
-                    && let Some(status) = crate::cloud_sync::status(&root, cx) {
-                    if status.held == 0 && status.attachments == 0 && status.conflicts == 0 { ws.sync_issues = Some(vec![]); }
-                    else if let Ok(issues) = crate::cloud_sync::issues(&root, cx) { ws.sync_issues = Some(issues); }
-                }
+                ws.refresh_sync_issues(cx);
                 cx.notify();
             }
         }).detach();
@@ -912,6 +911,10 @@ impl Workspace {
             sync_issues: None,
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             conflict_review: None,
+            #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+            sync_diagnostics: None,
+            #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+            sync_diagnostics_saving: false,
             store,
             entries: entries.into(),
             current: None,
@@ -3040,7 +3043,7 @@ impl Render for Workspace {
         // a dialog holds the keyboard while open (Esc and ↩ go to it, not to the editor behind)
         let dialog_open = self.export_md.is_some() || self.doc_info.is_some() || self.import_apps.is_some();
         #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
-        let dialog_open = dialog_open || self.subscription.panel.is_some();
+        let dialog_open = dialog_open || self.subscription.panel.is_some() || self.sync_diagnostics.is_some();
         self.dialog_focus.sync(dialog_open, window, cx);
         #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
         let subscription = self.render_mac_subscription(window, cx);
@@ -3221,7 +3224,7 @@ impl Render for Workspace {
             .children(forced_update)
             .map(|d| {
                 #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
-                let d = d.children(subscription);
+                let d = d.children(subscription).children(self.render_sync_diagnostics(window, cx));
                 d
             })
             .children(toast)
