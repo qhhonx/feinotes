@@ -3049,7 +3049,7 @@ impl Render for Workspace {
         // a dialog holds the keyboard while open (Esc and ↩ go to it, not to the editor behind)
         let dialog_open = self.export_md.is_some() || self.doc_info.is_some() || self.import_apps.is_some();
         #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
-        let dialog_open = dialog_open || self.subscription.panel.is_some() || self.sync_diagnostics.is_some();
+        let dialog_open = dialog_open || self.subscription.panel.is_some() || self.sync_diagnostics.is_some() || self.conflict_review_is_current(cx);
         self.dialog_focus.sync(dialog_open, window, cx);
         #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
         let subscription = self.render_mac_subscription(window, cx);
@@ -3393,6 +3393,20 @@ impl Workspace {
             }))
             // Esc leaves 批量操作 (closing its menu or confirmation first), even from the editor.
             .capture_key_down(cx.listener(|w, ev: &KeyDownEvent, window, cx| {
+                #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+                if ev.keystroke.key == "escape" {
+                    // These dialogs sit above the shared panel. Escape must only dismiss the top layer.
+                    if w.conflict_review_is_current(cx) {
+                        w.dismiss_conflict_review(cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if matches!(w.confirm, Some(Confirm::EndSharing { .. })) {
+                        w.dismiss_confirm(cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
                 if ev.keystroke.key == "escape" && (w.sharing.sheet.is_some() || w.sharing.panel_open || w.sharing.sync_panel_open) {
                     w.close_sharing(window, cx); cx.stop_propagation(); return;

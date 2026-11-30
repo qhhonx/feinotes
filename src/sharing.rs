@@ -394,6 +394,22 @@ impl Workspace {
         cx.notify();
     }
 
+    fn has_sharing_draft(&self, cx: &App) -> bool {
+        if !cfg!(target_os = "macos") { return false; }
+        let email = || !self.sharing.email.read(cx).text.is_empty();
+        let changed_options = self.sharing.public_link || self.sharing.permission != Access::ReadOnly;
+        match self.sharing.sheet.as_ref() {
+            Some(Sheet::Accept) => !self.sharing.link.read(cx).text.is_empty(),
+            Some(Sheet::Create(_) | Sheet::Invite(_)) => email() || changed_options,
+            Some(Sheet::CreateNew(..)) => email() || changed_options || !self.sharing.folder_name.read(cx).text.is_empty(),
+            _ => false,
+        }
+    }
+
+    fn dismiss_sharing_from_outside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_sharing_draft(cx) { self.close_sharing(window, cx); }
+    }
+
     pub(crate) fn sharing_sheet(&mut self, sheet: Sheet, window: &mut Window, cx: &mut Context<Self>) {
         if self.sharing.busy { return; }
         self.cancel_shared_open();
@@ -1017,6 +1033,17 @@ impl Workspace {
         contextual.then(|| self.sharing.share_bounds.get()).flatten()
     }
 
+    fn sharing_popover_backdrop(popup: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
+        // Keep the outside click from changing the underlying view or reopening the popover.
+        deferred(div().absolute().inset_0()
+            .child(div().id("share-dismiss").absolute().inset_0().occlude()
+                .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| {
+                    cx.stop_propagation();
+                    w.dismiss_sharing_from_outside(window, cx);
+                })))
+            .child(popup)).with_priority(5).into_any_element()
+    }
+
     pub(crate) fn render_sharing_sheet(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let sheet = self.sharing.sheet.as_ref()?;
         let busy = self.sharing.busy;
@@ -1268,16 +1295,19 @@ impl Workspace {
                 .on_click(cx.listener(|w, _, window, cx| w.close_sharing(window, cx)))));
         if accepting && let Some(bounds) = self.sharing.accept_at.and_then(|key| self.home.anchor(key)) {
             let pos = point(bounds.left(), bounds.bottom() + px(4.));
+            let has_draft = self.has_sharing_draft(cx);
             let form = sharing_popover("accept-invitation-popover").w(px(400.)).max_w(window.viewport_size().width - px(16.))
                 .max_h(window.viewport_size().height - px(32.)).flex().flex_col()
-                .on_mouse_down_out(cx.listener(|w, event: &MouseDownEvent, window, cx| {
+                .when(!has_draft, |form| form.on_mouse_down_out(cx.listener(|w, event: &MouseDownEvent, window, cx| {
                     if !w.accept_invitation_open() { return; }
                     if ["accept-home", "accept-sidebar"].iter().any(|key| w.home.anchor(key).is_some_and(|b| b.contains(&event.position))) { return; }
-                    w.close_sharing(window, cx);
-                }))
+                    w.dismiss_sharing_from_outside(window, cx);
+                })))
                 .child(header)
                 .child(body).child(feedback).child(footer);
-            return Some(deferred(anchored().anchor(Anchor::TopLeft).position(pos).snap_to_window_with_margin(px(8.)).child(form)).with_priority(5).into_any_element());
+            let popup = anchored().anchor(Anchor::TopLeft).position(pos).snap_to_window_with_margin(px(8.)).child(form);
+            return Some(if has_draft { Self::sharing_popover_backdrop(popup, cx) }
+                else { deferred(popup).with_priority(5).into_any_element() });
         }
         if let Some(bounds) = anchor {
             let available = (window.viewport_size().height - bounds.bottom() - px(12.)).max(px(100.));
@@ -1285,13 +1315,9 @@ impl Workspace {
             let form = sharing_popover("share-document-popover").flex().flex_col()
                 .w(px(480.)).max_w(window.viewport_size().width - px(16.)).h(available.min(px(height)))
                 .child(header).child(body).child(feedback).children(has_footer.then_some(footer));
-            // Consume the dismissing click so toolbar actions cannot reopen the form.
             let popup = anchored().anchor(Anchor::TopRight).position(point(bounds.right(), bounds.bottom() + px(4.)))
                 .snap_to_window_with_margin(px(8.)).child(form);
-            return Some(deferred(div().absolute().inset_0()
-                .child(div().id("share-dismiss").absolute().inset_0().occlude()
-                    .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| { cx.stop_propagation(); w.close_sharing(window, cx); })))
-                .child(popup)).with_priority(5).into_any_element());
+            return Some(Self::sharing_popover_backdrop(popup, cx));
         }
         let height = match sheet { Sheet::MoveInto(..) => 250., Sheet::RenameCollection(_) => 235., Sheet::Create(_) | Sheet::CreateNew(..) => 510., Sheet::Accept => 290., Sheet::Access(_) => 345., Sheet::Members(_) => 580., Sheet::Invite(_) => 425., Sheet::End(_) | Sheet::EndMany(..) => unreachable!("End confirmations use AlertDialog") };
         let max_height = window.viewport_size().height - px(40.);
@@ -1303,7 +1329,7 @@ impl Workspace {
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .child(header).child(body).child(feedback).children(has_footer.then_some(footer));
         Some(deferred(crate::design::scrim().id("sharing-mask").occlude()
-            .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| { cx.stop_propagation(); w.close_sharing(window, cx); }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| { cx.stop_propagation(); w.dismiss_sharing_from_outside(window, cx); }))
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()).child(modal)).with_priority(5).into_any_element())
     }
 

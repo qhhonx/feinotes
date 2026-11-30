@@ -99,11 +99,22 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn conflict_review_is_current(&self, cx: &App) -> bool {
+        self.conflict_review.as_ref().is_some_and(|review| {
+            self.view == View::Doc && self.current.as_ref() == Some(&review.id)
+                && super::can_review_conflict(self.store.root(), cx)
+                && super::document_conflict(self.store.root(), &review.id, cx)
+        })
+    }
+
+    pub(crate) fn dismiss_conflict_review(&mut self, cx: &mut Context<Self>) {
+        self.conflict_review = None;
+        cx.notify();
+    }
+
     pub(crate) fn render_conflict_review(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.conflict_review_is_current(cx) { return None; }
         let review = self.conflict_review.as_ref()?;
-        if self.view != View::Doc || self.current.as_ref() != Some(&review.id)
-            || !super::can_review_conflict(self.store.root(), cx)
-            || !super::document_conflict(self.store.root(), &review.id, cx) { return None; }
         let remote = review.versions.received.as_ref();
         let copyable = if review.received { remote.is_some_and(|v| v.copyable) } else { review.versions.local.copyable };
         let both = review.versions.local.copyable && remote.is_some_and(|v| v.copyable);
@@ -114,7 +125,8 @@ impl Workspace {
         };
         let heading = div().p(px(14.)).flex_none()
             .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD)
-                .child(tr("此文档需要处理", "This document needs attention")))
+                .child(if cfg!(target_os = "macos") { tr("比较文档版本", "Compare document versions") }
+                    else { tr("此文档需要处理", "This document needs attention") }))
             .child(div().mt(px(4.)).text_size(px(13.)).text_color(Theme::text_caption()).child(ui::ui_para(tr(
                 "飞记已保留此文档的改动。你可以查看版本，其他文档会继续同步。",
                 "Fei Notes kept the changes to this document. You can review the versions while other documents continue to sync."))))
@@ -129,13 +141,21 @@ impl Workspace {
                 "A copy requires all attachments for this version.")))));
         let viewport = window.viewport_size();
         let dialog = Dialog::new("document-sync-review").p_0().gap_0().w((viewport.width - px(24.)).min(px(680.)))
-            .h((viewport.height - px(24.)).min(px(620.))).flex().flex_col().overflow_hidden()
+            .h((viewport.height - px(24.)).min(px(620.))).flex().flex_col().overflow_hidden();
+        #[cfg(target_os = "macos")]
+        let dialog = {
+            let workspace = cx.entity().downgrade();
+            dialog.keys(&self.dialog_focus, move |_, cx| {
+                let _ = workspace.update(cx, |w, cx| w.dismiss_conflict_review(cx));
+            }, None::<fn(&mut Window, &mut App)>)
+        };
+        let dialog = dialog
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(heading)
             .child(div().flex_1().min_h_0().overflow_hidden().border_y_1().border_color(Theme::line_divider()).child(review.preview.clone()))
             .child(div().flex_none().p(px(12.)).flex().flex_wrap().justify_end().gap(px(6.))
                 .child(touch_target(Button::outline("conflict-later").sized(ButtonSize::Sm).label(tr("稍后处理", "Later")))
-                    .on_click(cx.listener(|w, _, _, cx| { w.conflict_review = None; cx.notify(); })))
+                    .on_click(cx.listener(|w, _, _, cx| w.dismiss_conflict_review(cx))))
                 .child(touch_target(Button::outline("retry-document-sync").sized(ButtonSize::Sm).label(tr("重试同步", "Retry sync")))
                     .on_click(cx.listener(|w, _, _, cx| {
                         let Some(review) = &w.conflict_review else { return };
@@ -147,9 +167,13 @@ impl Workspace {
                 .when(copyable, |d| d.child(touch_target(Button::outline("copy-conflict-version").sized(ButtonSize::Sm).label(tr("另存此版本", "Save this version")))
                     .on_click(cx.listener(|w, _, window, cx| w.save_conflict_copies(false, window, cx)))))
                 .when(both, |d| d.child(touch_target(Button::primary("keep-conflict-versions").sized(ButtonSize::Sm)
-                    .accent(Theme::primary(), super::presence::badge_ink(Theme::primary()))
+                    .when(cfg!(target_os = "ios"), |button| button.accent(Theme::primary(), super::presence::badge_ink(Theme::primary())))
                     .label(tr("将两份另存为副本", "Save both as copies")))
                     .on_click(cx.listener(|w, _, window, cx| w.save_conflict_copies(true, window, cx))))));
-        Some(deferred(design::scrim().id("sync-conflict-mask").occlude().child(dialog)).with_priority(22).into_any_element())
+        Some(deferred(design::scrim().id("sync-conflict-mask")
+            .when(cfg!(target_os = "macos"), |mask| mask
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()))
+            .child(dialog)).with_priority(22).into_any_element())
     }
 }
