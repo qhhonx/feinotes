@@ -6,7 +6,7 @@
   "pending": {
     "state": "review",
     "version": "1.2.1",
-    "build": "1045"
+    "build": "1047"
   },
   "platforms": {
     "MAC_OS": {
@@ -17,7 +17,7 @@
       "pending": {
         "state": "review",
         "version": "1.2.1",
-        "build": "1045"
+        "build": "1047"
       }
     },
     "IOS": {
@@ -32,5 +32,5 @@
       }
     }
   },
-  "updatedAt": "2026-12-01T16:18:34.690998+00:00"
+  "updatedAt": "2026-12-01T16:39:20.708888+00:00"
 }
