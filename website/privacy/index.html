@@ -48,6 +48,7 @@
           <section aria-labelledby="zh-cloud">
             <h2 id="zh-cloud">iCloud 同步与共享</h2>
             <p>开启 iCloud 后，文档、附件、文件夹和改动记录会通过 Apple 的 CloudKit 保存到你的 iCloud 私有数据库。飞记使用 iCloud 账户标识区分不同账户的文档库。设备名称、在线状态，以及协作时的光标和选区，也会通过 CloudKit 同步。</p>
+            <p>在网页版同步改动时，飞记的 Cloudflare 上传服务会把附件和文档改动转发给 Apple，并返回上传回执。上传服务不保存内容副本，也不会接收你的 Apple 登录会话。</p>
             <p>邀请他人时，你填写的 Apple 账户邮箱会交给 CloudKit 查找收件人。对方只能按授予的权限访问共享文档及其附件，其他文档和设置仍留在各自的文档库中。</p>
             <p>TestFlight 测试期间，云功能无需试用或订阅。正式商店版本会在你主动开始试用时，将开始时间记入 iCloud 私有数据库。订阅付款由 Apple 处理，飞记通过 StoreKit 验证购买和到期状态，用于开通云功能或恢复购买。</p>
           </section>

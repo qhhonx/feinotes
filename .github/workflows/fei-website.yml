@@ -54,11 +54,12 @@ jobs:
         env:
           SITE_PATH: ${{ steps.site.outputs.path }}
         run: python3 -B packaging/macos/website-status.py stage "$SITE_PATH"
-      - name: Configure the read-only Web workspace
+      - name: Configure the Web workspace
         if: github.ref_name == 'product/quiet-sync'
         env:
           SITE_PATH: ${{ steps.site.outputs.path }}
           FEINOTES_WEB_CLOUDKIT_API_TOKEN: ${{ secrets.FEINOTES_WEB_CLOUDKIT_API_TOKEN }}
+          FEINOTES_WEB_WRITE_RELAY: ${{ vars.FEINOTES_WEB_WRITE_RELAY }}
         run: |
           python3 -B - <<'PY'
           import json
@@ -76,6 +77,11 @@ jobs:
               'zoneName': 'QuietLibraryEdits-v4',
               'apiToken': token,
           }
+          if 'data-cloud-access="production-write"' in (workspace / 'index.html').read_text():
+              relay = os.environ['FEINOTES_WEB_WRITE_RELAY']
+              if relay != 'https://feinotes-web-upload.xohozu.workers.dev/upload':
+                  raise SystemExit('The Web editing candidate requires the Fei Notes asset upload relay')
+              config['assetUploadRelay'] = relay
           (workspace / 'config.json').write_text(json.dumps(config) + '\n', encoding='utf-8')
           PY
       - name: Archive public website including app association

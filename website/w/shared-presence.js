@@ -34,12 +34,17 @@ export function createPresencePublisher(now=()=>performance.now()) {
   };
 }
 
-function activity(record, account, note) {
-  const author = record.created?.userRecordName;
+function activity(record, account, note, ownPeer) {
+  const creator=record.created?.userRecordName;
+  const modifier=record.modified?.userRecordName;
+  const privateLibrary=ownPeer!==undefined;
+  const author=privateLibrary?record.recordName:creator;
   const changedAt = record.modified?.timestamp;
   const age = Date.now()-changedAt;
-  if(record.deleted||record.recordType!=='QuietPresence'||!author||author===account||author==='_defaultOwner'
-     ||author!==record.modified?.userRecordName||!Number.isSafeInteger(changedAt)||age>=ttl||age< -ttl)return;
+  if(record.deleted||record.recordType!=='QuietPresence'||!Number.isSafeInteger(changedAt)||age>=ttl||age< -ttl)return;
+  if(privateLibrary){
+    if(author===ownPeer||[creator,modifier].some(user=>user&&user!==account&&user!=='_defaultOwner'))return;
+  }else if(!author||author===account||author==='_defaultOwner'||author!==modifier)return;
   const field = record.fields?.state;
   if(field?.type!=='BYTES'||typeof field.value!=='string'||field.value.length>5464)return;
   try {
@@ -86,17 +91,17 @@ export function createRecordAuthorReader({root,owner,owned,active,readNames}) {
 }
 
 // Only the display name and native selection payload reach the editor.
-export function createPresenceReader({readPage, readShare, available, note, account}) {
+export function createPresenceReader({readPage, readShare, available, note, account, ownPeer}) {
   let cursor, devices=new Map(), members=new Map();
   const aliases=new Map();
   function visible() {
     if(!available())return [];
     const people=new Map(), time=performance.now();
     for(const {author,selection,until} of devices.values()){
-      if(until<=time||!members.has(author))continue;
+      if(until<=time||readShare&&!members.has(author))continue;
       if(!people.has(author)){
         if(!aliases.has(author))aliases.set(author,aliases.size+1);
-        people.set(author,{name:members.get(author),alias:aliases.get(author)});
+        people.set(author,{name:members.get(author)??'',alias:aliases.get(author)});
       }
       if(selection)(people.get(author).selections??=[]).push(selection);
     }
@@ -114,7 +119,7 @@ export function createPresenceReader({readPage, readShare, available, note, acco
             if(!available())return [];
             for(const record of result.records??[]){
               if(!peerName(record.recordName))continue;
-              const active=activity(record,account,note);
+              const active=activity(record,account,note,ownPeer);
               if(active)updated.set(record.recordName,active);
               else updated.delete(record.recordName);
             }
@@ -132,13 +137,13 @@ export function createPresenceReader({readPage, readShare, available, note, acco
         }
       }
       for(const [peer,device] of updated)if(device.until<=performance.now())updated.delete(peer);
-      const share=updated.size?await readShare():null;
+      const share=updated.size?await readShare?.():null;
       if(!available())return [];
       members=new Map((share?.participants??[]).filter(member=>{
         return member?.userIdentity?.userRecordName&&(member.type==='OWNER'||
           member.acceptanceStatus==='ACCEPTED'&&member.permission==='READ_WRITE');
       }).map(member=>[member.userIdentity.userRecordName,displayName(member)]));
-      for(const [peer,device] of updated)if(!members.has(device.author))updated.delete(peer);
+      if(readShare)for(const [peer,device] of updated)if(!members.has(device.author))updated.delete(peer);
       cursor=pending;
       devices=updated;
       return visible();

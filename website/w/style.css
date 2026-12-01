@@ -106,3 +106,11 @@ dialog button:disabled { opacity: .45; cursor: default; }
 #invitation .actions > :is(button, a) { padding-inline: 11px; }
 #invitation-details { overflow-wrap: anywhere; }
 #invitation-status { color: GrayText; }
+
+@media (max-width: 759px) {
+  dialog { padding: 16px 16px 20px; max-height: calc(100dvh - 24px); }
+  dialog .actions { gap: 8px; margin-top: 16px; }
+  dialog button { min-height: 44px; }
+  #invitation-link { font-size: 16px; }
+  #backup-preview .backup-toolbar { flex-wrap: wrap; gap: 4px; padding: 8px; }
+}

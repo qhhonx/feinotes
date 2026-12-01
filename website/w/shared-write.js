@@ -53,7 +53,7 @@ export async function commitSharedEdits({db,zoneID,matchesZone,expectedGeneratio
   };
   const lookup=async name=>{
     checkAvailable();
-    const result=await db.fetchRecords(name,{zoneID,desiredKeys:['note','digest']});
+    const result=await db.fetchRecords(name,{zoneID,desiredKeys:name===retentionFence?['note']:['note','digest','update']});
     checkAvailable();
     const failures=errors(result);
     if(failures.length===1&&matchesCode(failures[0],missing)){assert(!result.records?.length,'Inconsistent record lookup');return null;}
@@ -62,6 +62,8 @@ export async function commitSharedEdits({db,zoneID,matchesZone,expectedGeneratio
     inZone(result.records[0]);
     return result.records[0];
   };
+  const confirmAsset=record=>assert(typeof record?.fields?.update?.value?.downloadURL==='string'&&
+    record.fields.update.value.downloadURL.length>0,'CloudKit edit is missing its asset');
 
   checkAvailable();
   assert(expectedGeneration===null||uuid.test(expectedGeneration),'Missing shared generation');
@@ -88,7 +90,7 @@ export async function commitSharedEdits({db,zoneID,matchesZone,expectedGeneratio
   const fresh=[];
   for(const record of records){
     const existing=await lookup(record.recordName);
-    if(existing)sameEdit(existing,record);
+    if(existing){sameEdit(existing,record);confirmAsset(existing);}
     else fresh.push(record);
   }
   if(!fresh.length)return {uploaded:edits.map(edit=>edit.id),needsRefresh:generation!==expectedGeneration};
@@ -112,7 +114,9 @@ export async function commitSharedEdits({db,zoneID,matchesZone,expectedGeneratio
   inZone(confirmed);
   for(const planned of fresh){
     sameEdit(result.records.find(record=>record.recordName===planned.recordName),planned);
-    sameEdit(await lookup(planned.recordName),planned);
+    const stored=await lookup(planned.recordName);
+    sameEdit(stored,planned);
+    confirmAsset(stored);
   }
   return {uploaded:edits.map(edit=>edit.id),needsRefresh:true};
 }

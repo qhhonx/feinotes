@@ -2,13 +2,14 @@ import {invitationAppURL,invitationFromFragment} from './invitation-link.mjs';
 import * as wasm from './wasm/feinotes.js';
 import {loadWorkspaceEngine} from './workspace-engine.js';
 import {openDatabase,readLibrary,writeLibrary,saveRestoredLibrary,listRestoredLibraries,bytesB64} from './storage.js';
-import {loadCloudKit,createPrivateTransport,isExpiredSession,isProductionLibrary,parseInvitation} from './cloudkit.js';
+import {loadCloudKit,createPrivateTransport,isDevelopmentLibrary,isExpiredSession,isProductionLibrary,parseInvitation,readProductionPilotGrant} from './cloudkit.js';
 import {AppleSignIn} from './cloud-auth.js';
 import {createCloudSessionVault,sessionScope} from './cloud-session.js';
 import {decodeObjectId, encodeObjectLink, personalScope, scopeMatches, sharedScope} from './object-link.js';
 import {BackupValidationError,inspectMacBackup} from './backup-check.js';
 import {createAttachmentPreview,download} from './attachment-preview.js';
 import {createPresencePublisher,createPresenceReader} from './shared-presence.js';
+import {permitsProductionWrite,releaseAssetUploader,releaseUploadEndpoint} from './release-access.js';
 const $=id=>document.getElementById(id);
 for(const dialog of document.querySelectorAll('dialog')){
   dialog.addEventListener('keydown',event=>{
@@ -71,6 +72,7 @@ const englishCloudCopy=new Map([
   ['此浏览器的 iCloud 会话已结束，请重新连接。','This browser’s iCloud session ended. Reconnect to continue.'],
   ['已退出 iCloud。','Signed out of iCloud.'],
   ['暂时无法连接 iCloud，请稍后重试。','Unable to connect to iCloud. Try again later.'],
+  ['iCloud 已连接。此链接对应的文档或文件夹可能已删除、移走，或当前账号没有访问权限。','iCloud is connected. This document or folder may have been removed or moved, or your account may not have access.'],
   ['操作未完成，请重试。','Couldn’t complete the action. Try again.'],
   ['本地保存失败 · 可导出恢复副本','Couldn’t save locally · Export a recovery copy'],
   ['正在保存…','Saving…'],
@@ -104,11 +106,20 @@ let shownOwnedScopes='[]';
 let shownGuestScopes='[]';
 const parameters = new URLSearchParams(location.search);
 const localPreview=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
-const cloudReadOnly=document.documentElement.dataset.cloudAccess==='read-only';
-const lastLibraryKey=cloudReadOnly?'last-library:cloud-read-only':'last-library';
+const cloudLabPreview=location.origin==='https://feinotes-web-mvp.vercel.app'&&location.pathname==='/edit-qa/';
+const developmentWrite=(localPreview||cloudLabPreview)&&document.documentElement.dataset.cloudAccess==='development-write';
+const productionAcceptance=location.pathname==='/w/acceptance/'&&document.documentElement.dataset.cloudAccess==='production-pilot';
+const productionPilot=readProductionPilotGrant(location,document.documentElement.dataset.cloudAccess,
+  {getItem:key=>sessionStorage.getItem(key)});
+const productionWrite=permitsProductionWrite(location,document.documentElement.dataset.cloudAccess);
+let cloudReadOnly=!developmentWrite&&!productionPilot&&!productionWrite;
+const readOnlyLibraryKey='last-library:cloud-read-only';
+const writableLibraryKey='last-library';
+const lastLibraryKey=()=>cloudReadOnly?readOnlyLibraryKey:writableLibraryKey;
 const canEdit=()=>writer&&!restoringAtStartup&&!(cloudReadOnly&&account);
 const demo=localPreview&&parameters.get('demo')==='1';
 const presencePreview=localPreview&&parameters.get('presence-preview')==='1';
+const presenceEnabled=presencePreview||productionWrite||productionPilot?.presence===true;
 const publishPresence=createPresencePublisher();
 let presenceSession;
 const ownedDemo=demo&&parameters.get('owned-preview')==='1';
@@ -155,7 +166,7 @@ const libraryScope = new URL('.',location.href).pathname + (sharedConflictPrevie
 const preferencesKey = 'feinotes:appearance:' + libraryScope + (restoredWorkspace?'restored:'+restoredId:'');
 const sharedReloadKey = 'feinotes:shared-reload:' + libraryScope;
 const cloudSessionKey='feinotes:cloud-session:'+libraryScope;
-const sessionVault=cloudReadOnly&&!demo&&!restoredWorkspace?
+const sessionVault=!demo&&!restoredWorkspace?
   createCloudSessionVault(window.localStorage,navigator.locks,cloudSessionKey):null;
 let cloudSessionId;
 const sharedRoutePattern=/^web-shared:[a-f0-9]{64}:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -183,7 +194,7 @@ function demoPresence({note,route},available){
 }
 function pollPresence(){
   if(!ready||restoredWorkspace||document.hidden||!navigator.onLine||!demo&&!transport?.presenceReader){clearPresence();return;}
-  const raw=wasm.active_shared_presence();
+  const raw=activePresence();
   if(!raw){clearPresence();return;}
   if(presenceSession?.raw!==raw||presenceSession.cloud!==transport){
     clearPresence();
@@ -191,14 +202,14 @@ function pollPresence(){
     const session={raw,cloud:transport,route:context.route, retryAfter:0};
     presenceSession=session;
     const active=()=>presenceSession===session&&session.cloud===transport&&!document.hidden&&navigator.onLine
-      &&wasm.active_shared_presence()===raw;
+      &&activePresence()===raw;
     session.active=active;
     session.reader=demo?demoPresence(context,active):transport.presenceReader(context,account,active);
     session.write=transport?.presenceWriter?.(context,account,()=>active()&&document.hasFocus()&&
-      !!wasm.shared_editing_presence(session.route));
+      !!wasm.editing_presence(session.route));
   }
   const session=presenceSession;
-  if(session.write)void publishPresence(session.write,document.hasFocus()?wasm.shared_editing_presence(session.route):null);
+  if(session.write)void publishPresence(session.write,document.hasFocus()?wasm.editing_presence(session.route):null);
   if(!session.reader)return;
   const show=people=>wasm.set_shared_presence(session.route,JSON.stringify(people));
   show(session.reader.visible());
@@ -210,6 +221,9 @@ function pollPresence(){
     if(session.active())show([]);
     session.retryAfter=Date.now()+8000;
   }).finally(()=>{session.pending=false;});
+}
+function activePresence(){
+  return wasm.active_shared_presence()??wasm.active_personal_presence();
 }
 
 function status(text,phase='saved'){
@@ -380,7 +394,7 @@ async function changeAccount(nextAccount,cloud=null,firstPage=null){
         wasm.import_changes(JSON.stringify({edits:firstPage.edits,uploaded:[],cursor:cached.cursor??firstPage.cursor??null}));
         await persist();
       }
-      await writeLibrary(db,lastLibraryKey,JSON.stringify({key,account}));
+      await writeLibrary(db,lastLibraryKey(),JSON.stringify({key,account}));
       transport=cloud;
       if(cloud)reconnectingCloud=false;
       if(!account)status('已保存到此浏览器');
@@ -796,7 +810,7 @@ async function pullPrivateChanges(cloud,active){
     if(!applied)return false;
     if(!page.more){
       const sameDocument=()=>active()&&wasm.active_personal_document()===note;
-      const paths=cloudReadOnly&&note&&sameDocument()?new Set(JSON.parse(wasm.missing_body_asset_paths(note))):null;
+      const paths=note&&sameDocument()?new Set(JSON.parse(wasm.missing_body_asset_paths(note))):null;
       if(paths?.size){
         const {received}=JSON.parse(wasm.export_state());
         const edits=await cloud.readDocumentScope(assetScope,sameDocument,received,paths)
@@ -823,6 +837,19 @@ async function sync({afterCurrent=false}={}){
     if(!await run(()=>active()&&(!writer||persist()))||dirty||!active())return;
     if(!cloudReadOnly)status('同步中…','syncing');
     if(!cloudReadOnly)await cloud.ensureZone(active);
+    // Use the generation from before the pull, so a concurrent Mac change
+    // keeps our edits pending rather than publishing against a new snapshot.
+    let privateGeneration;
+    let privateGenerationError;
+    if(cloud.privateGeneration){
+      try{privateGeneration=await cloud.privateGeneration(active);}
+      catch(error){
+        if(isExpiredSession(error))throw error;
+        // The generation only gates uploads. A failed lookup must leave
+        // local changes queued without blocking directory reads.
+        privateGenerationError=error;
+      }
+    }
     const previousOwners=wasm.owned_share_roots();
     // Pull before upload so a remote deletion cannot resurrect a note.
     if(!await pullPrivateChanges(cloud,active))return;
@@ -863,23 +890,33 @@ async function sync({afterCurrent=false}={}){
     }
     const snapshot=await run(async()=>{
       if(!active())return null;
-      if(!document.hidden&&wasm.expire_trash(true))await persist();
+      if(!productionPilot&&!document.hidden&&wasm.expire_trash(true))await persist();
       return JSON.parse(wasm.export_state());
     });
     if(!snapshot)return;
-    for(const edit of snapshot.outbox){
-      if(!active())return;
-      if(!wasm.upload_pending(edit.id))continue;
-      setCloudSyncPhase('uploading');
-      const uploaded=await cloud.upload(edit,active);
-      if(!active())return;
-      const saved=await run(async()=>{
-        if(!active())return false;
-        const now=JSON.parse(wasm.export_state());
-        wasm.import_changes(JSON.stringify({edits:[],uploaded:[uploaded],cursor:now.cursor}));
-        return persist();
-      });
-      if(!saved)return;
+    const acknowledge=uploaded=>run(async()=>{
+      if(!active())return false;
+      const now=JSON.parse(wasm.export_state());
+      wasm.import_changes(JSON.stringify({edits:[],uploaded,cursor:now.cursor}));
+      return persist();
+    });
+    if(cloud.writePrivate){
+      const pending=snapshot.outbox.filter(edit=>wasm.upload_pending(edit.id)).slice(0,20);
+      if(pending.length){
+        if(privateGenerationError)throw privateGenerationError;
+        setCloudSyncPhase('uploading');
+        const {uploaded,needsRefresh}=await cloud.writePrivate(pending,privateGeneration,active);
+        if(!active()||(uploaded.length&&!await acknowledge(uploaded)))return;
+        if(needsRefresh&&uploaded.length)syncRequested=true;
+      }
+    }else{
+      for(const edit of snapshot.outbox){
+        if(!active())return;
+        if(!wasm.upload_pending(edit.id))continue;
+        setCloudSyncPhase('uploading');
+        const uploaded=await cloud.upload(edit,active);
+        if(!await acknowledge([uploaded]))return;
+      }
     }
     if(sharedFailure)throw sharedFailure;
     if(active()){
@@ -908,6 +945,8 @@ async function sync({afterCurrent=false}={}){
       const quota=[e?.ckErrorCode,e?.serverErrorCode].includes('QUOTA_EXCEEDED');
       setCloudSyncPhase(e?.localSaveFailed?'local-save-failed':quota?'quota':'retry');
       fail(e);
+      if(objectDirectoryPending===cloud&&pendingObject&&$('object-link').open)
+        objectStatus('暂时无法同步目录，请重试。');
       if(!cloudReadOnly&&!e?.localSaveFailed&&!dirty)status('同步未完成 · 已保存在此浏览器','attention');
     }
   }}
@@ -922,6 +961,35 @@ function syncNow(){
   void sync({afterCurrent:true});
   if(transport)void refreshShared();
 }
+function developmentAssetUploader(profile){
+  const endpoints={
+    personal:'https://feinotes-personal-relay-qa-20261129.xohozu.workers.dev/upload',
+    shared:'https://feinotes-share-relay-qa-20261129.xohozu.workers.dev/upload',
+  };
+  return (ticket, body)=>{
+    const kind=ticket.searchParams.get('z')===profile.zoneName?'personal':'shared';
+    const capability=sessionStorage.getItem('feinotes:cloudlab-upload:'+kind);
+    if(!/^[a-f0-9]{64}$/.test(capability??''))throw new Error('测试附件上传授权已失效');
+    return fetch(endpoints[kind],{
+      method:'POST',body,headers:{
+        Authorization:'Bearer '+capability,
+        'Content-Type':'application/octet-stream',
+        'X-Fei-Upload-Url':ticket.href,
+      },
+      credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000),
+    });
+  };
+}
+function productionAssetUploader(ticket,body){
+  return fetch('https://feinotes-production-write-qa-20261129.xohozu.workers.dev/upload',{
+    method:'POST',body,headers:{
+      Authorization:'Bearer '+productionPilot.capability,
+      'Content-Type':'application/octet-stream',
+      'X-Fei-Upload-Url':ticket.href,
+    },
+    credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(40000),
+  });
+}
 function setupCloud({restoreOnly=false}={}){
   if(transport)return Promise.resolve();
   if(authorization)return authorization.prepare();
@@ -930,15 +998,22 @@ function setupCloud({restoreOnly=false}={}){
   setupPromise=(async()=>{
     const [CloudKit,profile]=await Promise.all([
       loadCloudKit(),
-      fetch('./config.json',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(12000)}).then(async response=>{
+      fetch(productionAcceptance?'../config.json':'./config.json',
+        {cache:'no-store',redirect:'error',signal:AbortSignal.timeout(12000)}).then(async response=>{
         if(!response.ok)throw new Error('尚未配置 CloudKit Web 授权');
         const value=await response.json();
-        if(!isProductionLibrary(value)||location.origin!=='https://feinotes.app')throw new Error('CloudKit Web 配置无效');
+        const valid=developmentWrite?isDevelopmentLibrary(value):
+          location.origin==='https://feinotes.app'&&isProductionLibrary(value);
+        if(!valid)throw new Error('CloudKit Web 配置无效');
         return value;
       }),
     ]);
     if(generation!==authGeneration)return;
     config=profile;
+    // config.json is outside the offline shell. During a rollback it can
+    // disable cloud editing even when Chrome still has the editable HTML.
+    const releaseWrite=productionWrite&&profile.assetUploadRelay===releaseUploadEndpoint;
+    if(productionWrite)cloudReadOnly=!releaseWrite;
     const saved=sessionVault?.read();
     const scope=sessionScope(config);
     const active=()=>generation===authGeneration;
@@ -949,8 +1024,11 @@ function setupCloud({restoreOnly=false}={}){
         {readShared:true,previewInvitations:invitationPreview,previewLeaveShares:config.previewLeaveShares===true,
           allowInvitationAcceptance:canAcceptInvitation,
           previewPresence:presencePreview,previewPresenceWrites:config.previewPresenceWrites===true,
-          previewSharedWrites:false,lazyBodies:true,readOnly:cloudReadOnly,
-          sessionRequest:browserSession?.request});
+          previewSharedWrites:productionPilot?.sharedZones?.length>0||(developmentWrite&&config.previewSharedWrites===true),
+          lazyBodies:true,readOnly:cloudReadOnly,
+          sessionRequest:browserSession?.request, productionPilot,productionWrite:releaseWrite,
+          uploadAsset:productionPilot?productionAssetUploader:releaseWrite?releaseAssetUploader(config):
+            developmentWrite?developmentAssetUploader(config):undefined});
       if(entry.owner)cloud.owner=entry.owner;
       let firstPage;
       try{firstPage=await cloud.changes(null,{bootstrap:true,scopes:[catalogueScope]});}
@@ -960,6 +1038,8 @@ function setupCloud({restoreOnly=false}={}){
         throw error;
       }
       if(!active())return;
+      if(productionPilot&&!await cloud.bindProductionPilotAccount(firstPage.owner))
+        throw new Error('请使用指定的 Apple 账号验收');
       if(browserSession){
         const remembered=await browserSession.remember(firstPage.owner);
         if(!active())return;
@@ -1019,7 +1099,7 @@ function openAccount(){
   if(navigator.onLine)setupCloud().catch(()=>showConnection('暂时无法连接 iCloud，请稍后重试。'));
 }
 function objectStatus(text,canSignIn=false){
-  $('object-link-status').textContent=text;
+  $('object-link-status').textContent=cloudText(text);
   $('object-link-sign-in').hidden=!canSignIn;
   $('object-link-retry').hidden=!transport;
   if(!$('object-link').open&&!$('settings').open)$('object-link').showModal();
@@ -1032,7 +1112,7 @@ async function openPendingObject(){
     objectStatus('登录 iCloud 后继续打开原文档或文件夹。',true);
     return;
   }
-  if(objectDirectoryPending===cloud){
+  if(target.kind===1&&objectDirectoryPending===cloud){
     objectStatus('正在同步目录，完成后继续打开。');
     void sync();
     return;
@@ -1041,6 +1121,7 @@ async function openPendingObject(){
   objectStatus('正在查找原文档或文件夹…');
   try{
     let opened=false;
+    let waitingForOwnedDirectory=false;
     if(target.kind===1){
       const range=await personalScope(owner,config.zoneName);
       if(!current())return;
@@ -1048,8 +1129,11 @@ async function openPendingObject(){
     }else{
       while(sharedTask){await sharedTask;if(!current())return;}
       const work=(async()=>{
+        // An accepted share has its own CloudKit directory. Only an owner
+        // link needs the personal catalogue to discover the shared root.
+        const personalDirectoryPending=objectDirectoryPending===cloud;
         const [owned,joined]=await Promise.all([
-          cloud.ownedShareScopes(JSON.parse(wasm.owned_share_roots()),owner),
+          personalDirectoryPending?[]:cloud.ownedShareScopes(JSON.parse(wasm.owned_share_roots()),owner),
           cloud.acceptedShareScopes(),
         ]);
         if(!current())return;
@@ -1066,13 +1150,17 @@ async function openPendingObject(){
       const task=work.catch(()=>{});
       sharedTask=task;
       try{await work;}finally{if(sharedTask===task)sharedTask=null;}
+      waitingForOwnedDirectory=!opened&&objectDirectoryPending===cloud;
     }
     if(!current())return;
     if(opened){
       pendingObject=null;
       $('object-link').close();
       void refreshShared({validateOnly:true});
-    }else objectStatus('找不到此对象，或当前账号没有访问权限。请确认账号和同步状态。',true);
+    }else if(waitingForOwnedDirectory){
+      objectStatus('正在同步目录，完成后继续打开。');
+      void sync();
+    }else objectStatus('iCloud 已连接。此链接对应的文档或文件夹可能已删除、移走，或当前账号没有访问权限。');
   }catch(error){
     if(!current())return;
     if(isExpiredSession(error))requireSignIn('Apple 会话已失效，请重新登录。');
@@ -1967,6 +2055,10 @@ window.addEventListener('feinotes',({detail:{type,data}})=>{
       void Promise.resolve(restoring).finally(()=>{
         restoringAtStartup=false;
         wasm.set_write_access(canEdit());
+        if(productionWrite&&transport?.writeShare){
+          wasm.set_shared_write_preview(canEdit());
+          if(!pendingObject&&!$('invitation').open)void refreshShared();
+        }
         if(!transport&&!account){
           status(navigator.onLine?'已保存到此浏览器':'离线 · 已保存到此浏览器',navigator.onLine?'saved':'offline');
           if(!writer)message('文档库已在另一个标签页打开。此标签页可以查看文档。');
@@ -2155,7 +2247,7 @@ window.addEventListener('beforeunload',event=>{
 });
 window.addEventListener('pagehide',rememberSharedOnReload);
 setInterval(checkVisible,15000);
-if(presencePreview){
+if(presenceEnabled){
   document.addEventListener('visibilitychange',pollPresence);
   window.addEventListener('focus',pollPresence);
   window.addEventListener('blur',()=>{void publishPresence(null,null);});
@@ -2173,11 +2265,16 @@ try{
     restoredLibraryTitle=recovery.title;
     updateTabTitle();
   }else{
-    const last=demo?'':await readLibrary(db,lastLibraryKey);
+    const last=demo?'':await readLibrary(db,lastLibraryKey());
     if(last){
       const previous=JSON.parse(last);
       reconnectingCloud=!!previous.account;
       if(!cloudReadOnly||!previous.account){key=previous.key;account=previous.account;}
+    }else if(!demo&&location.origin==='https://feinotes.app'&&location.pathname==='/w/'){
+      // Reuse the saved Apple session at a mode change. Never import a snapshot
+      // from the other mode or replace its outbox.
+      const other=await readLibrary(db,cloudReadOnly?writableLibraryKey:readOnlyLibraryKey);
+      if(other)reconnectingCloud=!!JSON.parse(other).account;
     }
   }
   restoringAtStartup=navigator.onLine&&!!sessionVault?.read();
@@ -2208,7 +2305,8 @@ try{
     lastSuccessfulSync=await readSyncTime(key);
     showConnection('请登录 Apple 账号恢复 iCloud 同步。');
   }
-  if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(console.warn);
+  if(!productionAcceptance&&'serviceWorker'in navigator)
+    navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).catch(console.warn);
 }catch(e){
   if($('loading')){
     $('loading').dataset.error='';

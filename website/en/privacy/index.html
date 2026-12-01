@@ -48,6 +48,7 @@
           <section aria-labelledby="en-cloud">
             <h2 id="en-cloud">iCloud sync and sharing</h2>
             <p>When you turn on iCloud, Fei Notes uses Apple’s CloudKit to store documents, attachments, folders, and change records in your private iCloud database. An iCloud account identifier keeps each account’s library separate. Device names, online status, and collaborators’ cursor and selection information also sync through CloudKit.</p>
+            <p>When you sync edits from the web app, the Fei Notes upload service on Cloudflare forwards attachments and document changes to Apple and returns the upload receipt. The upload service does not retain a copy of the content or receive your Apple sign-in session.</p>
             <p>When you invite someone, the Apple Account email you enter is sent to CloudKit to find the recipient. They can access the shared document and its attachments with the permissions you grant. Other documents and settings stay in their respective libraries.</p>
             <p>The TestFlight beta includes cloud features without a trial or subscription. In the App Store version, starting a trial saves its start date in your private iCloud database. Apple handles subscription payments. Fei Notes uses StoreKit to verify purchases and expiration dates so it can enable cloud features or restore purchases.</p>
           </section>

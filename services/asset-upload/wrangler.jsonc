@@ -1,0 +1,13 @@
+{
+  "name":"feinotes-web-upload",
+  "main":"worker.mjs",
+  "compatibility_date":"2026-11-29",
+  "workers_dev":true,
+  "preview_urls":false,
+  "vars":{"UPLOAD_ENABLED":"0"},
+  "ratelimits":[
+    {"name":"CLIENT_LIMIT","namespace_id":"48101","simple":{"limit":120,"period":60}},
+    {"name":"RELAY_LIMIT","namespace_id":"48102","simple":{"limit":600,"period":60}}
+  ],
+  "observability":{"enabled":false}
+}
