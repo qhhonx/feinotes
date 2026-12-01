@@ -7,9 +7,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::{ffi::OsStrExt, fs::{DirBuilderExt, OpenOptionsExt}};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -58,14 +57,22 @@ fn install(browser_support: &Path) -> Result<()> {
 }
 
 fn install_default() -> Result<bool> {
-    let Some(home) = dirs::home_dir() else { return Ok(false) };
-    let path = home.join(CHROME_SUPPORT_HINT.trim_start_matches("~/"));
-    match fs::create_dir_all(&path).map_err(anyhow::Error::from).and_then(|()| install(&path)) {
+    let Some(path) = dirs::home_dir().and_then(|home| default_chrome_support(&home)) else { return Ok(false) };
+    match install(&path) {
         Ok(()) => Ok(true),
         Err(error) if error.downcast_ref::<io::Error>().is_some_and(|error|
             matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied)) => Ok(false),
         Err(error) => Err(error),
     }
+}
+
+fn default_chrome_support(home: &Path) -> Option<PathBuf> {
+    // A sandbox home is writable, but Chrome never reads host registrations
+    // there. Ask for its real data folder through the existing system picker.
+    if home.file_name().is_some_and(|name| name == "Data")
+        && home.parent().and_then(Path::parent).is_some_and(|path| path.ends_with("Library/Containers")) { return None; }
+    let path = home.join(CHROME_SUPPORT_HINT.trim_start_matches("~/"));
+    path.is_dir().then_some(path)
 }
 
 fn chrome_application() -> *mut objc::runtime::Object {
@@ -149,7 +156,7 @@ pub(crate) fn show_install_guide(parent: &gpui::Window, cx: &mut gpui::App) -> R
         cx.new(|cx| {
             let mut guide = InstallGuide {
                 extension, connection: Connection::Preparing, chrome_icon: None, opening: None,
-                browser_error: None, extensions_opened: false, step: GuideStep::DeveloperMode, manual: false, copied: false,
+                browser_error: None, chrome_opened: false, extensions_copied: false, step: GuideStep::DeveloperMode, manual: false, copied: false,
             };
             guide.prepare_connection(crate::devtools::take_pick().and_then(|paths| paths.into_iter().next()), cx);
             guide
@@ -173,7 +180,8 @@ struct InstallGuide {
     chrome_icon: Option<gpui::ImageSource>,
     opening: Option<ChromePage>,
     browser_error: Option<ChromePage>,
-    extensions_opened: bool,
+    chrome_opened: bool,
+    extensions_copied: bool,
     step: GuideStep,
     manual: bool,
     copied: bool,
@@ -249,8 +257,13 @@ impl InstallGuide {
             let opened = cx.background_executor().spawn(async move { open_chrome_page(page) }).await;
             let _ = this.update(cx, |guide, cx| {
                 guide.opening = None;
-                if opened.is_ok() { guide.extensions_opened = page == ChromePage::Extensions; }
-                else { guide.browser_error = Some(page); }
+                match opened {
+                    Ok(()) => guide.chrome_opened = page == ChromePage::Extensions,
+                    Err(error) => {
+                        log::warn!("Could not open the clipper setup page in Chrome: {error}");
+                        guide.browser_error = Some(page);
+                    }
+                }
                 cx.notify();
             });
         }).detach();
@@ -319,7 +332,7 @@ impl InstallGuide {
             .child(icon("grip-vertical", 17., muted).flex_none())
             .on_drag(self.extension.clone(), move |_, _, _, cx| {
                 let _ = view.update(cx, |guide, cx| {
-                    if !guide.extensions_opened { guide.open_chrome(ChromePage::Extensions, cx); }
+                    if !guide.chrome_opened { guide.open_chrome(ChromePage::Extensions, cx); }
                 });
                 cx.new(|_| Empty)
             })
@@ -330,12 +343,21 @@ impl InstallGuide {
         let loading = self.step == GuideStep::Load;
         let trying = self.step == GuideStep::Sample;
         let browser = div().flex().flex_wrap().gap(px(8.))
-            .child(guide_button("clipper-open-chrome", configuring && !self.extensions_opened)
+            .child(guide_button("clipper-open-chrome", configuring && !self.chrome_opened)
                 .disabled(self.opening.is_some())
                 .label(if self.opening == Some(ChromePage::Extensions) { tr("正在打开…", "Opening…") }
-                    else { tr("打开 Chrome 扩展页", "Open Chrome Extensions") })
+                    else { tr("打开 Chrome", "Open Chrome") })
                 .on_click(cx.listener(|guide, _, _, cx| guide.open_chrome(ChromePage::Extensions, cx))))
-            .when(configuring, |d| d.child(guide_button("clipper-confirm-dev-mode", self.extensions_opened)
+            .child(guide_button("clipper-copy-extensions-url", configuring && self.chrome_opened)
+                .icon(if self.extensions_copied { "check" } else { "copy" })
+                .label(if self.extensions_copied { tr("地址已复制", "Address copied") }
+                    else { tr("复制扩展页地址", "Copy extensions address") })
+                .on_click(cx.listener(|guide, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string("chrome://extensions/".into()));
+                    guide.extensions_copied = true;
+                    cx.notify();
+                })))
+            .when(configuring, |d| d.child(guide_button("clipper-confirm-dev-mode", self.chrome_opened)
                 .label(tr("开发者模式已开启", "Developer mode is on"))
                 .on_click(cx.listener(|guide, _, _, cx| guide.confirm_step(GuideStep::DeveloperMode, cx)))));
         let load = div().flex().flex_col().gap(px(8.)).child(folder)
@@ -370,8 +392,8 @@ impl InstallGuide {
         div().flex().flex_col().gap(px(10.))
             .child(panel(GuideStep::DeveloperMode, "1", tr("开启开发者模式", "Turn on Developer Mode"),
                 if self.browser_error == Some(ChromePage::Extensions) {
-                    tr("请在 Chrome 地址栏输入 chrome://extensions。", "Enter chrome://extensions in Chrome’s address bar.")
-                } else { tr("打开扩展页，开启 Chrome 窗口右上角的「开发者模式」。", "Open Extensions and turn on Developer mode in the top-right corner.") },
+                    tr("请先打开 Chrome，再把扩展页地址粘贴到地址栏。", "Open Chrome, then paste the extensions address into its address bar.")
+                } else { tr("打开 Chrome，把扩展页地址粘贴到地址栏，再开启右上角的「开发者模式」。", "Open Chrome, paste the extensions address into its address bar, then turn on Developer mode at the top right.") },
                 browser.into_any_element()))
             .child(panel(GuideStep::Load, "2", tr("加载飞记剪存", "Load Fei Notes Clipper"),
                 tr("把文件夹拖到 Chrome 扩展页的空白处。看到「飞记剪存」后，点「扩展已加载」。",
@@ -425,11 +447,51 @@ fn register(browser_support: &Path, bundle: &Path, extension: &Path, inbox: &Pat
 }
 
 fn open_chrome_page(page: ChromePage) -> Result<()> {
-    let url = match page { ChromePage::Extensions => "chrome://extensions/", ChromePage::Sample => "https://example.com/" };
-    ensure!(Command::new("/usr/bin/open").arg("-b").arg(std::ffi::OsStr::from_bytes(CHROME_BUNDLE.to_bytes()))
-        .arg(url).status()?.success(),
-        "Google Chrome could not be opened");
-    Ok(())
+    // Sandboxed callers may only deliver schemes the target app declares.
+    // Chrome does not declare chrome:, so the guide copies that address.
+    let url = match page { ChromePage::Extensions => None, ChromePage::Sample => Some("https://example.com/") };
+    open_application_url(url, None)
+}
+
+fn open_application_url(url: Option<&str>, bundle: Option<&Path>) -> Result<()> {
+    use objc::{class, msg_send, runtime::Object, sel, sel_impl};
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    // Keep the request in the signed app's sandbox context, rather than
+    // launching /usr/bin/open and mistaking its exit status for delivery.
+    objc::rc::autoreleasepool(|| unsafe {
+        let app = if let Some(bundle) = bundle {
+            let path = std::ffi::CString::new(bundle.to_str().context("Unsupported application path")?)?;
+            let path: *mut Object = msg_send![class!(NSString), stringWithUTF8String: path.as_ptr()];
+            msg_send![class!(NSURL), fileURLWithPath: path]
+        } else { chrome_application() };
+        ensure!(!app.is_null(), "Application is not installed");
+        let workspace: *mut Object = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let configuration: *mut Object = msg_send![class!(NSWorkspaceOpenConfiguration), configuration];
+        let callback = block2::RcBlock::new(move |app: *mut objc2::runtime::AnyObject, error: *mut objc2::runtime::AnyObject| {
+            let result = if !error.is_null() {
+                let error = error.cast::<Object>();
+                let code: isize = msg_send![error, code];
+                let description: *mut Object = msg_send![error, description];
+                let text: *const std::ffi::c_char = msg_send![description, UTF8String];
+                let detail = if text.is_null() { String::new() } else { std::ffi::CStr::from_ptr(text).to_string_lossy().into_owned() };
+                Err(anyhow::anyhow!("Application launch failed (code {code}): {detail}"))
+            } else if app.is_null() { Err(anyhow::anyhow!("Application did not accept the launch request")) }
+            else { Ok(()) };
+            let _ = send.send(result);
+        });
+        let handler = std::ptr::from_ref(&*callback).cast::<Object>();
+        if let Some(url) = url {
+            let string: *mut Object = msg_send![class!(NSString), stringWithUTF8String: std::ffi::CString::new(url)?.as_ptr()];
+            let url: *mut Object = msg_send![class!(NSURL), URLWithString: string];
+            ensure!(!url.is_null(), "Invalid application URL");
+            let urls: *mut Object = msg_send![class!(NSArray), arrayWithObject: url];
+            let _: () = msg_send![workspace, openURLs: urls withApplicationAtURL: app configuration: configuration completionHandler: handler];
+        } else {
+            let _: () = msg_send![workspace, openApplicationAtURL: app configuration: configuration completionHandler: handler];
+        }
+        Ok::<_, anyhow::Error>(())
+    })?;
+    receive.recv_timeout(Duration::from_secs(15)).context("Application launch did not complete")?
 }
 
 fn read_clip(input: &mut impl Read) -> Result<Option<Vec<u8>>> {
@@ -451,9 +513,7 @@ fn deliver(bundle: &Path, inbox: &Path, bytes: &[u8]) -> Result<Value> {
     let receipt = path.with_extension("receipt");
     publish(&path, bytes, 0o600)?;
     let result = (|| {
-        let opened = Command::new("/usr/bin/open").arg("-a").arg(bundle)
-            .arg(format!("feinotes://clip/{id}")).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
-        ensure!(opened.success(), "Fei Notes could not be opened");
+        open_application_url(Some(&format!("feinotes://clip/{id}")), Some(bundle))?;
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
             match File::open(&receipt) {
@@ -494,6 +554,21 @@ pub(crate) fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_registration_never_creates_a_phantom_chrome_profile() -> Result<()> {
+        let work = std::env::temp_dir().join(format!("fei-clipper-home-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&work)?;
+        assert_eq!(default_chrome_support(&work), None);
+        let chrome = work.join("Library/Application Support/Google/Chrome");
+        fs::create_dir_all(&chrome)?;
+        assert_eq!(default_chrome_support(&work), Some(chrome));
+        let sandbox = work.join("Library/Containers/app.feinotes.mac/Data");
+        fs::create_dir_all(sandbox.join("Library/Application Support/Google/Chrome"))?;
+        assert_eq!(default_chrome_support(&sandbox), None);
+        fs::remove_dir_all(work)?;
+        Ok(())
+    }
 
     #[test]
     fn registration_is_scoped_to_the_bundled_extension() -> Result<()> {

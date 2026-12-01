@@ -10,17 +10,17 @@ Install the pinned Rust toolchain, Xcode, and Python 3.9 or later. From the repo
 python3 -B extensions/fei-notes-clipper/host/build-preview.py
 ```
 
-Open the generated Fei Notes Clipper Preview.app and go to Settings → Web Clipper → Install Web Clipper. The in-app setup guide stays visible as you switch to Chrome. Open Chrome Extensions, turn on Developer mode, and confirm the step in the guide. Drag the folder from Fei Notes onto Chrome’s Extensions page, or use Load unpacked with the copied path. Confirm when the extension appears in Chrome, then open the sample page from the guide and save your first article. The clipper popup links to the browser’s shortcut settings and also offers a sample page when the active tab cannot be clipped.
+Open the generated Fei Notes Clipper Preview.app and go to Settings → Web Clipper → Install Web Clipper. The in-app setup guide stays visible as you switch to Chrome. Use Open Chrome and Copy extensions address, paste the address into Chrome’s address bar, turn on Developer mode, and confirm the step in the guide. macOS sandbox rules prevent an app from delivering `chrome://extensions/` directly to Chrome because Chrome does not declare that URL scheme; the guide does not request Automation permission. Drag the folder from Fei Notes onto Chrome’s Extensions page, or use Load unpacked with the copied path. Confirm when the extension appears in Chrome, then open the sample page from the guide and save your first article. The clipper popup links to the browser’s shortcut settings and also offers a sample page when the active tab cannot be clipped.
 
 The preview and macOS release builder both stage the runtime files under `Contents/Resources/FeiNotesClipper` before signing. The preview reads its version from the extension manifest. Release packaging uses the Mac release version for the bundled extension. Both pin the public manifest key and use the bundled extension's messaging host. Reload the Chrome extension when updating the app in place. Reconnect and load it from the new path if the app moves.
 
-The guide registers the native host in Chrome’s default data directory. If the default setup cannot finish, the guide offers a folder picker and the default path. If Chrome is absent, the same window offers the Chrome download and lets the user check again.
+The guide registers the native host in Chrome’s existing data directory. Sandboxed builds ask the user to select Chrome’s real data folder with the system picker; a writable `Google/Chrome` directory inside the app container is not a Chrome profile and must never count as a successful installation. The guide offers the default path for the picker. If Chrome is absent, the same window offers the Chrome download and lets the user check again.
 
 For iterative extension development, load the source directory and run `zsh extensions/fei-notes-clipper/host/install.sh --preview <preview-directory> --id <extension-id>`. The source extension keeps its development host and can be tested in Edge with `--browser edge` and `edge://extensions`.
 
 ## Architecture and privacy
 
-The Chromium popup, context menu and shortcuts go through the same service worker. Full-page, selection and element-picker capture use the current page's already-rendered DOM. The worker sends the mode, title, source URL and HTML to the native host. The packaged host runs as a command of the native app executable, stages a local payload, and opens that app with `feinotes://clip/<uuid>`. The app imports into the personal library and acknowledges the persisted result. The worker shows success upon that acknowledgement.
+The Chromium popup, context menu and shortcuts go through the same service worker. Full-page, selection and element-picker capture use the current page's already-rendered DOM. The worker sends the mode, title, source URL and HTML to the native host. The packaged host runs as a command of the native app executable, stages a local payload, and opens that app with `feinotes://clip/<uuid>`. Chrome setup and clip delivery use `NSWorkspace` in the signed process rather than a sandboxed `/usr/bin/open` subprocess, and wait for its launch completion. The app imports into the personal library and acknowledges the persisted result. The worker shows success upon that acknowledgement; writing a host manifest or accepting a launch request alone does not verify clipping.
 
 The user's clip destination and default inbox live in local library settings as folder IDs. The inbox is an ordinary folder created when needed. Folder metadata carries the clipper icon marker through normal library sync. The active destination uses the standard folder outline with a scissors mark and inherits the regular folder color and selection styling.
 
@@ -73,6 +73,7 @@ python3 -B extensions/fei-notes-clipper/tests/test_host.py
 cargo test --locked -p fdl_core --lib web_clip
 cargo test --locked -p fdl_core --lib paste
 cargo test --locked --bin quiet_md --features cloudkit-sync web_clip
+cargo test --locked --bin quiet_md --features cloudkit-sync clipper_host
 python3 -m http.server 8765 --bind 127.0.0.1 --directory extensions/fei-notes-clipper
 ```
 
