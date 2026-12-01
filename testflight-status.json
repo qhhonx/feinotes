@@ -23,14 +23,9 @@
     "IOS": {
       "state": "available",
       "url": "https://testflight.apple.com/join/NdcXugMy",
-      "version": "1.2.0",
-      "build": "1042",
-      "pending": {
-        "state": "review",
-        "version": "1.2.1",
-        "build": "1046"
-      }
+      "version": "1.2.1",
+      "build": "1046"
     }
   },
-  "updatedAt": "2026-12-01T16:39:20.708888+00:00"
+  "updatedAt": "2026-12-01T21:01:35.315686+00:00"
 }
