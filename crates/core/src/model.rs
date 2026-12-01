@@ -1022,8 +1022,22 @@ impl Block {
     }
 }
 
+/// Stable identifiers shared by the file format, sync and the theme pickers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DocumentTheme { Feishu, Notes, Craft, Notion, Obsidian }
+
+impl DocumentTheme {
+    pub const ALL: [Self; 5] = [Self::Feishu, Self::Notes, Self::Craft, Self::Notion, Self::Obsidian];
+    pub fn id(self) -> &'static str {
+        match self { Self::Feishu => "feishu", Self::Notes => "notes", Self::Craft => "craft", Self::Notion => "notion", Self::Obsidian => "obsidian" }
+    }
+    pub fn parse(id: &str) -> Option<Self> { Self::ALL.into_iter().find(|theme| theme.id() == id) }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Document {
+    pub theme: Option<DocumentTheme>,
     pub title: RichText,
     /// 文档图标: an emoji shown before the title (file-level, not undone).
     pub icon: Option<String>,
@@ -1043,6 +1057,7 @@ impl Default for Document {
     fn default() -> Self {
         Document {
             title: RichText::default(),
+            theme: None,
             icon: None,
             cover: None,
             blocks: vec![Block::text("")],
@@ -1085,6 +1100,7 @@ impl Document {
     /// A fresh, untouched document: no title and a single empty paragraph.
     pub fn is_blank(&self) -> bool {
         self.title.is_empty()
+            && self.theme.is_none()
             && self.icon.is_none()
             && self.cover.is_none()
             && matches!(self.blocks.as_slice(), [b] if matches!(b.kind, BlockKind::Text) && b.text.is_empty() && b.children.is_empty())

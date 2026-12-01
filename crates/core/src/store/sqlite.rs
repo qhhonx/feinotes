@@ -1096,6 +1096,27 @@ mod tests {
     }
 
     #[test]
+    fn document_theme_is_independent_and_survives_reopening() -> Result<()> {
+        use crate::model::DocumentTheme;
+        let temp = isolated_sqlite("document-theme")?;
+        let mut store = Store::open_sqlite_at(temp.0.clone())?;
+        let mut first = Document::default();
+        let a = store.create_from(&first)?;
+        let b = store.create_from(&Document::default())?;
+        first.theme = Some(DocumentTheme::Craft);
+        store.save(&a, &first)?;
+        drop(store);
+        let mut store = Store::open_sqlite_at(temp.0.clone())?;
+        assert_eq!(store.load(&a)?.theme, Some(DocumentTheme::Craft));
+        assert_eq!(store.load(&b)?.theme, None);
+        first.theme = None;
+        store.save(&a, &first)?;
+        drop(store);
+        assert_eq!(Store::open_sqlite_at(temp.0.clone())?.load(&a)?.theme, None);
+        Ok(())
+    }
+
+    #[test]
     fn sqlite_board_preserves_scene_search_history_trash_and_import_assets() -> Result<()> {
         let temp = isolated_sqlite("board")?;
         let mut store = Store::open_sqlite_at(temp.0.clone())?;

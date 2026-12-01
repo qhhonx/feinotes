@@ -114,6 +114,8 @@ struct FeiNavigationState: Decodable, Equatable, Sendable {
     let shared_session: Bool
     let document_shared: Bool
     let editing_collaborators: [String]
+    let document_theme: String?
+    let document_theme_choices: [[String]]
     let author_highlights: Bool?
     let can_create: Bool
     let can_edit: Bool
@@ -1861,6 +1863,16 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         var groups: [UIMenuElement] = state.board_open ? [] : [search]
         if !editing.isEmpty {
             groups.append(UIMenu(title: label("format"),image: FeiEditorToolbar.menuFormatIcon(compatibleWith: host?.traitCollection),children: editing))
+        }
+        if let current = state.document_theme {
+            let choices = state.document_theme_choices.compactMap { pair -> UIAction? in
+                guard pair.count == 2 else { return nil }
+                let value = pair[0]
+                return UIAction(title: pair[1], state: current == value ? .on : .off) { [weak self] _ in
+                    self?.send("document-theme",value: value,id: id,scope: state.editor_scope)
+                }
+            }
+            groups.append(UIMenu(title: label("document-theme"),image: UIImage(systemName: "paintpalette"),children: choices))
         }
         groups.append(UIMenu(title: label("options"),image: UIImage(systemName: "folder"),children: organization))
         var collaboration: [UIMenuElement] = []

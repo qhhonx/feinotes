@@ -261,6 +261,7 @@ pub struct Editor {
     pub replace_field: Entity<TextField>,
     /// 页宽设置 of this document.
     pub page_width: PageWidth,
+    pub(crate) handoff_theme: Option<crate::model::DocumentTheme>,
     /// Side margins and catalogue state for this frame's pane width.
     pub(super) layout: super::catalogue::PageLayout,
     /// 文档目录 pinned open (per document).
@@ -550,6 +551,7 @@ impl Editor {
             find_field,
             replace_field,
             page_width,
+            handoff_theme: None,
             layout: Default::default(),
             cat_pinned: false,
             sub_pages: vec![],
@@ -750,6 +752,7 @@ impl Editor {
         #[cfg(target_os = "ios")]
         self.reset_touch_selection();
         let board_at = if crate::FEI_NOTES { self.discard_open_board(); None } else { self.open_board_at() };
+        if self.core.doc.theme != core.doc.theme { self.handoff_theme = None; }
         self.core = core.clone();
         self.core.sel = sel;
         self.core.block_sel = None;
@@ -3407,6 +3410,9 @@ fn guard<A: Action, F: Fn(&mut Editor, &A, &mut Window, &mut Context<Editor>) + 
     })
 }
 
+impl Editor {
+    pub(crate) fn displayed_theme(&self) -> Option<crate::model::DocumentTheme> { self.core.doc.theme.or(self.handoff_theme) }
+}
 impl Editor { pub(crate) fn refresh_theme(&mut self) { self.items_key = None; self.menu = None; } }
 
 /// A blank `.sqlite` in the library's assets for a new 数据表 block; its path relative to the library.

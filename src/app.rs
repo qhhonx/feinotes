@@ -3124,7 +3124,10 @@ impl Render for Workspace {
         // surface beside it; a faint shade along the plane's left edge parts
         // the two (no gutter, radius or border).
         // A document sits on its theme's page colour.
-        let page = if self.view == View::Doc { crate::editor_theme::Theme::bg_body() } else { Theme::bg_body() };
+        let page = if self.view == View::Doc {
+            let style = crate::themes::document_style(self.editor.as_ref().and_then(|ed| ed.read(cx).displayed_theme()));
+            crate::themes::with_style(style, crate::editor_theme::Theme::bg_body)
+        } else { Theme::bg_body() };
         // The first listing still running, or fading out (`loading`): its layer over 主页 or a folder's page.
         crate::loading::drawn(cx);
         let load = crate::loading::phase(cx);

@@ -12,6 +12,7 @@ use gpui::{prelude::FluentBuilder, *};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DocSub {
     Width,
+    Theme,
     Download,
 }
 
@@ -48,7 +49,40 @@ pub(crate) fn export_format_label(markdown: bool) -> &'static str {
 
 fn divider() -> MenuSeparator { MenuSeparator::new() }
 
+pub(crate) fn theme_choices() -> Vec<(Option<crate::model::DocumentTheme>, String)> {
+    let mut choices = vec![(None, crate::settings::tr("跟随默认", "Use default").into())];
+    choices.extend(crate::themes::themes().iter().filter_map(|theme| {
+        Some((Some(crate::model::DocumentTheme::parse(&theme.id)?), theme.name().to_owned()))
+    }));
+    choices
+}
+
 impl Workspace {
+    pub(crate) fn can_set_document_theme(&self, cx: &App) -> bool {
+        if !crate::FEI_NOTES || self.view != crate::app::View::Doc || self.preview.is_some()
+            || self.editor.as_ref().is_none_or(|ed| { let ed = ed.read(cx); ed.read_only || ed.board_open() || ed.table_open() })
+        { return false; }
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        if self.library_switching || self.is_shared() && (crate::cloud_sync::shared::editing_paused(&self.store, cx)
+            || !self.sharing_access(cx).is_some_and(crate::cloud_sync::shared::Access::can_write)) { return false; }
+        true
+    }
+
+    pub(crate) fn set_document_theme(&mut self, choice: Option<crate::model::DocumentTheme>, cx: &mut Context<Self>) {
+        if !self.can_set_document_theme(cx) { return; }
+        if let Some(ed) = &self.editor {
+            ed.update(cx, |e, cx| {
+                e.handoff_theme = None;
+                if e.core.set_document_theme(choice) {
+                    cx.emit(crate::editor::view::EditorEvent::Changed);
+                }
+                e.refresh_theme();
+                cx.notify();
+            });
+        }
+        self.close_doc_menu(cx);
+    }
+
     fn close_doc_menu(&mut self, cx: &mut Context<Self>) {
         self.doc_menu = false;
         self.doc_sub = None;
@@ -250,6 +284,7 @@ impl Workspace {
         let (board, board_file) = self.editor.as_ref().map_or((false, false), |e| { let e = e.read(cx); (e.board_open(), e.board_file) });
         let reading = self.reading();
         let on_top = self.on_top;
+        let allow_theme = self.can_set_document_theme(cx);
         let sub = self.doc_sub;
         let hover_sub = |s: Option<DocSub>| {
             cx.listener(move |w: &mut Workspace, hovered: &bool, _, cx| {
@@ -286,6 +321,11 @@ impl Workspace {
                 menu_item("dm-width", "page-width", crate::settings::text("页宽设置"), true, sub == Some(DocSub::Width))
                     .on_hover(hover_sub(Some(DocSub::Width))),
             )
+            .when(allow_theme, |d| d.child(
+                menu_item("dm-theme", "type", crate::settings::tr("文档主题", "Document theme"), true, sub == Some(DocSub::Theme))
+                    .on_hover(hover_sub(Some(DocSub::Theme)))
+                    .on_click(cx.listener(|w, _, _, cx| { w.doc_sub = Some(DocSub::Theme); cx.notify(); })),
+            ))
             .child(divider())
             .child(
                 menu_item("dm-find", "text-search", if editable && !reading { crate::settings::text("查找和替换") } else { crate::settings::tr("查找", "Find") }, false, false)
@@ -510,7 +550,7 @@ impl Workspace {
         // Submenus open to the left, 4px from the menu, level with their item.
         let sub_at = point(right - px(self.doc_menu_w.get().unwrap_or(MENU_W) + 4.), px(0.));
         let item_top = |k: usize, d: usize| f32::from(menu_top) + f32::from(scrolled.offset().y) + item_top(k, d);
-        let extra_rows = usize::from(show_share) + usize::from(show_local_copy);
+        let extra_rows = usize::from(allow_theme) + usize::from(show_share) + usize::from(show_local_copy);
         let hidden_actions = usize::from(!movable || reading) + usize::from(shared && (!editable || reading));
         let record = self.doc_sub_bounds.clone();
         record.set(None);
@@ -522,6 +562,11 @@ impl Workspace {
         let hidden = if board { (2, 2) } else { (0, 0) };
         let sub_el = match sub {
             Some(DocSub::Width) => Some((item_top(0, 0) - PAD, self.width_panel(width, cx).child(recorder()).into_any_element())),
+            Some(DocSub::Theme) if allow_theme => {
+                let panel = self.document_theme_panel(cx).child(recorder());
+                Some((item_top(1, 0) - PAD, panel.into_any_element()))
+            }
+            Some(DocSub::Theme) => None,
             // Align the first export format with its parent row.
             Some(DocSub::Download) => Some((
                 item_top(6 + extra_rows + usize::from(child) - hidden.0 - hidden_actions, 3 - hidden.1) - PAD,
@@ -546,6 +591,15 @@ impl Workspace {
             );
         }
         out
+    }
+
+    fn document_theme_panel(&self, cx: &mut Context<Self>) -> Popover {
+        let current = self.editor.as_ref().and_then(|ed| ed.read(cx).core.doc.theme);
+        Popover::new("dm-theme-menu").menu().min_w(px(150.))
+            .children(theme_choices().into_iter().map(|(choice, title)| {
+                MenuItem::new(choice.map_or("default", |theme| theme.id())).label(title).checked(current == choice)
+                    .on_click(cx.listener(move |w, _, _, cx| w.set_document_theme(choice, cx)))
+            }))
     }
 
     /// 为当前窗口选择合适页宽: 默认 / 较宽 / 全宽 cards. The panel takes its width from its

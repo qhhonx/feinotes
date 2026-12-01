@@ -50,6 +50,7 @@ The PolyForm license applies to these Fei Notes files in this release:
 - `packaging/macos/CloudRestore.swift`, `CloudSync.swift`, `CloudShare.swift`, `CloudTrial.swift`, `CloudSubscription.swift`, `CloudSubscriptionSheet.swift`, `TestFlightInstall.swift`
 - `packaging/macos/apple-release.py`, `run-apple-release.sh`, `test-apple-release.py`, `build-cloud-app.sh`, `build-upstream-preview.py`, `brand-app.sh`, `test-testflight-install.sh`
 - `scripts/check-cloud-sync.sh`, `scripts/fei-release-licenses.py`
+- `website/w/apple-upload-ticket.js`, `website/w/release-access.js`, `services/asset-upload/worker.mjs`
 - `.github/workflows/fei-apple-release.yml`, `.github/workflows/fei-website.yml`, `.github/workflows/fei-beta-status.yml`
 
 These files carry an SPDX identifier. New files inherit MIT unless explicitly added to this list with a matching file notice. Upstream-derived and mixed files retain MIT. Existing third-party licenses and previously granted permissions continue to apply.

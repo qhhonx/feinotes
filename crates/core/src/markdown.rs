@@ -638,7 +638,7 @@ fn walk_names(vault: &Path, hidden: bool) -> Names {
 /// against.
 pub fn parse_file(text: &str, title: &str, base: Option<&Path>) -> Document {
     let text = text.trim_start_matches('\u{feff}');
-    let (_, body) = front_matter(text);
+    let (front, body) = front_matter(text);
     let mut blocks = crate::paste::markdown_to_blocks(body, crate::paste::Off { file: true, alt: true, ..Default::default() });
     if let Some(dir) = base {
         resolve_images(&mut blocks, dir);
@@ -646,7 +646,25 @@ pub fn parse_file(text: &str, title: &str, base: Option<&Path>) -> Document {
     if blocks.is_empty() {
         blocks.push(Block::text(""));
     }
-    Document { title: RichText::plain(title), icon: None, cover: None, blocks }
+    Document { title: RichText::plain(title), theme: file_theme(front), icon: None, cover: None, blocks }
+}
+
+const THEME_KEY: &str = "feinotes-theme:";
+
+fn file_theme(front: &str) -> Option<DocumentTheme> {
+    front.lines().find_map(|line| line.strip_prefix(THEME_KEY)).and_then(|id| DocumentTheme::parse(id.trim()))
+}
+
+/// Only rewrite our own top-level key when the document choice changes.
+fn themed_front(front: &str, theme: Option<DocumentTheme>) -> std::borrow::Cow<'_, str> {
+    if file_theme(front) == theme { return front.into(); }
+    let newline = if front.starts_with("---\r\n") { "\r\n" } else { "\n" };
+    let mut lines = front.split_inclusive('\n');
+    let mut out = lines.next().map(str::to_owned).unwrap_or_else(|| format!("---{newline}"));
+    if let Some(theme) = theme { out.push_str(&format!("{THEME_KEY} {}{newline}", theme.id())); }
+    if front.is_empty() { out.push_str(&format!("---{newline}{newline}")); }
+    else { out.extend(lines.filter(|line| !line.starts_with(THEME_KEY))); }
+    out.into()
 }
 
 /// `doc` written back as a Markdown file, after the file's `front` matter.
@@ -672,6 +690,7 @@ pub fn write_file_with(doc: &Document, front: &str, opts: &Options) -> Export {
         None => canonical,
     };
     // A file opening with a `---` line would read back as front matter.
+    let front = themed_front(front, doc.theme);
     let misread = front.is_empty() && !front_matter(&body).0.is_empty();
     let body = match body.strip_prefix("---\n").filter(|_| misread) { Some(rest) => format!("***\n{rest}"), None => body };
     let text = if body.trim().is_empty() { front.to_string() } else { format!("{front}{body}") };
@@ -1026,6 +1045,23 @@ mod tests {
         assert_eq!(texts(&parse_file("a\n\n&nbsp;\n\nb\n", "t", None)), ["a", "", "b"]);
         assert_eq!(clipboard(None, &doc(&["a", "", "b "]).blocks, Path::new("/")), "a\n\nb\n");
     }
+    #[test]
+    fn document_theme_survives_xml_and_markdown_without_changing_other_front_matter() {
+        let original = "---\r\nowner: someone\r\n---\r\n\r\nHello\n";
+        let mut doc = parse_file(original, "Hello", None);
+        assert_eq!(doc.theme, None);
+        for theme in DocumentTheme::ALL {
+            doc.theme = Some(theme);
+            let xml = crate::docxml::serialize(&doc);
+            assert_eq!(crate::docxml::parse(&xml).unwrap().theme, Some(theme));
+            let text = write_file(&doc, front_matter(original).0, None);
+            assert_eq!(parse_file(&text, "Hello", None).theme, Some(theme));
+            assert_eq!(text.matches(THEME_KEY).count(), 1);
+            doc.theme = None;
+            assert_eq!(write_file(&doc, front_matter(&text).0, None), original);
+        }
+    }
+
     #[test]
     fn front_matter_says_when_a_page_was_made_and_changed() {
         use super::front_matter_times as times;

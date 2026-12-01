@@ -134,7 +134,12 @@ impl TreeWrite<'_> {
 }
 
 fn write_document(doc: &LoroDoc, content: &Document, jitter: u8, fine_tables: bool) -> Result<()> {
-    let header = Document { title: RichText::default(), icon: content.icon.clone(), cover: content.cover.clone(), blocks: vec![] };
+    // Older writers update the header for icons and covers. A separate key
+    // lets them edit either without erasing a newer client's theme choice.
+    let note = doc.get_map("note");
+    if let Some(theme) = content.theme { put(&note, "document_theme", theme.id())?; }
+    else if note.get("document_theme").is_some() { note.delete("document_theme")?; }
+    let header = Document { theme: None, title: RichText::default(), icon: content.icon.clone(), cover: content.cover.clone(), blocks: vec![] };
     put(&doc.get_map("note"), "header", &crate::docxml::serialize_header(&header))?;
     if fine_tables { super::paragraphs::write(doc, TITLE, &content.title)?; }
     else { write_legacy(&doc.get_text("title"), &content.title)?; }
@@ -327,6 +332,7 @@ pub(super) fn project(doc: &LoroDoc) -> Result<(Document, bool)> {
     }
     let header = value(&doc.get_map("note"), "header").context("Missing note header")?;
     let mut target = crate::docxml::parse(&header)?;
+    target.theme = value(&doc.get_map("note"), "document_theme").as_deref().and_then(crate::model::DocumentTheme::parse);
     target.title = super::paragraphs::read(doc, TITLE)?;
     let tree = doc.get_tree("blocks");
     let aliases = table_aliases(doc, &tree)?;
@@ -525,6 +531,29 @@ mod tests {
         let mut doc = docxml::parse(xml)?;
         assign_seed_ids(&mut doc);
         Ok(doc)
+    }
+
+    #[test]
+    fn document_theme_merges_with_an_independent_body_edit_and_resets() -> Result<()> {
+        let base = crate::model::Document::default();
+        let bytes = seed(&base)?;
+        let left = open(&bytes)?;
+        let right = open(&bytes)?;
+        let mut styled = base.clone();
+        styled.theme = Some(crate::model::DocumentTheme::Obsidian);
+        let styled_update = edit(&left, 101, &styled)?.unwrap();
+        let mut typed = base;
+        typed.title = RichText::plain("A concurrent edit");
+        let typed_update = edit(&right, 102, &typed)?.unwrap();
+        left.import(&typed_update)?;
+        right.import(&styled_update)?;
+        typed.theme = styled.theme;
+        assert_eq!(render(&left)?, typed);
+        assert_eq!(render(&right)?, typed);
+        typed.theme = None;
+        right.import(&edit(&left, 101, &typed)?.unwrap())?;
+        assert_eq!(render(&right)?.theme, None);
+        Ok(())
     }
 
     #[test]

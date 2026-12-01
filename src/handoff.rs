@@ -66,10 +66,12 @@ struct DisplayedPosition {
     location: Position,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     authors: Option<AuthorView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    theme: Option<crate::model::DocumentTheme>,
 }
 
 impl From<Position> for DisplayedPosition {
-    fn from(location: Position) -> Self { Self { location, authors: None } }
+    fn from(location: Position) -> Self { Self { location, authors: None, theme: None } }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -268,7 +270,11 @@ impl Outgoing {
         let authors = ws.showing_block_authors().then(|| {
             if ws.reading_document(id) { AuthorView::FromReading } else { AuthorView::FromEditing }
         });
-        let position = Some(DisplayedPosition { location: position, authors });
+        // An explicit choice travels in the revision itself. Only an inherited
+        // appearance needs a session fallback when devices use different defaults.
+        let theme = editor_state.core.doc.theme.is_none().then(|| editor_state.handoff_theme
+            .or_else(|| crate::model::DocumentTheme::parse(&crate::settings::prefs().theme_id()))).flatten();
+        let position = Some(DisplayedPosition { location: position, authors, theme });
         Ok(Activity { version: 1, document: link.url(), library, revision, position, caret, shared_room })
     }
 }
@@ -581,7 +587,7 @@ impl Workspace {
     fn finish_handoff(&mut self, id: &str, activity: &Activity, window: &mut Window, cx: &mut Context<Self>) {
         let local_edit = self.handoff.local_edit;
         self.handoff = Handoff::default();
-        if let Some(DisplayedPosition { location: mut position, authors }) = activity.position
+        if let Some(DisplayedPosition { location: mut position, authors, theme }) = activity.position
             && !local_edit && !self.unsaved && let Some(editor) = self.editor.clone()
             && editor.read(cx).marked.is_none()
         {
@@ -593,7 +599,11 @@ impl Workspace {
             self.hide_block_authors(cx);
             self.apply_handoff_mode(reading, authors.is_none(), window, cx);
             if authors.is_some() { self.restore_block_authors(cx); }
-            let restored = editor.update(cx, |editor, cx| editor.restore_handoff_position(position, window, cx));
+            let restored = editor.update(cx, |editor, cx| {
+                editor.handoff_theme = theme.filter(|theme| editor.core.doc.theme.is_none() && theme.id() != crate::settings::prefs().theme_id());
+                let style = crate::themes::document_style(editor.displayed_theme());
+                crate::themes::with_style(style, || editor.restore_handoff_position(position, window, cx))
+            });
             trace(c"position restored", restored);
             #[cfg(target_os = "ios")]
             if restored == c"editing" {
@@ -758,6 +768,18 @@ mod tests {
         packet.document = Link { kind: Kind::Shared, ..link }.url();
         packet.position.as_mut().unwrap().location = Position::Editing { anchor };
         assert!(Activity::decode(&serde_json::to_string(&packet).unwrap()).is_none());
+    }
+
+    #[test]
+    fn document_theme_is_optional_for_legacy_handoff() {
+        let location = Position::Editing { anchor: Anchor { pos: Pos::new(TITLE, 0), row: 0 } };
+        let mut packet = activity(Revision::Digest(document_digest(&Document::default())), location);
+        let legacy = serde_json::to_string(&packet).unwrap();
+        assert_eq!(Activity::decode(&legacy).unwrap().position.unwrap().theme, None);
+        packet.position.as_mut().unwrap().theme = Some(crate::model::DocumentTheme::Notion);
+        let wire = serde_json::to_value(&packet).unwrap();
+        assert_eq!(serde_json::from_value::<Position>(wire["position"].clone()).unwrap(), location);
+        assert_eq!(Activity::decode(&wire.to_string()), Some(packet));
     }
 
     #[test]

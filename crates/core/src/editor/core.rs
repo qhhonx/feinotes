@@ -435,6 +435,7 @@ pub struct CloudStep<'a> {
 /// The icon is file-level meta, and folding is not undoable:
 /// undo and redo keep both as they are now instead of the snapshot's.
 pub fn keep_outside_history(now: &Document, restored: &mut Document) {
+    restored.theme = now.theme;
     restored.icon = now.icon.clone();
     let mut folded = HashMap::default();
     now.for_each_block(|b| {
@@ -757,6 +758,15 @@ impl Core {
                 before: i.checked_sub(1).and_then(|i| self.undo.get(i)).map(|s| s.sel) })
             .chain(std::iter::once(CloudStep { group: self.cloud_group, body: &self.doc, transfer: self.cloud_transfer,
                 before: self.undo.back().map(|s| s.sel) })).collect()
+    }
+
+    /// Like the document icon, the theme is independent of typing undo.
+    pub fn set_document_theme(&mut self, theme: Option<crate::model::DocumentTheme>) -> bool {
+        if self.doc.theme == theme { return false; }
+        self.doc.theme = theme;
+        self.generation += 1;
+        self.dirty = true;
+        true
     }
 
     /// Put `doc` back outside the edit history (阅读模式 refusing an edit).

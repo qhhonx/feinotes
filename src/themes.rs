@@ -415,11 +415,11 @@ pub const BUNDLED: [(&str, &str); 5] = [
     ("notes", include_str!("../assets/themes/notes.css")),
 ];
 
-const PRODUCT_ORDER: [&str; 5] = ["feishu", "notes", "craft", "notion", "obsidian"];
+const PRODUCT_ORDER: [crate::model::DocumentTheme; 5] = crate::model::DocumentTheme::ALL;
 
 /// The product offers the bundled catalogue; other themes remain on disk.
 pub fn supported_id(id: &str) -> &str {
-    if crate::FEI_NOTES && !PRODUCT_ORDER.contains(&id) { "notes" } else { id }
+    if crate::FEI_NOTES && crate::model::DocumentTheme::parse(id).is_none() { "notes" } else { id }
 }
 
 static THEMES: RwLock<Vec<Theme>> = RwLock::new(Vec::new());
@@ -431,8 +431,27 @@ static PLAIN: LazyLock<Style> = LazyLock::new(|| Style::plain(false));
 static FEISHU_INTERFACE: LazyLock<Style> = LazyLock::new(|| Style::plain(true));
 static NOTES_INTERFACE: LazyLock<Style> = LazyLock::new(|| parse(include_str!("../assets/themes/notes.css"), &[]).expect("bundled Notes style").0);
 
+thread_local! {
+    static DOCUMENT_STYLE: std::cell::Cell<Option<&'static Style>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn scoped_style() -> Option<&'static Style> { DOCUMENT_STYLE.get() }
+
+pub(crate) fn document_style(theme: Option<crate::model::DocumentTheme>) -> Option<&'static Style> {
+    let id = theme?.id();
+    themes().iter().find(|t| t.id == id).map(|t| t.style)
+}
+
+pub(crate) fn with_style<R>(style: Option<&'static Style>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<&'static Style>);
+    impl Drop for Restore { fn drop(&mut self) { DOCUMENT_STYLE.set(self.0); } }
+    let _restore = Restore(DOCUMENT_STYLE.replace(style));
+    f()
+}
+
 /// The theme being drawn.
 pub fn active() -> &'static Style {
+    if let Some(style) = scoped_style() { return style; }
     let p = ACTIVE.load(Ordering::Relaxed);
     if p.is_null() { &PLAIN } else { unsafe { &*p } }
 }
@@ -919,7 +938,7 @@ pub fn load(selected: &str, all: bool, font_source: impl FnOnce() -> Vec<String>
     let mut source = Some(font_source);
     let mut resolve_fonts = || fonts.get_or_init(|| source.take().unwrap()()).as_slice();
     let mut list: Vec<Theme> = vec![];
-    let wanted = |id: &str| all || id == selected || crate::FEI_NOTES && matches!(id, "feishu" | "notes");
+    let wanted = |id: &str| all || id == selected || crate::FEI_NOTES;
     for (id, css) in BUNDLED.iter().copied().filter(|(id, _)| wanted(id)) {
         match parse(css, &[]) {
             Ok(p) => list.push(theme_of(id.into(), css, None, Some(css), p)),
@@ -931,7 +950,7 @@ pub fn load(selected: &str, all: bool, font_source: impl FnOnce() -> Vec<String>
         fdl_core::vfs::read_dir(dir()).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "css")).collect()).unwrap_or_default()
     } else {
         let mut ids = vec![selected];
-        if crate::FEI_NOTES { ids.extend(["feishu", "notes"]); }
+        if crate::FEI_NOTES { ids.extend(PRODUCT_ORDER.map(|theme| theme.id())); }
         ids.sort_unstable();
         ids.dedup();
         ids.into_iter().filter(|id| !id.is_empty() && std::path::Path::new(id).file_name().is_some_and(|n| n == *id))
@@ -953,7 +972,7 @@ pub fn load(selected: &str, all: bool, font_source: impl FnOnce() -> Vec<String>
             Err(e) => errors.push(format!("{file}: {e}")),
         }
     }
-    list.sort_by_key(|t| if crate::FEI_NOTES { PRODUCT_ORDER.iter().position(|id| *id == t.id).unwrap_or(PRODUCT_ORDER.len()) } else { usize::from(t.id != "feishu") });
+    list.sort_by_key(|t| if crate::FEI_NOTES { PRODUCT_ORDER.iter().position(|theme| theme.id() == t.id).unwrap_or(PRODUCT_ORDER.len()) } else { usize::from(t.id != "feishu") });
     if list.is_empty() {
         let (id, css) = BUNDLED[0];
         if let Ok(p) = parse(css, &[]) { list.push(theme_of(id.into(), css, None, Some(css), p)); }

@@ -8,6 +8,12 @@ The product combines Feishu-style block writing and editing with Apple Notes-ins
 
 Appearance has two independent settings. Interface style offers Lark and Notes and supplies sidebar, toolbar, sharing controls and native list colours. Document theme offers Lark, Notes, Craft, Notion and Obsidian in that order and supplies paper and editor presentation. Mac starts with Lark for both settings. iPhone and iPad start with Notes for both. Existing preferences without an interface setting retain the interface that their old theme displayed. Stored Craft, Notion and Obsidian choices and their CSS overrides can be used again. Custom theme files remain on disk.
 
+In an editable document, open the More menu and choose **Document theme** to
+override the appearance default for that document. **Use default** restores
+inheritance. Existing documents inherit the default until a theme is selected.
+The choice is saved with the document and syncs with its edits. Handoff can
+also carry the sender's default appearance for the resumed session.
+
 Color properties and `--token-*` accept `light-dark(light-value, dark-value)`. Single colors retain the automatic dark-appearance conversion. `inherit` preserves the original appearance where supported.
 
 ## Additional properties

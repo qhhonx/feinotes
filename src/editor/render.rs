@@ -1340,7 +1340,7 @@ impl Editor {
         let mut items = vec![Item::Header];
         let mut h = FxHasher::default();
         // Every row re-measures when the text column changes width.
-        let seed = (self.layout.ml.to_bits(), self.layout.mr.to_bits(), self.column_max().map(f32::to_bits), self.img.generation, crate::themes::generation(), &self.sub_pages, self.links.generation, crate::mermaid::generation());
+        let seed = (self.layout.ml.to_bits(), self.layout.mr.to_bits(), self.column_max().map(f32::to_bits), self.img.generation, (crate::themes::generation(), self.displayed_theme()), &self.sub_pages, self.links.generation, crate::mermaid::generation());
         seed.hash(&mut h);
         if cfg!(target_os = "ios") {
             f32::from(viewport_width).to_bits().hash(&mut h);
@@ -2070,6 +2070,31 @@ impl Editor {
     }
 }
 
+// Virtualized rows resolve their metrics during layout and their colors during paint.
+struct ThemedPage { style: Option<&'static crate::themes::Style>, child: AnyElement }
+
+impl Element for ThemedPage {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> { None }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (crate::themes::with_style(self.style, || self.child.request_layout(window, cx)), ())
+    }
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        crate::themes::with_style(self.style, || { self.child.prepaint(window, cx); });
+    }
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        crate::themes::with_style(self.style, || self.child.paint(window, cx));
+    }
+}
+
+#[cfg(target_os = "ios")]
+impl IntoElement for ThemedPage {
+    type Element = Self;
+    fn into_element(self) -> Self { self }
+}
+
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(target_os = "ios")]
@@ -2082,7 +2107,9 @@ impl Render for Editor {
         if self.board_open() || self.table_open() { super::touch::clear_native_scroll_layout(); }
         if self.board_open() { return div().size_full().children(self.board_el()).into_any_element(); }
         if self.table_open() { return div().size_full().children(self.table_el()).into_any_element(); }
-        let el = self.render_editor(window, cx).into_any_element();
+        let style = crate::themes::document_style(self.displayed_theme());
+        let child = crate::themes::with_style(style, || self.render_editor(window, cx).into_any_element());
+        let el = ThemedPage { style, child }.into_any_element();
         crate::devtools::RENDER_NS.fetch_add(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         el
     }

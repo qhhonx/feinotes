@@ -321,6 +321,8 @@ struct NavigationState {
     document_shared: bool,
     editing_collaborators: Vec<String>,
     author_highlights: Option<bool>,
+    document_theme: Option<&'static str>,
+    document_theme_choices: Vec<(&'static str, String)>,
     can_create: bool,
     can_edit: bool,
     table_active: bool,
@@ -366,8 +368,8 @@ pub(crate) fn mobile_accent() -> gpui::Hsla {
 
 pub(crate) fn mobile_sharing_accent() -> gpui::Hsla { mobile_accent() }
 
-fn native_theme() -> serde_json::Value {
-    let document = crate::themes::active();
+fn native_theme(choice: Option<crate::model::DocumentTheme>) -> serde_json::Value {
+    let document = crate::themes::document_style(choice).unwrap_or_else(crate::themes::active);
     let style = crate::themes::interface_chrome();
     let rgba = |color:gpui::Hsla| { let c = color.to_rgb(); [c.r,c.g,c.b,c.a] };
     let optional = |key:&str| style.color(key).map(rgba);
@@ -375,7 +377,7 @@ fn native_theme() -> serde_json::Value {
     let accent = mobile_accent();
     serde_json::json!({
         "sync_warning": rgba(warning), "sync_warning_ink": rgba(warning_ink),
-        "id":crate::settings::prefs().theme_id(),
+        "id":choice.map_or_else(|| crate::settings::prefs().theme_id(), |theme| theme.id().to_owned()),
         "interface_style":crate::settings::prefs().interface_style().id(),
         "accent":rgba(accent),
         "sharing_accent":rgba(mobile_sharing_accent()),
@@ -467,6 +469,7 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
         ("folders",tr("文件夹","Folders")),("select-note",tr("选择一篇文档","Select a document")),("show-browser",tr("显示文档列表","Show documents")),("focus-note",tr("专注正文","Focus on document")),("hide-browser",tr("隐藏文档列表","Hide documents")),
         ("sidebar-open",tr("已展开","Expanded")),("sidebar-closed",tr("已收起","Collapsed")),
         ("history",tr("版本历史","Version history")),("history-save",tr("保存当前版本","Save current version")),("history-named",tr("仅看命名版本","Named versions only")),("history-marks",tr("显示改动","Show changes")),("history-return",tr("返回版本列表","Back to version list")),("history-restore",tr("恢复此版本","Restore this version")),("history-copy",tr("另存为新文档","Save as a new document")),("history-name",tr("命名版本","Name version")),("history-delete",tr("删除此版本","Delete version")),("history-filter",tr("筛选版本","Filter versions")),("history-restore-confirm",tr("恢复此版本并替换当前正文？","Restore this version and replace the current document?")),("history-delete-confirm",tr("删除这个本机历史版本？","Delete this local version?")),
+        ("document-theme",tr("文档主题","Document theme")),
         ("author-highlights",tr("显示作者","Show Authors")),
         ("hide-author-highlights",tr("隐藏作者","Hide Authors")),
         ("doc-info",tr("文档信息","Document information")),("reorder",tr("调整顺序","Reorder")),("cloud-versions",tr("iCloud 历史版本","iCloud Version History")),("sharing",tr("共享文档","Shared documents")),("share-note",if shared_folder { folder_access } else if workspace.is_shared() { document_access } else { tr("共享","Share") }),
@@ -660,9 +663,12 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
         current: workspace.current.clone(), busy: workspace.library_switching || workspace.store.file_task_busy() || workspace.file_history.busy || workspace.sharing_busy(), cloud_active: has_cloud(), cloud_start_pending: crate::ipad_session::resuming(), shared_session: workspace.is_shared(), can_create: !workspace.is_shared() || workspace.can_create_in_shared_folder(workspace.creation_parent().as_deref(),cx),
         document_shared: kind == "note" && (workspace.is_shared() || workspace.current.as_ref().is_some_and(|id|
             workspace.entries.iter().any(|entry| &entry.id == id && workspace.published_document_share(entry, cx)))),
+        document_theme: workspace.can_set_document_theme(cx).then(|| workspace.editor.as_ref().and_then(|e| e.read(cx).core.doc.theme).map_or("default", |t| t.id())),
+        document_theme_choices: if workspace.can_set_document_theme(cx) { crate::docmenu::theme_choices().into_iter()
+            .map(|(theme, title)| (theme.map_or("default", |t| t.id()), title)).collect() } else { vec![] },
         author_highlights: workspace.can_view_block_authors(cx).then(|| workspace.showing_block_authors()),
         editing_collaborators: if kind == "note" && workspace.is_shared() { workspace.online_collaborators(cx).iter().filter_map(|person| person.name.as_ref().map(ToString::to_string)).collect() } else { vec![] },
-        can_edit: crate::cloud_sync::shared::can_edit_in(workspace.store.root(),cx) && workspace.editor.as_ref().is_none_or(|ed| !ed.read(cx).read_only), confirmation, appearance: crate::settings::prefs().appearance, creation_ack:NAVIGATION.with(|p|p.borrow().creation_ack), theme: native_theme() };
+        can_edit: crate::cloud_sync::shared::can_edit_in(workspace.store.root(),cx) && workspace.editor.as_ref().is_none_or(|ed| !ed.read(cx).read_only), confirmation, appearance: crate::settings::prefs().appearance, creation_ack:NAVIGATION.with(|p|p.borrow().creation_ack), theme: native_theme(workspace.editor.as_ref().filter(|_| workspace.view == View::Doc).and_then(|ed| ed.read(cx).displayed_theme())) };
     NAVIGATION.with(|published| {
         let Ok(payload) = serde_json::to_vec(&state) else { return };
         let mut published = published.borrow_mut();
@@ -1124,6 +1130,14 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                             }
                         }
                         "close-settings" => workspace.mobile_close_settings(window,cx),
+                        "document-theme" if command.scope.as_deref() == Some(editor_scope(workspace).as_str())
+                            && command.id.is_some() && command.id == workspace.current => {
+                            match command.value.as_deref() {
+                                Some("default") => workspace.set_document_theme(None, cx),
+                                Some(id) => if let Some(theme) = crate::model::DocumentTheme::parse(id) { workspace.set_document_theme(Some(theme), cx); },
+                                None => {}
+                            }
+                        }
                         "author-highlights" if command.scope.as_deref() == Some(editor_scope(workspace).as_str())
                             && command.id.as_deref() == workspace.current.as_deref() => workspace.toggle_block_authors(cx),
                         "close-document-sharing" if workspace.mobile_contextual_sharing() && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => workspace.close_sharing(window,cx),

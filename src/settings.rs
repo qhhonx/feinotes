@@ -53,7 +53,7 @@ static MOTION_HIGH: AtomicBool = AtomicBool::new(false);
 static PREFS: RwLock<Option<Preferences>> = RwLock::new(None);
 
 /// The active document theme draws blocks the 飞书 way (else Craft's).
-pub fn feishu() -> bool { FEISHU.load(Ordering::Relaxed) }
+pub fn feishu() -> bool { themes::scoped_style().map_or_else(|| FEISHU.load(Ordering::Relaxed), |style| style.feishu) }
 pub(crate) fn set_base(feishu: bool) { FEISHU.store(feishu, Ordering::Relaxed); }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

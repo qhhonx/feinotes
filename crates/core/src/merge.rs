@@ -37,6 +37,7 @@ pub enum Conflict {
     Title,
     Icon,
     Cover,
+    Theme,
     /// `len` blocks from `start` among the children of the block at `parent`
     /// (indices from the top; empty: the document's own blocks), in the merged
     /// document. `len` is 0 where ours removed what theirs changed.
@@ -50,7 +51,8 @@ pub fn merge3(base: &Document, ours: &Document, theirs: &Document) -> Merge {
     let cover = field(&base.cover, &ours.cover, &theirs.cover, Conflict::Cover, &mut regions);
     let mut blocks = seq(&base.blocks, &ours.blocks, &theirs.blocks, &[], &mut regions);
     if blocks.is_empty() { blocks.push(Block::text("")) }
-    let merged = Document { title, icon, cover, blocks };
+    let theme = field(&base.theme, &ours.theme, &theirs.theme, Conflict::Theme, &mut regions);
+    let merged = Document { title, icon, cover, theme, blocks };
     if regions.is_empty() { Merge::Clean(merged) } else { Merge::Conflicts { merged, regions } }
 }
 
@@ -63,7 +65,7 @@ fn field<T: PartialEq + Clone>(b: &T, o: &T, t: &T, c: Conflict, regions: &mut V
 
 /// A block's content without its ids: what it would be written as.
 fn key(b: &Block) -> String {
-    serialize(&Document { title: Default::default(), icon: None, cover: None, blocks: vec![b.clone()] })
+    serialize(&Document { title: Default::default(), theme: None, icon: None, cover: None, blocks: vec![b.clone()] })
 }
 
 /// The block without its children: its own text, kind and attributes.
