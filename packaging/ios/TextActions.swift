@@ -10,6 +10,7 @@ final class FeiTextActions: NSObject, UIEditMenuInteractionDelegate, UIGestureRe
         let handles: [[CGFloat]]
         let editable: Bool
         let selected: Bool
+        let canComment: Bool
         let labels: [String: String]
     }
     static let shared = FeiTextActions()
@@ -101,6 +102,7 @@ final class FeiTextActions: NSObject, UIEditMenuInteractionDelegate, UIGestureRe
         if request.editable { keys.append("paste") }
         keys.append("select-all")
         if request.selected && request.editable { keys.append("format") }
+        if request.canComment { keys.append("comment") }
         return UIMenu(children: keys.map { key in
             UIAction(title: request.labels[key] ?? key) { _ in
                 let command: [String: Any] = ["action":"text-action","value":key,"selection_serial":request.serial]

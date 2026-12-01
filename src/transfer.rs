@@ -432,7 +432,7 @@ pub fn markdown_document(path: &Path, assets: &Path) -> std::io::Result<Document
     if blocks.is_empty() {
         blocks.push(Block::text(""));
     }
-    Ok(Document { title: RichText::plain(stem), theme: None, icon: None, cover: None, blocks })
+    Ok(Document { title: RichText::plain(stem), icon: None, cover: None, blocks, ..Default::default() })
 }
 
 fn write_markdown_export(root: &Path, doc: &Document, subs: &[String], path: &Path, all: bool) -> anyhow::Result<usize> {

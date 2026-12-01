@@ -53,6 +53,7 @@ struct FeiNavigationState: Decodable, Equatable, Sendable {
     let block_actions:Bool
     let block_selected:Bool
     let find_active:Bool
+    let comments_available:Bool
     let board_open:Bool
     let standalone_board_open:Bool
     struct Route: Decodable, Equatable, Sendable {
@@ -117,6 +118,7 @@ struct FeiNavigationState: Decodable, Equatable, Sendable {
     let document_theme: String?
     let document_theme_choices: [[String]]
     let author_highlights: Bool?
+    let comment_markers: Bool?
     let can_create: Bool
     let can_edit: Bool
     let table_active: Bool
@@ -207,7 +209,7 @@ class FeiRouteController: UIViewController {
     var frozenContent: UIView?
     var notesList: FeiNotesListController?
     var settingsList: FeiSettingsController?
-    struct BarIdentity: Equatable { let kind:String; let shared:Bool; let editing:Bool; let reading:Bool; let writeAllowed:Bool; let typing:Bool; let blockSelected:Bool; let expanded:Bool; let topTools:Bool; let composing:Bool; let board:Bool; let collaborators:[String]; let appearance:String; let theme:FeiMobileTheme?; let labels:[String:String] }
+    struct BarIdentity: Equatable { let kind:String; let shared:Bool; let editing:Bool; let reading:Bool; let writeAllowed:Bool; let typing:Bool; let blockSelected:Bool; let expanded:Bool; let topTools:Bool; let composing:Bool; let comments:Bool; let board:Bool; let collaborators:[String]; let appearance:String; let theme:FeiMobileTheme?; let labels:[String:String] }
     var barIdentity: BarIdentity?
     var overlapsChrome = false
     var chromeTheme: FeiMobileTheme?
@@ -901,6 +903,15 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         if next.confirmation != oldState?.confirmation || (next.confirmation?.versions != nil && (next.busy != oldState?.busy || next.cloud_history != oldState?.cloud_history)) { showConfirmation(next.confirmation) }
         host.deliverPendingInvitation()
         #if FEI_MOBILE_QA
+        let qaEnvironment = ProcessInfo.processInfo.environment
+        if next.kind == "note", next.title == qaEnvironment["FEI_QA_ANNOTATION_NOTE"],
+           oldState?.editor_scope != next.editor_scope, let step = qaEnvironment["FEI_QA_ANNOTATION_VIEW"],
+           ["reply", "all"].contains(step) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard self?.state?.editor_scope == next.editor_scope else { return }
+                self?.send(step == "reply" ? "qa-annotation-reply" : "comments", scope: next.editor_scope)
+            }
+        }
         if !replayedAuthorHandoffForQA, next.author_highlights == true, next.title == "周末市集 · 协作准备",
            ProcessInfo.processInfo.environment["FEI_QA_AUTHOR_HANDOFF"] == "1" {
             replayedAuthorHandoffForQA = true
@@ -1341,7 +1352,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         // Keep bar items stable when only note state changes.
         let typing = host?.editorHasKeyboardFocus == true
         let shared = state.kind == "note" ? state.document_shared : state.shared_session
-        let identity = FeiRouteController.BarIdentity(kind: state.kind,shared: shared,editing: state.kind == "note" && state.can_edit,reading: state.reading,writeAllowed: state.write_allowed,typing: state.kind == "note" && typing,blockSelected: state.block_selected,expanded: expanded,topTools: host?.navigationEditorTools.isEmpty == false,composing: state.can_create,board: state.board_open,collaborators: state.editing_collaborators,appearance: state.appearance,theme: state.theme,labels: state.labels)
+        let identity = FeiRouteController.BarIdentity(kind: state.kind,shared: shared,editing: state.kind == "note" && state.can_edit,reading: state.reading,writeAllowed: state.write_allowed,typing: state.kind == "note" && typing,blockSelected: state.block_selected,expanded: expanded,topTools: host?.navigationEditorTools.isEmpty == false,composing: state.can_create,comments: state.comments_available,board: state.board_open,collaborators: state.editing_collaborators,appearance: state.appearance,theme: state.theme,labels: state.labels)
         if let overview = shareOverview {
             if shareOverviewScope == state.editor_scope && state.kind == "note" && (!state.board_open || state.standalone_board_open) {
                 overview.updateNames(state.editing_collaborators)
@@ -1377,9 +1388,9 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         if state.board_open && !state.standalone_board_open {
             let done = UIBarButtonItem(title: state.labels["done"],style: .done,target: self,action: #selector(closeBoard))
             done.tintColor = (state.theme ?? .system).accentColor
-            done.setTitleTextAttributes([.foregroundColor: UIColor.white],for: .normal)
             done.accessibilityIdentifier = "fei.board.done"
-            controller.navigationItem.rightBarButtonItem = done
+            let comments = state.comments_available ? commentsItem(id: "fei.board.comments",state: state) : nil
+            controller.navigationItem.rightBarButtonItems = [done] + (comments.map { [$0] } ?? [])
         } else if state.kind == "note" {
             let more = FeiMarkedBarItem(image: UIImage(systemName: "ellipsis"),primaryAction: nil,menu: deferredActions(note: true))
             more.accessibilityLabel = state.labels["note-more"]
@@ -1396,6 +1407,8 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             }
             shareOverview?.popoverPresentationController?.sourceItem = share
             var items: [UIBarButtonItem] = [more,share]
+            if state.comments_available { items.append(commentsItem(id: "fei.note.comments",state: state)) }
+            let documentActionCount = items.count
             if !state.board_open { items += host?.navigationEditorTools.reversed() ?? [].reversed() }
             if !state.board_open,state.write_allowed,let id = state.current {
                 let editIcon = UIImage(systemName: "highlighter") ?? UIImage(systemName: "pencil")
@@ -1409,7 +1422,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
                 mode.accessibilityHint = localized("切换阅读和编辑模式", "Switch between reading and editing")
                 mode.accessibilityIdentifier = "fei.note-mode"
                 if #available(iOS 26.0,*) { mode.sharesBackground = false }
-                items.insert(mode,at: 2)
+                items.insert(mode,at: documentActionCount)
             }
             if !state.board_open && state.can_edit && typing {
                 let theme = state.theme ?? .system
@@ -1816,6 +1829,15 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         if browser { host?.padWorkspace?.beginBrowserSelection() }
         else { (host?.navigationController?.topViewController as? FeiRouteController)?.notesList?.beginSelection() }
     }
+    private func commentsItem(id: String, state: FeiNavigationState) -> UIBarButtonItem {
+        let item = UIBarButtonItem(image: UIImage(systemName: "text.bubble"), primaryAction: UIAction { [weak self] _ in
+            self?.send("comments",id: state.current,scope: state.editor_scope)
+        })
+        item.accessibilityIdentifier = id
+        item.accessibilityLabel = label("comments")
+        return item
+    }
+
     private func noteActionsMenu() -> UIMenu {
         guard let state,let id = state.current else { return UIMenu() }
         let navigation = [
@@ -1889,6 +1911,11 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         if let visible = state.author_highlights {
             collaboration.append(menuAction(visible ? "hide-author-highlights" : "author-highlights","person.text.rectangle") { [weak self] in
                 self?.send("author-highlights",id: id,scope: state.editor_scope)
+            })
+        }
+        if let visible = state.comment_markers {
+            collaboration.append(menuAction(visible ? "hide-comment-markers" : "show-comment-markers","text.bubble") { [weak self] in
+                self?.send("comment-markers",id: id,scope: state.editor_scope)
             })
         }
         if state.shared_session,state.shared_sync != nil { collaboration.append(sharedSyncAction(state)) }

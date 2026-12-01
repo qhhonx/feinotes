@@ -16,6 +16,7 @@ mod drag;
 pub mod emoji;
 mod emoji_picker;
 mod file;
+mod comments;
 mod find;
 #[cfg(target_os = "ios")]
 mod find_mobile;

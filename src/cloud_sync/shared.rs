@@ -994,7 +994,6 @@ pub(crate) fn live_room_writable(room: &Room, cx: &gpui::App) -> Option<bool> {
         && !editing_paused(&session.store, cx))
 }
 
-#[cfg(target_os = "ios")]
 pub(crate) fn can_edit_in(root: &Path, cx: &gpui::App) -> bool {
     let Some(session) = super::session(root,cx) else { return root == Store::root_dir() };
     !session.store.is_shared() || (!editing_paused(&session.store,cx) && access(&session.store,cx).is_some_and(Access::can_write))

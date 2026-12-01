@@ -59,6 +59,13 @@ impl Position {
 enum AuthorView { FromEditing, FromReading }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub(crate) enum CommentView {
+    List { #[serde(skip_serializing_if = "Option::is_none")] thread: Option<Uuid>, resolved: bool },
+    Thread { thread: Uuid, #[serde(skip_serializing_if = "Option::is_none")] anchor: Option<u32> },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 struct DisplayedPosition {
     // Keep the location fields in their existing position object. Older
     // clients ignore extra fields here, but reject them on the activity.
@@ -68,10 +75,14 @@ struct DisplayedPosition {
     authors: Option<AuthorView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     theme: Option<crate::model::DocumentTheme>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    comments: Option<CommentView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    comment_markers_hidden: Option<bool>,
 }
 
 impl From<Position> for DisplayedPosition {
-    fn from(location: Position) -> Self { Self { location, authors: None, theme: None } }
+    fn from(location: Position) -> Self { Self { location, authors: None, theme: None, comments: None, comment_markers_hidden: None } }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -274,7 +285,7 @@ impl Outgoing {
         // appearance needs a session fallback when devices use different defaults.
         let theme = editor_state.core.doc.theme.is_none().then(|| editor_state.handoff_theme
             .or_else(|| crate::model::DocumentTheme::parse(&crate::settings::prefs().theme_id()))).flatten();
-        let position = Some(DisplayedPosition { location: position, authors, theme });
+        let position = Some(DisplayedPosition { location: position, authors, theme, comment_markers_hidden: (!editor_state.comment_markers_visible()).then_some(true), comments: editor_state.handoff_comments() });
         Ok(Activity { version: 1, document: link.url(), library, revision, position, caret, shared_room })
     }
 }
@@ -587,7 +598,7 @@ impl Workspace {
     fn finish_handoff(&mut self, id: &str, activity: &Activity, window: &mut Window, cx: &mut Context<Self>) {
         let local_edit = self.handoff.local_edit;
         self.handoff = Handoff::default();
-        if let Some(DisplayedPosition { location: mut position, authors, theme }) = activity.position
+        if let Some(DisplayedPosition { location: mut position, authors, theme, comments, comment_markers_hidden }) = activity.position
             && !local_edit && !self.unsaved && let Some(editor) = self.editor.clone()
             && editor.read(cx).marked.is_none()
         {
@@ -605,8 +616,11 @@ impl Workspace {
                 crate::themes::with_style(style, || editor.restore_handoff_position(position, window, cx))
             });
             trace(c"position restored", restored);
+            editor.update(cx, |editor, cx| editor.set_comment_markers_visible(!comment_markers_hidden.unwrap_or(false), window, cx));
+            let comments_restored = comments.is_some_and(|view| editor.update(cx, |editor, cx| editor.restore_handoff_comments(view, cx)));
+            if comments_restored { trace(c"comments restored", c"comments"); }
             #[cfg(target_os = "ios")]
-            if restored == c"editing" {
+            if restored == c"editing" && !comments_restored {
                 self.resume_handoff_input(&editor, window, cx);
             }
         } else if let Some(position) = activity.position {
@@ -712,7 +726,7 @@ impl RequiredRevision {
 
 #[cfg(test)]
 mod tests {
-    use super::{Activity, Anchor, AuthorView, MAX_PAYLOAD, Position, Revision, document_digest, object_link};
+    use super::{Activity, Anchor, AuthorView, CommentView, MAX_PAYLOAD, Position, Revision, document_digest, object_link};
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use crate::{editor::core::TITLE, model::{Document, RichText}};
     use crate::cloud_sync::object_link::{Kind, Link};
@@ -780,6 +794,30 @@ mod tests {
         let wire = serde_json::to_value(&packet).unwrap();
         assert_eq!(serde_json::from_value::<Position>(wire["position"].clone()).unwrap(), location);
         assert_eq!(Activity::decode(&wire.to_string()), Some(packet));
+    }
+
+    #[test]
+    fn comments_keep_the_legacy_position_and_send_only_the_thread_identifier() {
+        let position = Position::Reading { anchor: Anchor { pos: Pos::new(TITLE, 0), row: 0 } };
+        let mut packet = activity(Revision::Digest(document_digest(&Document::default())), position);
+        let legacy = serde_json::to_value(&packet).unwrap();
+        let thread = Uuid::new_v4();
+        for comments in [CommentView::Thread { thread, anchor: Some(2) }, CommentView::List { thread: Some(thread), resolved: true },
+            CommentView::List { thread: None, resolved: false }] {
+            packet.position.as_mut().unwrap().comments = Some(comments);
+            let mut encoded = serde_json::to_value(&packet).unwrap();
+            assert_eq!(Activity::decode(&encoded.to_string()), Some(packet.clone()));
+            assert_eq!(serde_json::from_value::<Position>(encoded["position"].clone()).unwrap(), position);
+            encoded["position"].as_object_mut().unwrap().remove("comments");
+            assert_eq!(encoded, legacy);
+        }
+        let displayed = packet.position.as_mut().unwrap();
+        displayed.comments = Some(CommentView::List { thread: Some(thread), resolved: true });
+        displayed.comment_markers_hidden = Some(true);
+        displayed.theme = Some(crate::model::DocumentTheme::Notion);
+        let hidden = serde_json::to_value(&packet).unwrap();
+        assert_eq!(Activity::decode(&hidden.to_string()), Some(packet));
+        assert_eq!(serde_json::from_value::<Position>(hidden["position"].clone()).unwrap(), position);
     }
 
     #[test]

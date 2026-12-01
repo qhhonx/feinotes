@@ -1358,6 +1358,13 @@ impl Workspace {
                     cx.defer(|cx| crate::handoff::refresh(cx));
                 }
             }
+            EditorEvent::CommentsChanged => {
+                #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+                this.handoff.edited();
+                if this.draft.is_some() { this.unsaved = true; this.materialize_draft(cx); }
+                this.sync_document(window, cx);
+                this.schedule_save(window, cx);
+            }
             EditorEvent::Mode(reading) => this.set_mode(*reading, window, cx),
             EditorEvent::Info(info) => this.set_info_row(*info),
             EditorEvent::Toast => {
@@ -2674,6 +2681,14 @@ impl Workspace {
                     .child(crate::ui::toolbar_group(div().flex_none().flex().items_center().gap(px(4.)))
                     .children(self.document_mode_button(_window, cx))
                     .children(sharing)
+                    .when(crate::FEI_NOTES && self.current.is_some() && !table_file
+                        && self.editor.as_ref().is_some_and(|e| e.read(cx).comments_available()), |d| d.child(
+                        seg("document-comments", "message-square")
+                            .tip(crate::settings::tr("批注", "Comments"), None)
+                            .on_click(cx.listener(|w, _, window, cx| {
+                                if let Some(editor) = &w.editor { editor.update(cx, |e, cx| e.toggle_comments(window, cx)); }
+                            })),
+                    ))
                     .when(self.current.is_some(), |d| {
                         d.child(
                             // No tooltip while its dropdown is open; the menu hangs

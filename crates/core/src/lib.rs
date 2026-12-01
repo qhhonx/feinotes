@@ -16,6 +16,7 @@ pub mod lang;
 pub mod markdown;
 pub mod merge;
 pub mod merge_file;
+pub mod comments;
 pub mod model;
 pub mod palette;
 pub mod paths;

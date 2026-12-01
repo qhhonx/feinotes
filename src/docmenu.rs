@@ -308,6 +308,7 @@ impl Workspace {
         // 新建子文档 (#357): under a document of the library.
         let child = !reading && !board_file && self.takes_children(&id);
         let child_id = id.clone();
+        let marker_setting = self.editor.as_ref().filter(|ed| ed.read(cx).comments_available() && !board);
         let menu = Popover::new("doc-menu")
             .menu()
             .min_w(px(MENU_W))
@@ -441,6 +442,16 @@ impl Workspace {
                         w.toggle_block_authors(cx);
                     })),
             ))
+            .children(marker_setting
+                .map(|ed| {
+                    let visible = ed.read(cx).comment_markers_visible();
+                    menu_item("dm-comment-markers", "message-square", crate::settings::tr("显示批注", "Show annotations"), false, false)
+                        .child(Switch::new(visible)).on_hover(hover_sub(None))
+                        .on_click(cx.listener(move |w, _, window, cx| {
+                            w.close_doc_menu(cx);
+                            if let Some(ed) = &w.editor { ed.update(cx, |e, cx| e.set_comment_markers_visible(!visible, window, cx)); }
+                        }))
+                }))
             .child(
                 menu_item("dm-download", "export",
                     if crate::FEI_NOTES { export_title(board_file) } else { crate::settings::text("下载为") },
@@ -550,7 +561,7 @@ impl Workspace {
         // Submenus open to the left, 4px from the menu, level with their item.
         let sub_at = point(right - px(self.doc_menu_w.get().unwrap_or(MENU_W) + 4.), px(0.));
         let item_top = |k: usize, d: usize| f32::from(menu_top) + f32::from(scrolled.offset().y) + item_top(k, d);
-        let extra_rows = usize::from(allow_theme) + usize::from(show_share) + usize::from(show_local_copy);
+        let extra_rows = usize::from(allow_theme) + usize::from(show_share) + usize::from(show_local_copy) + usize::from(marker_setting.is_some());
         let hidden_actions = usize::from(!movable || reading) + usize::from(shared && (!editable || reading));
         let record = self.doc_sub_bounds.clone();
         record.set(None);

@@ -468,7 +468,6 @@ impl Table {
         self.col_widths.len()
     }
 
-    #[cfg(feature = "sqlite-store")]
     pub fn init_axes(&mut self) {
         if self.axes.rows.is_empty() { self.axes.rows = (1..=self.rows.len() as u64).collect(); }
         if self.axes.cols.is_empty() { self.axes.cols = (1..=self.ncols() as u64).collect(); }
@@ -1042,6 +1041,7 @@ pub struct Document {
     /// 文档图标: an emoji shown before the title (file-level, not undone).
     pub icon: Option<String>,
     pub cover: Option<Cover>,
+    pub comments: std::sync::Arc<crate::comments::Comments>,
     pub blocks: Vec<Block>,
 }
 
@@ -1060,6 +1060,7 @@ impl Default for Document {
             theme: None,
             icon: None,
             cover: None,
+            comments: Default::default(),
             blocks: vec![Block::text("")],
         }
     }
@@ -1103,6 +1104,7 @@ impl Document {
             && self.theme.is_none()
             && self.icon.is_none()
             && self.cover.is_none()
+            && self.comments.is_empty()
             && matches!(self.blocks.as_slice(), [b] if matches!(b.kind, BlockKind::Text) && b.text.is_empty() && b.children.is_empty())
     }
 

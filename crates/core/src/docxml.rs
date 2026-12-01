@@ -97,6 +97,9 @@ pub fn parse(xml: &str) -> Result<Document> {
         {
             doc.title = inline_text(&e.children);
             doc.theme = e.attr("theme").and_then(DocumentTheme::parse);
+            if let Some(comments) = e.attr("fei-comments") {
+                doc.comments = std::sync::Arc::new(serde_json::from_str(comments)?);
+            }
             doc.icon = e.attr("icon").filter(|v| !v.is_empty()).map(str::to_string);
             doc.cover = e.attr("cover").filter(|v| !v.is_empty()).map(|src| Cover {
                 src: src.to_string(),
@@ -753,6 +756,10 @@ pub fn serialize_header(doc: &Document) -> String {
     let mut s = String::new();
     s.push_str("<title");
     if let Some(theme) = doc.theme { s.push_str(&format!(" theme=\"{}\"", theme.id())); }
+    if !doc.comments.is_empty() {
+        let json = serde_json::to_string(doc.comments.as_ref()).expect("comment fields are JSON values");
+        s.push_str(&format!(" fei-comments=\"{}\"", esc_attr(&json)));
+    }
     if let Some(icon) = &doc.icon {
         s.push_str(&format!(" icon=\"{}\"", esc_attr(icon)));
     }

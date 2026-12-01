@@ -13,6 +13,267 @@ final class EditorProbeTests: XCTestCase {
             XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)], timeout: 5) == .completed)
     }
 
+    func testToolbarDocumentCommentPersistsAndReopens() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["FEI_NOTES_MODE"] = "local"
+        let fixtures = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: fixtures, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixtures) }
+        let title = "Comments QA " + String(UUID().uuidString.prefix(7))
+        try "<title>\(title)</title><p>Synthetic document for review.</p>"
+            .write(to: fixtures.appendingPathComponent("review.xml"), atomically: true, encoding: .utf8)
+        app.launchEnvironment["FEI_MOBILE_QA_FIXTURES"] = fixtures.path
+        let toolbar = app.buttons["fei.note.comments"].firstMatch
+        func openDocument() {
+            let row = app.tables["fei.notes.list"].firstMatch.cells.containing(.staticText, identifier: title).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 15), app.debugDescription)
+            row.tap()
+            XCTAssertTrue(toolbar.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        app.launch()
+        openDocument()
+        func showComments() {
+            toolbar.tap()
+            XCTAssertTrue(app.tables["fei.comments.list"].waitForExistence(timeout: 6), app.debugDescription)
+        }
+        let text = "Synthetic discussion"
+        shot("comment-toolbar")
+        let more = app.buttons["fei.more"]
+        more.tap()
+        let find = app.buttons.matching(NSPredicate(format: "label IN %@", ["Find in document", "文档内查找"])).firstMatch
+        XCTAssertTrue(find.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertFalse(app.buttons["Comment on current content"].exists)
+        shot("document-more")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.88)).tap()
+        gone(find)
+        showComments()
+        app.buttons["fei.comments.new"].tap()
+        let field = app.textViews["fei.comments.input"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Add document annotation"].exists)
+        XCTAssertEqual(app.buttons["fei.comments.send"].label, "Add")
+        field.typeText(text)
+        shot("comments-compose")
+        app.buttons["fei.comments.send"].tap()
+        XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 8), app.debugDescription)
+        shot("comments-thread")
+        let comment = app.tables["fei.comments.list"].cells.containing(.staticText, identifier: text).firstMatch
+        XCTAssertFalse(app.buttons["fei.comments.edit"].exists)
+        XCTAssertFalse(app.buttons["fei.comments.delete"].exists)
+        comment.press(forDuration: 0.85)
+        XCTAssertTrue(app.buttons["Edit"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Delete"].firstMatch.exists)
+        shot("comments-context-menu")
+        let resolve = app.buttons["Archive"].firstMatch
+        XCTAssertTrue(resolve.waitForExistence(timeout: 5), app.debugDescription)
+        resolve.tap()
+        gone(app.staticTexts[text])
+        let filter = app.segmentedControls["fei.comments.filter"]
+        let resolved = filter.buttons.matching(NSPredicate(format: "label IN %@", ["Archived", "已归档"])).firstMatch
+        resolved.tap()
+        XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 5))
+        let done = app.navigationBars.buttons["fei.comments.close"].firstMatch
+        done.tap()
+        app.terminate()
+        app.launch()
+        openDocument()
+        showComments()
+        resolved.tap()
+        XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 6))
+        shot("comments-reopened")
+    }
+
+    func testBoardAndTableCommentsUseNativeContext() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["FEI_NOTES_MODE"] = "local"
+        let fixtures = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: fixtures, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixtures) }
+        let token = String(UUID().uuidString.prefix(6))
+        let boardTitle = "Board comments " + token
+        let tableTitle = "Table comments " + token
+        let board = """
+        <title>\(boardTitle)</title>
+        <whiteboard type="excalidraw" height="220">{"elements":[{"id":"item","type":"rectangle","x":0,"y":0,"width":180,"height":70,"strokeColor":"#1e1e1e","backgroundColor":"#a5d8ff","fillStyle":"solid","strokeWidth":2,"roughness":0,"opacity":100}],"files":{}}</whiteboard>
+        <p>Product review board</p>
+        """
+        let table = """
+        <title>\(tableTitle)</title>
+        <table><tbody><tr><td><p>Owner</p></td><td><p>Open slot</p></td></tr><tr><td><p>Layout</p></td><td><p>Ready</p></td></tr></tbody></table>
+        <p>Review next steps</p>
+        """
+        try board.write(to: fixtures.appendingPathComponent("board.xml"), atomically: true, encoding: .utf8)
+        try table.write(to: fixtures.appendingPathComponent("table.xml"), atomically: true, encoding: .utf8)
+        app.launchEnvironment["FEI_MOBILE_QA_FIXTURES"] = fixtures.path
+        app.launch()
+
+        let surface = app.otherElements["fei.editor.surface"].firstMatch
+        let list = app.tables["fei.notes.list"].firstMatch
+        func openNote(_ title: String) {
+            let row = list.cells.containing(.staticText, identifier: title).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 14), app.debugDescription)
+            row.tap()
+            XCTAssertTrue(surface.waitForExistence(timeout: 8))
+        }
+        func compose(_ target: String, _ text: String, _ image: String) {
+            let field = app.textViews["fei.comments.input"]
+            XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.staticTexts[target].exists, app.debugDescription)
+            field.typeText(text)
+            shot(image + "-compose")
+            app.buttons["fei.comments.send"].tap()
+            XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 8), app.debugDescription)
+            shot(image + "-thread")
+        }
+        func closeComments() {
+            let done = app.navigationBars.buttons["fei.comments.close"].firstMatch
+            done.tap()
+            gone(app.tables["fei.comments.list"])
+        }
+        func blockRect(_ matches: @escaping ([String: Any]) -> Bool) throws -> [CGFloat] {
+            func find() -> [CGFloat]? {
+                guard let value = surface.value as? String,
+                      let probe = try? JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any],
+                      let blocks = probe["blocks"] as? [[String: Any]] else { return nil }
+                return blocks.first(where: matches)?["rect"] as? [CGFloat]
+            }
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in find() != nil }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready],timeout: 8), .completed)
+            return try XCTUnwrap(find(), app.debugDescription)
+        }
+        func tapCell(_ text: String) throws {
+            let rect = try blockRect { ($0["text"] as? String) == text }
+            surface.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: rect[0] + 8, dy: rect[1] + rect[3] / 2)).tap()
+            let welcome = app.buttons["Continue"]
+            if welcome.exists && welcome.isHittable { welcome.tap() }
+        }
+
+        func openMarker(_ rect: [CGFloat], text: String, image: String) {
+            surface.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: rect[0] + rect[2] + 6, dy: rect[1] + 14)).tap()
+            let panel = app.tables["fei.comments.list"]
+            XCTAssertTrue(app.buttons["fei.comments.all"].waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 7), app.debugDescription)
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                XCTAssertLessThan(panel.frame.width, 420)
+                XCTAssertLessThan(panel.frame.height, 420)
+            } else {
+                XCTAssertGreaterThan(panel.frame.width, 330)
+            }
+            shot(image)
+        }
+
+        func swipeComment(_ cell: XCUIElement, left: Bool) {
+            if UIDevice.current.userInterfaceIdiom != .pad {
+                if left { cell.swipeLeft() } else { cell.swipeRight() }
+                return
+            }
+            // XCTest's cell swipe rejects a visible cell in a popover. Drive the
+            // actual finger gesture in window coordinates on the same row.
+            let frame = cell.frame
+            XCTAssertFalse(frame.isEmpty)
+            let appFrame = app.frame
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let a = origin.withOffset(CGVector(dx: frame.minX + 24 - appFrame.minX, dy: frame.midY - appFrame.minY))
+            let b = origin.withOffset(CGVector(dx: frame.maxX - 24 - appFrame.minX, dy: frame.midY - appFrame.minY))
+            (left ? b : a).press(forDuration: 0.05, thenDragTo: left ? a : b)
+        }
+
+        openNote(boardTitle)
+        app.buttons["fei.note.comments"].tap()
+        app.buttons["fei.comments.new"].tap()
+        let documentMessage = "Review the whole document."
+        app.textViews["fei.comments.input"].typeText(documentMessage)
+        app.buttons["fei.comments.send"].tap()
+        XCTAssertTrue(app.staticTexts[documentMessage].waitForExistence(timeout: 6))
+        closeComments()
+        let boardRect = try blockRect { ($0["kind"] as? String)?.hasPrefix("Board(") == true }
+        surface.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: boardRect[0] + boardRect[2] - 34, dy: boardRect[1] + 32)).tap()
+        let boardComments = app.buttons["fei.board.comments"]
+        XCTAssertTrue(boardComments.waitForExistence(timeout: 8), app.debugDescription)
+        boardComments.tap()
+        let addBoardComment = app.buttons["fei.comments.new"]
+        XCTAssertTrue(addBoardComment.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertFalse(app.tables["fei.comments.list"].staticTexts[documentMessage].exists)
+        addBoardComment.tap()
+        compose("Board", "Check the review flow.", "board")
+        closeComments()
+        app.buttons["fei.board.done"].tap()
+        shot("board-marker")
+        let restoredBoardRect = try blockRect { ($0["kind"] as? String)?.hasPrefix("Board(") == true }
+        openMarker(restoredBoardRect, text: "Check the review flow.", image: "board-context")
+        let boardMessage = app.tables["fei.comments.list"].cells.containing(.staticText, identifier: "Check the review flow.").firstMatch
+        swipeComment(boardMessage, left: false)
+        let reply = app.buttons["Reply"].firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 5), app.debugDescription)
+        shot("board-swipe-reply")
+        reply.tap()
+        let replyField = app.textViews["fei.comments.input"]
+        XCTAssertTrue(replyField.waitForExistence(timeout: 8))
+        replyField.typeText("Direct reply.")
+        app.buttons["fei.comments.send"].tap()
+        XCTAssertTrue(app.staticTexts["Direct reply."].waitForExistence(timeout: 8))
+        shot("board-replied")
+        swipeComment(boardMessage, left: true)
+        let resolveBoard = app.buttons["Archive"].firstMatch
+        XCTAssertTrue(resolveBoard.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Edit"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Delete"].firstMatch.exists)
+        shot("board-swipe-actions")
+        resolveBoard.tap()
+        gone(app.tables["fei.comments.list"])
+        shot("board-resolved")
+
+        app.terminate()
+        app.launch()
+        openNote(tableTitle)
+        try tapCell("Open slot")
+        let blockButton = app.buttons["fei.edit.block-actions"].firstMatch
+        XCTAssertTrue(blockButton.waitForExistence(timeout: 8), app.debugDescription)
+        blockButton.tap()
+        let blockMenu = app.tables["fei.block.controls"]
+        XCTAssertTrue(blockMenu.waitForExistence(timeout: 8))
+        blockMenu.cells["fei.block.table"].tap()
+        let controls = app.tables["fei.table.controls"]
+        XCTAssertTrue(controls.waitForExistence(timeout: 8), app.debugDescription)
+        let cellComment = controls.cells["fei.table.comment-cells"]
+        if !cellComment.isHittable { controls.swipeUp() }
+        cellComment.tap()
+        compose("Table cells · B1", "Confirm this owner.", "table-cell")
+        closeComments()
+        try tapCell("Open slot")
+        blockButton.tap()
+        XCTAssertTrue(blockMenu.waitForExistence(timeout: 8))
+        let wholeTable = blockMenu.cells["fei.block.comment-block"]
+        if !wholeTable.isHittable { blockMenu.swipeUp() }
+        wholeTable.tap()
+        compose("Entire table", "Review the assignments together.", "table")
+        closeComments()
+        shot("table-markers")
+        let tableRect = try blockRect { ($0["kind"] as? String)?.hasPrefix("Table(") == true }
+        openMarker(tableRect, text: "Confirm this owner.", image: "table-cell-context")
+        app.cells["fei.comments.preview"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Review the assignments together."].waitForExistence(timeout: 6))
+        shot("whole-table-context")
+        app.buttons["fei.comments.all"].tap()
+        XCTAssertTrue(app.segmentedControls["fei.comments.filter"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Review the assignments together."].waitForExistence(timeout: 5))
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCTAssertGreaterThan(app.tables["fei.comments.list"].frame.width, 420)
+        }
+        shot("table-all-comments")
+        closeComments()
+        shot("table-context-dismissed")
+    }
+
     func testNewFolderUsesNativeForm() {
         continueAfterFailure = false
         let app = XCUIApplication()

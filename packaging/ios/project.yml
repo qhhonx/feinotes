@@ -61,6 +61,7 @@ targets:
       - ThemeEditor.swift
       - TextActions.swift
       - EditorControls.swift
+      - Comments.swift
       - LinkForm.swift
       - FilePreview.swift
       - Find.swift

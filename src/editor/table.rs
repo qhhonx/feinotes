@@ -540,6 +540,7 @@ impl R<'_> {
             grid = grid.child(canvas(move |b, _, _| st.grid.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full());
         }
 
+        let comment_cells = if self.ghost { Default::default() } else { ed.marked_comment_cells(id) };
         for (r, c, cell) in t.cells() {
             let (rs, cs) = (cell.rowspan.max(1) as usize, cell.colspan.max(1) as usize);
             let w: f32 = widths[c..(c + cs).min(n)].iter().sum();
@@ -579,6 +580,8 @@ impl R<'_> {
                     .when(r + rs >= t.rows.len() && c + cs >= n, |d| d.rounded_br(px(table_r)))
                     .when_some(bg, |d, c| d.bg(c))
                     .when(selected && moving.is_some(), |d| d.opacity(0.8))
+                    .when(comment_cells.contains(&(r, c)), |d| d.child(div().absolute().inset_0()
+                        .bg(crate::design::color::control_fill().opacity(0.12))))
                     .child(self.blocks(&cell.blocks, Env { table_header: header, width: w - 2. * pad_x - 1., ..env }, cx))
                     .when(selected && !danger, |d| d.child(div().absolute().inset_0().bg(Theme::selection())));
             if sticky && r == 0 {
@@ -735,6 +738,10 @@ impl R<'_> {
 
         if whole {
             grid = grid.child(div().absolute().left(px(BAR)).top(px(BAR)).right_0().bottom_0().bg(Theme::block_hover()));
+        }
+        if !self.ghost && ed.comment_marks_table(id) {
+            grid = grid.child(div().absolute().left(px(BAR)).top(px(BAR)).right_0().bottom_0()
+                .rounded(px(table_r)).border_1().border_color(crate::design::color::control_fill().opacity(0.7)));
         }
 
         // Column resizers: 10px hot zones whose right edge is 3px past each border.

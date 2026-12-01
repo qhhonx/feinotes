@@ -20,6 +20,7 @@ use std::time::Duration;
 
 pub enum EditorEvent {
     Changed,
+    CommentsChanged,
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     CloudUndo { redo: bool },
     /// ⌘S: write to disk now instead of waiting for the autosave debounce.
@@ -257,6 +258,7 @@ pub struct Editor {
     pub emoji_search_active: bool,
     pub(super) cover_ui: super::cover::CoverUi,
     pub find: Option<super::find::Find>,
+    pub(super) comments: super::comments::Panel,
     pub find_field: Entity<TextField>,
     pub replace_field: Entity<TextField>,
     /// 页宽设置 of this document.
@@ -548,6 +550,7 @@ impl Editor {
             emoji_search_active: false,
             cover_ui: super::cover::CoverUi::new(),
             find: None,
+            comments: Default::default(),
             find_field,
             replace_field,
             page_width,
@@ -2218,6 +2221,8 @@ impl Editor {
             self.menu = None;
         } else if self.find.is_some() {
             return self.close_find(window, cx);
+        } else if self.comments.open {
+            return self.close_comments(window, cx);
         } else if self.read_only {
             // Nothing to select blocks for.
             self.core.sel = Selection::caret(self.core.sel.head);

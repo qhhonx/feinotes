@@ -119,6 +119,7 @@ impl Editor {
     fn open_board_view(&mut self, id: BlockId, view_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(BlockKind::Board(bd)) = self.core.block(id).map(|b| b.kind.clone()) else { return };
         if self.board_open() || self.preview { return; }
+        if self.comments.open { self.close_comments(window, cx); }
         #[cfg(target_os = "ios")]
         {
             self.dismiss_touch_menu();
@@ -189,6 +190,7 @@ impl Editor {
     /// a standalone file is left altogether.
     pub(super) fn close_board(&mut self, board: Option<Arc<Board>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, ..)) = self.boards.open.take() else { return };
+        if self.comments.open { self.close_comments(window, cx); }
         if let Some(bd) = board && self.can_open_board(cx) && self.core.set_board(id, Arc::unwrap_or_clone(bd), self.boards.saved_once) {
             self.changed_preserving_viewport(window, cx);
         }
@@ -229,6 +231,8 @@ impl Editor {
 
     /// A board is open (in place of the document).
     pub fn board_open(&self) -> bool { self.boards.open.is_some() }
+
+    pub(super) fn open_board_block(&self) -> Option<BlockId> { self.boards.open.as_ref().map(|(id, ..)| *id) }
 
     #[cfg(target_os = "ios")]
     pub(crate) fn close_mobile_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {

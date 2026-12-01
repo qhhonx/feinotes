@@ -322,6 +322,7 @@ impl R<'_> {
             show_caret: caret_here && self.editing_caret() && self.ed.caret_visible,
             highlight: None,
             found: if self.ghost { vec![] } else { self.ed.find_hits(id) },
+            comments: if self.ghost { vec![] } else { self.ed.comment_marks(id) },
             author_marks: self.author_paragraph(id, &text.text).map(|paragraph|
                 self.ed.author_rail.marks(id, paragraph)
             ).unwrap_or_default(),
@@ -632,6 +633,8 @@ impl R<'_> {
             .children(self.fold_button(b, env, cx))
             .when(!self.ghost && self.ed.is_dragged(b.id), |d| d.opacity(0.))
             .children(self.ed.drop_flash_el(b.id).filter(|_| !self.ghost))
+            .children((!self.ghost).then(|| self.ed.comment_object_outline(b.id)).flatten())
+            .children((!self.ghost && !env.cell).then(|| self.ed.block_comment_marker(b.id, cx)).flatten())
             .when(atomic_caret && self.editing_caret(), |d| {
                 d.child(
                     div()
@@ -1548,8 +1551,11 @@ impl Editor {
                     .children(self.author_legend())
                     .child(
                         div()
+                            .relative()
                             .flex()
                             .items_start()
+                            .child(record_bounds(TITLE, self.block_bounds.clone()))
+                            .children(self.block_comment_marker(TITLE, cx))
                             .children(self.doc_icon_el(cx))
                             .child(div().flex_1().min_w_0().child(r.text_el(TITLE, &self.core.doc.title, spec, Align::Left, Some(crate::settings::text("请输入标题").into())))),
                     )
@@ -1715,6 +1721,17 @@ impl Editor {
             self.list.scroll_by(d);
             window.request_animation_frame();
         }
+        if matches!(req, Reveal::Find(_) | Reveal::Block(_))
+            && let Some((table, _, _)) = self.core.cell_of(block)
+            && let Some((scroll, _)) = self.tables.hscroll.borrow().get(&table)
+        {
+            let bounds = scroll.bounds();
+            let offset = scroll.offset();
+            let dx = if t.left() < bounds.left() || t.size.width > bounds.size.width { bounds.left() - t.left() }
+                else { (bounds.right() - t.right()).min(px(0.)) };
+            let x = (offset.x + dx).clamp(-crate::gpui_compat::max_scroll_x(scroll), px(0.));
+            if x != offset.x { scroll.set_offset(point(x, offset.y)); window.request_animation_frame(); }
+        }
         // Unwrapped code scrolls sideways to keep the caret (or find hit) in view.
         if !matches!(req, Reveal::Block(_))
             && let Some((scroll, _)) = self.code_hscroll.borrow().get(&block)
@@ -1737,6 +1754,7 @@ impl Editor {
         // before the caches are reset for this frame.
         self.refresh_author_rail();
         let author_detail = self.author_detail(window, cx);
+        let comment_detail = self.comment_detail(window, cx);
         let overlays = self.render_overlays(window, cx);
         let lightbox = self.lightbox_el(window, cx);
         let board = self.board_el();
@@ -2036,6 +2054,7 @@ impl Editor {
             .children(catalogue)
             .children(overlays)
             .children(author_detail)
+            .children(comment_detail)
             .children(col_overlay)
             .children(table_overlay)
             .children(block_overlay)
@@ -2098,18 +2117,29 @@ impl IntoElement for ThemedPage {
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(target_os = "ios")]
-        self.publish_native_find(cx);
+        { self.publish_native_find(cx); self.publish_native_comments(window, cx); }
+        self.refresh_comment_groups();
         let t0 = std::time::Instant::now();
         // A board open over the whole window covers the note: only the board
         // renders (the note would otherwise be laid out again on every frame
         // the board draws, and its keys and pointer handlers sit under it).
         #[cfg(target_os = "ios")]
         if self.board_open() || self.table_open() { super::touch::clear_native_scroll_layout(); }
-        if self.board_open() { return div().size_full().children(self.board_el()).into_any_element(); }
-        if self.table_open() { return div().size_full().children(self.table_el()).into_any_element(); }
-        let style = crate::themes::document_style(self.displayed_theme());
-        let child = crate::themes::with_style(style, || self.render_editor(window, cx).into_any_element());
-        let el = ThemedPage { style, child }.into_any_element();
+        let editor = if self.board_open() {
+            div().size_full().children(self.board_el()).into_any_element()
+        } else if self.table_open() {
+            div().size_full().children(self.table_el()).into_any_element()
+        } else {
+            let style = crate::themes::document_style(self.displayed_theme());
+            let child = crate::themes::with_style(style, || self.render_editor(window, cx).into_any_element());
+            ThemedPage { style, child }.into_any_element()
+        };
+        #[cfg(not(target_os = "ios"))]
+        let el = if let Some(comments) = self.comment_panel(window, cx) {
+            div().relative().size_full().child(editor).child(comments).into_any_element()
+        } else { editor };
+        #[cfg(target_os = "ios")]
+        let el = editor;
         crate::devtools::RENDER_NS.fetch_add(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         el
     }
@@ -2342,6 +2372,8 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
             .children(self.fold_button(b, env, cx))
             .when(!self.ghost && self.ed.is_dragged(b.id), |d| d.opacity(0.))
             .children(self.ed.drop_flash_el(b.id).filter(|_| !self.ghost))
+            .children((!self.ghost).then(|| self.ed.comment_object_outline(b.id)).flatten())
+            .children((!self.ghost && !env.cell).then(|| self.ed.block_comment_marker(b.id, cx)).flatten())
             .when(atomic_caret && self.editing_caret(), |d| {
                 d.child(
                     div()

@@ -258,7 +258,13 @@ final class EditorHost: FeiRouteController {
 
     private func startEditor(at library: URL) {
         #if FEI_MOBILE_QA
-        if Bundle.main.bundleIdentifier == "app.feinotes.mobile.feedback45",ProcessInfo.processInfo.environment["FEI_MOBILE_QA_SEED"] == "1",let fixture = Bundle.main.url(forResource: "MobileFixtures",withExtension: nil) { setenv("FEI_MOBILE_QA_FIXTURES",fixture.path,1) }
+        if let identity = Bundle.main.bundleIdentifier,
+           ["app.feinotes.mobile.feedback45", "local.feinotes.comments.qa"].contains(identity),
+           (identity == "local.feinotes.comments.qa" || ProcessInfo.processInfo.environment["FEI_MOBILE_QA_SEED"] == "1"),
+           ProcessInfo.processInfo.environment["FEI_MOBILE_QA_FIXTURES"] == nil,
+           let fixture = Bundle.main.url(forResource: "MobileFixtures",withExtension: nil) {
+            setenv("FEI_MOBILE_QA_FIXTURES",fixture.path,1)
+        }
         #endif
         guard library.path.withCString(fei_ipad_start),
               let window = gpui_ios_get_window(),
@@ -479,6 +485,14 @@ final class EditorHost: FeiRouteController {
     }
     @objc private func editorBrowserTap() { let action = browserTapAction; setBrowserTapGuard(nil); action?() }
     var navigationEditorTools: [UIBarButtonItem] { toolbarAtTop && toolbarState?.kind == "note" && toolbarState?.find_active != true ? editorToolbar.navigationItems : [] }
+    func commentSourceRect(_ point: CGPoint, in presenter: UIView) -> CGRect? {
+        guard let frame = editorView, !frame.isHidden, frame.window === presenter.window else { return nil }
+        let renderView = frame.controller.view ?? frame
+        guard renderView.bounds.insetBy(dx: -2, dy: -2).contains(point) else { return nil }
+        let target = renderView.convert(point, to: presenter)
+        return CGRect(x: target.x - 2, y: target.y - 8, width: 4, height: 16)
+    }
+
     func prepareEditorInput() { view.layoutIfNeeded(); drawFrame(); gpui_ios_show_keyboard(gpui_ios_get_window()) }
     func settleEditorComposition() {
         func input(_ view: UIView) -> (any UITextInput)? {

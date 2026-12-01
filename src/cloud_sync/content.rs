@@ -41,6 +41,8 @@ pub fn seed(content: &Document) -> Result<Vec<u8>> {
     let doc = configured();
     doc.set_peer_id(SEED_PEER)?;
     write_document(&doc, content, 0, false)?;
+    doc.commit();
+    write_comments(&doc, content)?;
     Ok(doc.export(ExportMode::Snapshot)?)
 }
 
@@ -55,6 +57,7 @@ pub fn edit_with_transfer(doc: &LoroDoc, peer: u64, content: &Document, transfer
     if let Some(transfer) = transfer { super::paragraphs::transfer(doc, transfer)?; }
     write_document(doc, content, 4, true)?;
     doc.commit();
+    write_comments(doc, content)?;
     if doc.oplog_vv() == before { return Ok(None); }
     Ok(Some(doc.export(ExportMode::updates(&before))?))
 }
@@ -133,13 +136,24 @@ impl TreeWrite<'_> {
     }
 }
 
+fn write_comments(doc: &LoroDoc, content: &Document) -> Result<()> {
+    if content.comments.is_empty() { return Ok(()); }
+    let map = doc.get_map("fei-comments");
+    for (id, event) in content.comments.iter() {
+        if map.get(id).is_none() { map.insert(id, serde_json::to_string(event)?)?; }
+    }
+    doc.set_next_commit_origin("sync-metadata/comments");
+    doc.commit();
+    Ok(())
+}
+
 fn write_document(doc: &LoroDoc, content: &Document, jitter: u8, fine_tables: bool) -> Result<()> {
     // Older writers update the header for icons and covers. A separate key
     // lets them edit either without erasing a newer client's theme choice.
     let note = doc.get_map("note");
     if let Some(theme) = content.theme { put(&note, "document_theme", theme.id())?; }
     else if note.get("document_theme").is_some() { note.delete("document_theme")?; }
-    let header = Document { theme: None, title: RichText::default(), icon: content.icon.clone(), cover: content.cover.clone(), blocks: vec![] };
+    let header = Document { title: RichText::default(), icon: content.icon.clone(), cover: content.cover.clone(), blocks: vec![], ..Default::default() };
     put(&doc.get_map("note"), "header", &crate::docxml::serialize_header(&header))?;
     if fine_tables { super::paragraphs::write(doc, TITLE, &content.title)?; }
     else { write_legacy(&doc.get_text("title"), &content.title)?; }
@@ -333,6 +347,11 @@ pub(super) fn project(doc: &LoroDoc) -> Result<(Document, bool)> {
     let header = value(&doc.get_map("note"), "header").context("Missing note header")?;
     let mut target = crate::docxml::parse(&header)?;
     target.theme = value(&doc.get_map("note"), "document_theme").as_deref().and_then(crate::model::DocumentTheme::parse);
+    let comments = doc.get_map("fei-comments");
+    target.comments = std::sync::Arc::new(comments.keys().filter_map(|id| {
+        let event = serde_json::from_str(&value(&comments, id.as_str())?).ok()?;
+        Some((id.to_string(), event))
+    }).collect());
     target.title = super::paragraphs::read(doc, TITLE)?;
     let tree = doc.get_tree("blocks");
     let aliases = table_aliases(doc, &tree)?;
@@ -553,6 +572,50 @@ mod tests {
         typed.theme = None;
         right.import(&edit(&left, 101, &typed)?.unwrap())?;
         assert_eq!(render(&right)?.theme, None);
+        Ok(())
+    }
+
+    #[test]
+    fn comments_merge_across_replicas_and_body_undo() -> Result<()> {
+        use fdl_core::comments::{Change, CommentEvent, threads};
+        let initial = fixture("<title>Comment Merge</title><p>Original body</p>")?;
+        let left = open(&seed(&initial)?)?;
+        let mut source = render(&left)?;
+        let add = |doc: &mut Document, id: &str, peer: &str, order, change| {
+            std::sync::Arc::make_mut(&mut doc.comments).insert(id.into(), CommentEvent {
+                thread: "thread".into(), order, time: order, author: peer.into(), change,
+            });
+        };
+        add(&mut source, "thread", "left", 1, Change::Start { anchor: vec![], text: "Initial".into() });
+        edit(&left, 11, &source)?.context("Missing comment update")?;
+        let right = open(&left.export(ExportMode::Snapshot)?)?;
+        let mut left_note = render(&left)?;
+        let mut right_note = render(&right)?;
+        add(&mut left_note, "z-left", "left", 2, Change::Reply { text: "Left".into() });
+        left_note.theme = Some(crate::model::DocumentTheme::Obsidian);
+        add(&mut right_note, "a-right", "right", 2, Change::Reply { text: "Right".into() });
+        right_note.blocks[0].text = RichText::plain("Right edited body");
+        let left_delta = edit(&left, 11, &left_note)?.context("Missing left update")?;
+        let right_delta = edit(&right, 22, &right_note)?.context("Missing right update")?;
+        left.import(&right_delta)?;
+        right.import(&left_delta)?;
+        let merged = render(&left)?;
+        assert_eq!(merged, render(&right)?);
+        assert_eq!(merged.theme, Some(crate::model::DocumentTheme::Obsidian));
+        assert_eq!(threads(&merged.comments)[0].messages.iter().map(|m| m.text).collect::<Vec<_>>(), ["Initial", "Right", "Left"]);
+        assert_eq!(merged.blocks[0].text.text, "Right edited body");
+
+        let mut history = super::super::history::History::new(left, 32)?;
+        let mut core = crate::editor::core::Core::new(merged);
+        core.checkpoint(crate::editor::core::EditKind::Other);
+        core.doc.blocks[0].text = RichText::plain("Temporary body change");
+        add(&mut core.doc, "another", "left", 3, Change::Reply { text: "Surviving undo".into() });
+        history.save(&core, 32)?;
+        assert!(history.apply(false)?);
+        let undone = render(&history.doc)?;
+        assert_eq!(undone.blocks[0].text.text, "Right edited body");
+        assert_eq!(undone.theme, Some(crate::model::DocumentTheme::Obsidian));
+        assert_eq!(threads(&undone.comments)[0].messages.last().unwrap().text, "Surviving undo");
         Ok(())
     }
 

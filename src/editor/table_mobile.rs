@@ -47,7 +47,7 @@ impl Editor {
         let mut sections = Vec::new();
         let mut section = |title: &str, actions: Vec<(&str,&str,bool,bool)>| {
             sections.push(serde_json::json!({"title": title,"actions": actions.into_iter().map(|(key,title,enabled,checked)|
-                serde_json::json!({"key": key,"title": title,"enabled": enabled,"checked": checked,"destructive": key.starts_with("delete-")})).collect::<Vec<_>>() }));
+                serde_json::json!({"key": key,"title": title,"enabled": enabled,"checked": checked,"destructive": key.starts_with("delete-"),"dismiss": key == "comment-cells"})).collect::<Vec<_>>() }));
         };
         section(tr("选择","Selection"),vec![
             ("select-cell",tr("选择单元格","Select cell"),true,false),
@@ -57,6 +57,9 @@ impl Editor {
             ("extend-right",tr("向右扩选单元格","Extend selection right"),self.core.cell_sel.map_or(col,|s| s.head.1)+1 < table.ncols(),false),
             ("extend-down",tr("向下扩选单元格","Extend selection down"),self.core.cell_sel.map_or(row,|s| s.head.0)+1 < table.rows.len(),false),
         ]);
+        if self.can_comment(cx) {
+            section(tr("批注","Comments"),vec![("comment-cells",tr("批注单元格","Comment on cells"),true,false)]);
+        }
         let editable = !self.read_only && crate::cloud_sync::shared::can_edit_in(&self.library_root,cx);
         if editable {
             section(tr("插入","Insert"),vec![
@@ -104,11 +107,17 @@ impl Editor {
         let Some(stamp) = self.table_menu.take() else { return };
         let valid = stamp.stamp.matches(self,serial,"table");
         let selection_only = matches!(action,"select-cell"|"select-row"|"select-column"|"select-table"|"extend-right"|"extend-down");
-        let known = selection_only || matches!(action,"row-before"|"row-after"|"column-before"|"column-after"|"merge"|"split"|"delete-row"|"delete-column"|"delete-table"
+        let known = selection_only || matches!(action,"comment-cells"|"row-before"|"row-after"|"column-before"|"column-after"|"merge"|"split"|"delete-row"|"delete-column"|"delete-table"
             |"vertical-top"|"vertical-middle"|"vertical-bottom"|"width-narrow"|"width-wide"|"row-up"|"row-down"|"column-left"|"column-right"|"header-row"|"header-column"|"distribute")
             || action.starts_with("format:") || action.strip_prefix("background-color:").is_some_and(|v|crate::theme::CELL_BG_COLORS.contains(&if v == "none" { None } else { Some(v) }));
         if !valid || !known || (!selection_only && (self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx))) { self.invalidate_table_controls(); return; }
         let Some((table,row,col)) = self.mobile_table_target().filter(|t| t.0 == stamp.table) else { self.invalidate_table_controls(); return };
+        if action == "comment-cells" {
+            let range = self.core.cell_range().map(|(_, range)| range)
+                .unwrap_or_else(|| crate::model::CellRange::span((row, col), (row, col)));
+            self.start_cell_comment(table, range, window, cx);
+            return;
+        }
         let Some(t) = self.core.table(table) else { return };
         let (nr,nc) = (t.rows.len(),t.ncols());
         let span = t.rows.get(row).and_then(|r| r.get(col)).map(|c| (c.rowspan as usize,c.colspan as usize)).unwrap_or((1,1));

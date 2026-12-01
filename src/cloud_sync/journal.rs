@@ -2115,6 +2115,86 @@ fn restores_existing_xml_and_compressed_versions_from_the_same_library() -> Resu
 
 #[cfg(test)]
 #[test]
+fn anchored_comments_survive_personal_and_shared_sync_and_history_compaction() -> Result<()> {
+    use crate::model::CellRange;
+    use fdl_core::comments::{self, Anchor, Change, CommentEvent};
+    for participant in [false, true] {
+        let source = HistoryFixture::new()?;
+        let destination = HistoryFixture::new()?;
+        let body = crate::docxml::parse(&format!(
+            r#"<title>Comments sync</title><whiteboard type="excalidraw">{{"elements":[],"files":{{}}}}</whiteboard><table><tr><td><p>C1</p></td></tr></table><p>{}</p>"#,
+            "Repeated text for history archive. ".repeat(150)))?;
+        let register = |fixture: &HistoryFixture, id: &str, owner| -> Result<()> {
+            let room = shared::Room { scope: shared::Scope { note: id.into(), owner, folder: false }, title: "Comments sync".into() };
+            std::fs::write(fixture.0.join(".cloud-restore-ready"), format!("{}\nshared\n", "a".repeat(64)))?;
+            std::fs::write(fixture.0.join(shared::MARKER), serde_json::to_vec(&room)?)?;
+            Ok(())
+        };
+        let mut raw = Store::open_sqlite_at(source.0.clone())?;
+        let id = if participant {
+            let id = uuid::Uuid::new_v4().to_string();
+            register(&source, &id, None)?;
+            register(&destination, &id, Some("synthetic-owner".into()))?;
+            id
+        } else { raw.create_from(&body)? };
+        let mut journal = Journal::open(&source.0, None)?;
+        if participant {
+            journal.seed_shared(&body, "", DocKind::Doc).context("seed shared note")?;
+            journal.access = Some(Access::ReadWrite);
+        } else { journal.merge(&Default::default()).context("index personal source")?; }
+        let mut store = SharedStore::for_test(raw);
+        let mut core = Core::new(store.load_for_edit(&id, false)?);
+        let initial = journal.text_state(&id)?.context("missing initial note")?;
+        let board = core.doc.blocks[0].id;
+        let table = core.doc.blocks[1].id;
+        let emphasis = CellRange::span((0, 0), (0, 0));
+        let board_anchor = Anchor::on_block(&core, board, "Board".into(), true).unwrap();
+        let cell_anchor = Anchor::on_cells(&core, table, emphasis, "A1".into(), true).unwrap();
+        for (index, (key, anchor)) in [("board", board_anchor), ("cell", cell_anchor)].into_iter().enumerate() {
+            std::sync::Arc::make_mut(&mut core.doc.comments).insert(key.into(), CommentEvent {
+                thread: key.into(), order: index as u64 + 1, time: 1, author: "qa".into(),
+                change: Change::Start { anchor: vec![anchor], text: "Please review".into() },
+            });
+            journal.save(&mut store, &id, &core).with_context(|| format!("save {key} comment (shared={participant})"))?;
+        }
+        let expected = core.doc.comments.clone();
+        let state = journal.text_state(&id)?.context("missing updated note")?;
+        assert_eq!(content::render(&state).context("render sender snapshot")?.comments, expected);
+        let mut receiver = Journal::open(&destination.0, None)?;
+        let initial_edit = Edit { id: uuid::Uuid::new_v4().to_string(), note: id.clone(),
+            data: super::Bytes(initial.export(ExportMode::Snapshot)?), collaborator: false, author: None };
+        let updates = journal.request_with_uploads(true)?.edits.into_iter().filter(|edit| edit.note == id);
+        let edits = std::iter::once(initial_edit).chain(updates).collect();
+        receiver.receive(Changes { retention: Some(retention::Receipt { reset: false, ready: true, deleted: vec![], chunks: vec![] }),
+            uploaded: vec![], edits, token: Some(super::Bytes(vec![1])), more: false, legacy: false,
+            room_access: participant.then_some(Access::ReadOnly), upload_quota_exceeded: false, #[cfg(feature = "devtools")] cursor_replayed: false })?;
+        receiver.merge(&Default::default()).context("merge received edits")?;
+        let downloaded = receiver.text_state(&id)?.context("missing received note")?;
+        assert_eq!(content::render(&downloaded).context("render receiver snapshot")?.comments, expected);
+        let compacted = retention::compact(&receiver.db, &id, &downloaded)?.context("missing checkpoint")?
+            .snapshot.context("missing compacted data")?;
+        let (_, bytes) = retention::unpack(&compacted.data.0)?;
+        let restored = Core::new(content::render(&content::open(bytes)?).context("render retained checkpoint")?);
+        assert_eq!(restored.doc.comments, expected);
+        let cards = comments::threads(&restored.doc.comments);
+        assert_eq!(cards[0].anchor[0].object_block(&restored), Some(board));
+        assert_eq!(cards[1].anchor[0].object_block(&restored), Some(table));
+        assert_eq!(cards[1].anchor[0].object_cells(restored.table(table).unwrap()), Some((vec![0], vec![0])));
+        let version = archive(&receiver.db, &id, &restored.doc, "", true)?;
+        let encoding: String = receiver.db.query_row("SELECT typeof(body) FROM sync_history WHERE sequence = ?1", [version], |r| r.get(0))?;
+        assert_eq!(encoding, "blob");
+        assert_eq!(receiver.version(&id, version)?.0.comments, expected);
+        if participant {
+            journal.access = Some(Access::ReadOnly);
+            assert_eq!(store.load(&id)?.comments, expected);
+            assert!(journal.save(&mut store, &id, &core).is_err());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
 fn linear_history_is_bounded_without_expiring_conflict_recovery() -> Result<()> {
     use crate::model::{Block, RichText};
     let fixture = HistoryFixture::new()?;

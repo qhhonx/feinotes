@@ -366,6 +366,7 @@ pub struct RichTextElement {
     pub highlight: Option<Box<dyn Fn(&str) -> Vec<crate::highlight::Span>>>,
     /// 查找和替换 hits as (range, is_current), tinted over the glyphs.
     pub found: Vec<(Range<usize>, bool)>,
+    pub comments: Vec<Range<usize>>,
     pub author_marks: Vec<(Range<usize>, Hsla)>,
     /// Equation numbers shown before this block (`katexEqnNo`).
     pub eq_counter: u32,
@@ -1337,6 +1338,13 @@ impl Element for RichTextElement {
         self.listen_equations(&prepaint.placed, window);
         if !self.text.is_empty() {
             self.paint_strikes(layout, window);
+        }
+        let accent = crate::design::color::control_fill();
+        for range in &self.comments {
+            for row in layout.rects_for(range.clone()) {
+                window.paint_quad(fill(row, accent.opacity(0.12)));
+                window.paint_quad(fill(Bounds::new(point(row.left(), row.bottom() - px(2.)), size(row.size.width, px(1.))), accent));
+            }
         }
         // Find marks sit over the text box of each hit.
         let box_h = (px(self.spec.size * 1.4)).min(lh);

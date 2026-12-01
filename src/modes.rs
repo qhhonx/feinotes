@@ -237,7 +237,7 @@ impl Workspace {
             .child(item("mode-edit", "pen-line", crate::settings::text("编辑"), crate::settings::text("可编辑文档"), !reading, false))
             .child(item("mode-read", if crate::FEI_NOTES { "book-open" } else { "eye-open" }, crate::settings::text("阅读"),
                 if crate::FEI_NOTES { crate::settings::tr("仅查看文档", "View this document") }
-                else { crate::settings::tr("仅查看或评论文档", "View or comment on this document") }, reading, true));
+                else { crate::settings::tr("仅查看或批注文档", "View or comment on this document") }, reading, true));
         let (pos, corner) = crate::design::hang(at, crate::design::Align::Start, None);
         Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(crate::design::menu::EDGE)).child(menu.fit(crate::design::room(pos, corner)))).with_priority(2).into_any_element())
     }

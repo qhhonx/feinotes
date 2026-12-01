@@ -436,6 +436,7 @@ pub struct CloudStep<'a> {
 /// undo and redo keep both as they are now instead of the snapshot's.
 pub fn keep_outside_history(now: &Document, restored: &mut Document) {
     restored.theme = now.theme;
+    restored.comments = now.comments.clone();
     restored.icon = now.icon.clone();
     let mut folded = HashMap::default();
     now.for_each_block(|b| {

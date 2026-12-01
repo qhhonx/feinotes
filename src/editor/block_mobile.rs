@@ -89,6 +89,9 @@ impl Editor {
         }
         if table { edit.push(action("table",tr("表格操作","Table controls"),true)); }
         edit.push(action("add-below",tr("在下方添加","Add below"),true));
+        if self.can_comment(cx) {
+            edit.push(action("comment-block", if table { tr("批注整张表格","Comment on entire table") } else { tr("添加块批注","Comment on block") }, true));
+        }
         let mut delete = action("delete",if table { tr("删除整张表格","Delete entire table") } else { tr("删除块","Delete block") },true);
         delete["destructive"] = json!(true);
         let align = self.core.block(id).map(|b|b.align).unwrap_or(Align::Left);
@@ -127,6 +130,7 @@ impl Editor {
         let Some((id,selected)) = self.mobile_block_toolbar_target() else { return };
         if !selected && self.mobile_table_block_from_cell() != Some(id) { return; }
         let action = match name {
+            "comment-block" => { self.start_block_comment(id, window, cx); return; }
             "cut" => BlockAct::Cut, "copy" => BlockAct::Copy, "delete" => BlockAct::Delete,
             "indent" if self.core.can_indent(id) => BlockAct::Indent,
             "outdent" if self.core.can_outdent(id) => BlockAct::Outdent,

@@ -646,7 +646,7 @@ pub fn parse_file(text: &str, title: &str, base: Option<&Path>) -> Document {
     if blocks.is_empty() {
         blocks.push(Block::text(""));
     }
-    Document { title: RichText::plain(title), theme: file_theme(front), icon: None, cover: None, blocks }
+    Document { title: RichText::plain(title), theme: file_theme(front), icon: None, cover: None, blocks, ..Default::default() }
 }
 
 const THEME_KEY: &str = "feinotes-theme:";

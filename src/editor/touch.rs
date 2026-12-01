@@ -169,7 +169,8 @@ impl Editor {
         let tr = crate::settings::tr;
         let request = serde_json::json!({ "serial": serial,"x": f32::from(position.x),"y": f32::from(position.y),"rect": rect,"handles": handles,
             "editable": !self.read_only && crate::cloud_sync::shared::can_edit_in(&self.library_root,cx),"selected": !self.core.sel.is_collapsed() || self.core.in_block_mode() || self.core.cell_sel.is_some(),
-            "labels": { "cut": tr("剪切","Cut"),"copy": tr("复制","Copy"),"paste": tr("粘贴","Paste"),
+            "canComment": self.can_comment(cx) && !self.core.sel.is_collapsed(),
+            "labels": { "comment": tr("添加批注","Add comment"),"cut": tr("剪切","Cut"),"copy": tr("复制","Copy"),"paste": tr("粘贴","Paste"),
                 "select-all": tr("全选","Select All"),"bold": tr("加粗","Bold"),"italic": tr("斜体","Italic"),"format":tr("更多样式…","More styles…") } });
         if let Ok(json) = std::ffi::CString::new(request.to_string()) { unsafe { fei_ios_present_text_menu(json.as_ptr()); } }
     }
@@ -177,7 +178,7 @@ impl Editor {
     pub(crate) fn validate_touch_menu(&mut self, serial: u64, action: &str, cx: &App) -> bool {
         let Some(stamp) = self.touch.menu.take() else { return false };
         stamp.serial == serial && stamp.generation == self.core.generation && stamp.selection == self.core.sel && stamp.blocks == self.core.block_sel && stamp.cells == self.core.cell_sel
-            && (matches!(action,"copy" | "select-all") || (!self.read_only && crate::cloud_sync::shared::can_edit_in(&self.library_root,cx)))
+            && (matches!(action,"copy" | "select-all") || (action == "comment" && self.can_comment(cx)) || (!self.read_only && crate::cloud_sync::shared::can_edit_in(&self.library_root,cx)))
     }
 
     pub(crate) fn repeat_touch_menu(&mut self, cx: &mut Context<Self>) { self.present_touch_menu(self.touch.point,cx); }

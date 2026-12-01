@@ -24,13 +24,14 @@ const TABLE_HANDLE_DX: f32 = 44.5;
 const TABLE_HANDLE_DY: f32 = 16.5 + 13.;
 /// The selection toolbar's items (design::toolbar): T▾, |, ≡▾, |, six marks and 转为公式, A▾, |, 更多; Markdown
 /// documents drop ≡▾ and A▾ (and the rule after ≡▾).
-fn toolbar_widths(md: bool) -> Vec<f32> {
+fn toolbar_widths(md: bool, comment: bool) -> Vec<f32> {
     use crate::design::toolbar::w;
     let mut v = vec![w::DROPDOWN, w::SEPARATOR];
     if !md { v.extend([w::DROPDOWN, w::SEPARATOR]) }
     v.extend([w::TOGGLE; 7]);
     if !md { v.push(w::SPLIT) }
     v.extend([w::SEPARATOR, w::BUTTON]);
+    if comment { v.push(w::BUTTON); }
     v
 }
 /// Callout hover bar: a toolbar with the palette button; it floats 9px
@@ -814,7 +815,12 @@ impl Editor {
             .child(row("bm-copy", "copy", crate::settings::text("复制"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Copy)))
             .child(row("bm-del", "trash-2", crate::settings::text("删除"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Delete)))
             .child(separator_h().on_mouse_move(set_sub(None)))
-            .child(add_below_row(adding, cx));
+            .child(add_below_row(adding, cx))
+            .when(self.can_comment(cx), |d| d.child(MenuItem::new("bm-comment").icon("message-square").label(crate::settings::tr("添加块批注", "Comment on block"))
+                .on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
+                    cx.stop_propagation();
+                    e.start_block_comment(block, window, cx);
+                }))));
         let color_y = indent_y + ROW_H;
         let sub_el: Option<AnyElement> = match sub {
             Some(BlockSub::Indent) => {
@@ -1277,7 +1283,8 @@ impl Editor {
         let pane_right = self.rel(point(viewport.right() - px(8.), px(0.))).x;
         // Keep the bar inside the pane on both sides: a selection near the right
         // edge used to push it, and its dropdowns, past the window (#95).
-        let (at_x, tw) = toolbar_layout(&toolbar_widths(self.markdown));
+        let can_comment = self.can_comment(cx) && !sel.is_collapsed() && !cfg!(target_os = "ios");
+        let (at_x, tw) = toolbar_layout(&toolbar_widths(self.markdown, can_comment));
         let x = (hp.x - px(tw / 2.)).max(pane_left).min((pane_right - px(tw)).max(pane_left));
         let above = sp.y - px(45.) >= view_top;
         let pos = if above { point(x, sp.y - px(45.)) } else { point(x, ep.y + elh + px(5.)) };
@@ -1383,6 +1390,12 @@ impl Editor {
             )
             .when(!self.markdown, |d| d.child(self.color_split("tb-color", matches!(dropdown, Some(Menu::Color)), cx)))
             .child(sep())
+            .when(can_comment, |d| d.child(Button::ghost("tb-comment").sized(ButtonSize::Sm)
+                .icon("message-square").tip(crate::settings::tr("添加批注", "Add comment"), None)
+                .on_mouse_down(MouseButton::Left, cx.listener(|e, _, window, cx| {
+                    cx.stop_propagation();
+                    e.start_current_comment(window, cx);
+                }))))
             .child(
                 Button::ghost("tb-more")
                     .sized(ButtonSize::Sm)
@@ -1553,7 +1566,10 @@ impl Editor {
         // A Markdown file keeps only a column's alignment, no colours or
         // vertical alignment, so those are left out (as on the text toolbar).
         let md = self.markdown;
-        let (at_x, natural_w) = toolbar_layout(&table_toolbar_widths(md, whole));
+        let commentable = !mobile && self.can_comment(cx);
+        let mut widths = table_toolbar_widths(md, whole);
+        if commentable { widths.push(crate::design::toolbar::w::BUTTON); }
+        let (at_x, natural_w) = toolbar_layout(&widths);
         let viewport = self.list.viewport_bounds();
         let pane_left = viewport.left() + px(12.);
         let pane_right = viewport.right() - px(12.);
@@ -1704,6 +1720,15 @@ impl Editor {
                         }),
                     ),
             );
+        }
+
+        if commentable {
+            bar = bar.child(Button::ghost("ttb-comment").sized(ButtonSize::Sm).icon("message-square")
+                .tip_above(crate::settings::tr("批注选中单元格", "Comment on selected cells"), None)
+                .on_mouse_down(MouseButton::Left, cx.listener(|e, _, window, cx| {
+                    cx.stop_propagation();
+                    if let Some((block, range)) = e.core.cell_range() { e.start_cell_comment(block, range, window, cx); }
+                })));
         }
 
         // merge, |, (palette, |,) T▾, |, ≡▾, |, five marks, (A▾)
@@ -1858,7 +1883,12 @@ impl Editor {
             .child(toggle("bm-hcol", "header-col", crate::settings::text("标题列"), hcol, BlockAct::HeaderCol))
             .child(plain("bm-dist", "distribute-cols", crate::settings::text("均分列宽"), BlockAct::DistributeCols))
             .child(separator_h().on_mouse_move(set_sub(None)))
-            .child(add_below_row(matches!(sub, Some(BlockSub::Add(_))), cx));
+            .child(add_below_row(matches!(sub, Some(BlockSub::Add(_))), cx))
+            .when(self.can_comment(cx), |d| d.child(MenuItem::new("bm-table-comment").icon("message-square").label(crate::settings::tr("批注整张表格", "Comment on entire table"))
+                .on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
+                    cx.stop_propagation();
+                    e.start_block_comment(block, window, cx);
+                }))));
         let sub_el = (sub == Some(BlockSub::Indent)).then(|| {
             let indent_row = |id: &'static str, ic: &'static str, label: &'static str, keys: Option<&'static str>, enabled: bool, a: BlockAct| {
                 if enabled {
