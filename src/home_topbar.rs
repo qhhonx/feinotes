@@ -144,9 +144,9 @@ impl Workspace {
                     })));
             }
         }
-        menu.child(MenuSeparator::new()).child(MenuItem::new("home-folders-first").label(tr("文件夹优先", "Folders first")).checked(self.home.folders_first && self.home.sort != HomeSort::Manual)
-            .when(self.home.sort == HomeSort::Manual, |d| d.opacity(0.4))
-            .on_click(cx.listener(|w, _, _, cx| { if w.home.sort == HomeSort::Manual { return; } w.home.folders_first = !w.home.folders_first; w.save_home(); w.home.view_menu = false; cx.notify(); })))
+        menu.child(MenuSeparator::new()).child(MenuItem::new("home-folders-first").label(tr("文件夹优先", "Folders first")).checked(self.home.current_folders_first() && self.home.order() != HomeSort::Manual)
+            .when(self.home.order() == HomeSort::Manual, |d| d.opacity(0.4))
+            .on_click(cx.listener(|w, _, _, cx| { if w.home.order() == HomeSort::Manual { return; } w.home.toggle_current_folders_first(); w.save_home(); w.home.view_menu = false; cx.notify(); })))
     }
 
     /// 显示 (Finder's and Notion's view options): 视图 and 排序 in one menu; 只看收藏 stays out, a star of its own.

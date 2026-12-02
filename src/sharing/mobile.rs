@@ -199,11 +199,8 @@ impl Workspace {
 }
 
 impl Workspace {
-    pub(crate) fn mobile_collection_exists(&self,id:&str,cx:&App) -> bool {
-        cx.global::<organizer::Organizer>().0.get(id).is_some_and(|p|p.title.is_some())
-    }
     pub(crate) fn mobile_collection(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        if !self.mobile_collection_exists(id,cx) { return false; }
+        if !self.collection_exists(id,cx) { return false; }
         self.sharing.collection = Some(id.into()); self.home.tab = crate::home::HomeTab::Shared;
         self.show_view(View::Home, cx); true
     }
@@ -221,7 +218,7 @@ impl Workspace {
     }
     pub(crate) fn mobile_place_shared_entry(&mut self,id:&str,parent:Option<&str>,cx:&mut Context<Self>) {
         if self.is_shared() && !self.mobile_personal_browser(cx) { return; }
-        if self.shared_list_room(id,cx).is_some() || self.mobile_collection_exists(id,cx) {
+        if self.shared_list_room(id,cx).is_some() || self.collection_exists(id,cx) {
             self.update_organizer(cx,|tree|tree.place(id,parent));
         }
     }

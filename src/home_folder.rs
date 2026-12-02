@@ -394,7 +394,7 @@ impl Workspace {
         let label = div().absolute().left(px(16.)).right(px(14.)).bottom(px(14. - lift)).flex().items_end().gap(px(8.))
             .child(div().flex_1().min_w_0().flex().flex_col()
                 .child(div().text_size(px(15.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text())
-                    .overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(display_title(&e.title))))
+                    .flex().items_center().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(display_title(&e.title))).when(e.meta.pinned && (self.view==crate::app::View::Folder || self.home.tab==crate::home::HomeTab::Recent), |d|d.child(crate::ui::icon("pin-filled",12.,Theme::pinned()).ml(px(4.)))))
                 .child(div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption())
                     .child(crate::localized_count!(count, "{} 项", "{} item", "{} items", count))))
             .when(self.batch.is_none(), |d| d.when(!id.starts_with("collection-"), |d| d

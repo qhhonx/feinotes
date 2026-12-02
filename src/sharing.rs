@@ -370,6 +370,10 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn collection_exists(&self,id:&str,cx:&App) -> bool {
+        cx.try_global::<organizer::Organizer>().is_some_and(|o|o.0.get(id).is_some_and(|p|p.title.is_some()))
+    }
+
     pub(crate) fn return_to_shared_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.navigate_personal(View::Shared, None, window, cx);
     }

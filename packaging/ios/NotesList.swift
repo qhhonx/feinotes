@@ -123,10 +123,95 @@ private final class FeiRowReorderGesture: UIGestureRecognizer {
 
 @MainActor
 private final class FeiNotesDataSource: UITableViewDiffableDataSource<Int,String> {
+    var sectionTitle: ((Int) -> String?)?
+    override func tableView(_ tableView:UITableView,titleForHeaderInSection section:Int)->String? {
+        let sections=snapshot().sectionIdentifiers
+        return sections.indices.contains(section) ? sectionTitle?(sections[section]) : nil
+    }
     var movable: ((IndexPath) -> Bool)?
     var moved: ((IndexPath,IndexPath) -> Void)?
     override func tableView(_ tableView: UITableView,canMoveRowAt indexPath: IndexPath) -> Bool { movable?(indexPath) == true }
     override func tableView(_ tableView: UITableView,moveRowAt sourceIndexPath: IndexPath,to destinationIndexPath: IndexPath) { moved?(sourceIndexPath,destinationIndexPath) }
+}
+
+@MainActor
+private final class FeiGalleryMenu: NSObject, UIContextMenuInteractionDelegate {
+    var menuProvider: (() -> UIMenu?)?
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard let menu = menuProvider?(), !menu.children.isEmpty else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
+        guard let card = interaction.view else { return nil }
+        let parameters = UIPreviewParameters()
+        parameters.visiblePath = UIBezierPath(roundedRect: card.bounds, cornerRadius: card.layer.cornerRadius)
+        return UITargetedPreview(view: card, parameters: parameters)
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionAnimating?) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+}
+
+@MainActor
+private final class FeiLibraryCard: UIButton {
+    let contextActions = FeiGalleryMenu()
+    private let glyph=UIImageView()
+    private let name=UILabel()
+    private let summary=UILabel()
+    override init(frame:CGRect) {
+        super.init(frame:frame)
+        addInteraction(UIContextMenuInteraction(delegate: contextActions))
+        let stack=UIStackView(arrangedSubviews:[glyph,name,summary])
+        stack.axis = .vertical;stack.alignment = .leading;stack.spacing=5
+        stack.translatesAutoresizingMaskIntoConstraints=false
+        addSubview(stack);stack.isUserInteractionEnabled=false
+        glyph.tintColor = .secondaryLabel;glyph.contentMode = .scaleAspectFit
+        name.numberOfLines=2;name.adjustsFontForContentSizeCategory=true
+        summary.numberOfLines=2;summary.adjustsFontForContentSizeCategory=true
+        summary.textColor = .secondaryLabel
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo:leadingAnchor,constant:13),
+            stack.trailingAnchor.constraint(equalTo:trailingAnchor,constant:-13),
+            stack.topAnchor.constraint(equalTo:topAnchor,constant:12),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo:bottomAnchor,constant:-10),
+            glyph.heightAnchor.constraint(equalToConstant:16),glyph.widthAnchor.constraint(equalToConstant:18)
+        ])
+        isAccessibilityElement=true;accessibilityTraits = .button
+    }
+    required init?(coder:NSCoder){fatalError("init(coder:) is unsupported")}
+    func configure(_ row:FeiNavigationState.Listing.Row,title:NSAttributedString?,font:UIFont,folderColor:UIColor,background:UIColor) {
+        glyph.tintColor = row.folder ? folderColor : .secondaryLabel
+        glyph.image=UIImage(systemName:row.folder ? "folder" : "doc.text")
+        name.font=font;name.textColor = .label
+        name.attributedText=title; if title == nil {name.text=row.title}
+        summary.font = .preferredFont(forTextStyle:.footnote);summary.text=row.summary
+        summary.isHidden=row.summary.isEmpty
+        backgroundColor=background;layer.cornerRadius=11;layer.cornerCurve = .continuous
+        accessibilityIdentifier="fei.note."+row.id;accessibilityLabel=row.title;accessibilityValue=row.summary
+    }
+}
+
+private final class FeiGalleryRow: UITableViewCell {
+    let cards = UIStackView()
+    override init(style:UITableViewCell.CellStyle,reuseIdentifier:String?) {
+        super.init(style:style,reuseIdentifier:reuseIdentifier)
+        selectionStyle = .none
+        backgroundConfiguration = .clear()
+        separatorInset.left = .greatestFiniteMagnitude
+        cards.distribution = .fillEqually
+        cards.spacing = 10
+        cards.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(cards)
+        NSLayoutConstraint.activate([cards.leadingAnchor.constraint(equalTo:contentView.leadingAnchor),
+            cards.trailingAnchor.constraint(equalTo:contentView.trailingAnchor),
+            cards.topAnchor.constraint(equalTo:contentView.topAnchor,constant:4),
+            cards.bottomAnchor.constraint(equalTo:contentView.bottomAnchor,constant:-6)])
+    }
+    required init?(coder:NSCoder) { fatalError("init(coder:) is unsupported") }
 }
 
 @MainActor
@@ -190,14 +275,61 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
     private lazy var copySelection = UIBarButtonItem(image: UIImage(systemName: "doc.on.doc"),style: .plain,target: self,action: #selector(copySelected))
     private lazy var moveSelection = UIBarButtonItem(image: UIImage(systemName: "folder"),style: .plain,target: self,action: #selector(moveSelected))
     private lazy var deleteSelection = UIBarButtonItem(image: UIImage(systemName: "trash"),style: .plain,target: self,action: #selector(deleteSelected))
-    private let tabs = UISegmentedControl(items: ["","",""])
     private let header = UIView()
+    private let originControl = UISegmentedControl()
     private let headerStack = UIStackView()
-    private var collapsedPinned = Set(UserDefaults.standard.stringArray(forKey: "FeiCollapsedPinnedScopes") ?? [])
     private var isBusy = false
-    private weak var pinnedHeaderButton: UIButton?
-    private weak var pinnedHeaderTitle: UILabel?
-    private weak var pinnedHeaderArrow: UIImageView?
+    private static let sharedID = "fei.library.scope.2"
+    private static let favoriteID = "fei.library.scope.1"
+    private func destinations(_ listing:FeiNavigationState.Listing) -> [String] {
+        guard listing.tabs, listing.tab == 0, listing.query.isEmpty, listing.selection == nil else {return []}
+        return listing.shared_available ? [Self.favoriteID,Self.sharedID] : [Self.favoriteID]
+    }
+    private func destinationContent(_ id:String) -> UIListContentConfiguration {
+        let shared = id == Self.sharedID
+        let count = shared ? listing?.shared_count : listing?.favorite_count
+        let glyph = folderGlyph(symbol: shared ? "person.2" : "star")
+        return folderContent(title:labels[shared ? "shared-scope" : "favorites"],detail:count.map { String(format:labels["item-count"] ?? "%d items",$0) },image:glyph)
+    }
+    private func folderContent(title:String?,detail:String?,image:UIImage?) -> UIListContentConfiguration {
+        var content=UIListContentConfiguration.cell()
+        content.text=title
+        content.image=image
+        content.textProperties.font = interfaceFont(.headline)
+        content.textProperties.numberOfLines = 2
+        content.secondaryText = detail
+        content.secondaryTextProperties.font = interfaceFont(.subheadline)
+        content.secondaryTextProperties.color = .secondaryLabel
+        content.textToSecondaryTextVerticalPadding = 4
+        content.directionalLayoutMargins = .init(top:12,leading:16,bottom:12,trailing:16)
+        content.textProperties.color = .label
+        content.imageProperties.tintColor = palette.folderColor
+        return content
+    }
+    private func openDestination(_ id:String) {
+        guard let listing,!isBusy,destinations(listing).contains(id) else{return}
+        let shared = id == Self.sharedID
+        coordinator?.send(browsesWorkspace ? "browse-scope" : "list-tab",
+            value:browsesWorkspace ? (shared ? "shared" : "favorites") : (shared ? "2" : "1"),scope:listing.scope)
+    }
+    private var galleryColumns = 1
+    private static let galleryPrefix = "fei.gallery.row."
+    private var hasGridDestinations:Bool { listing.map { !destinations($0).isEmpty } ?? false }
+    private var gridScopes = Set(UserDefaults.standard.stringArray(forKey: "FeiLibraryGridScopes") ?? [])
+
+    var visibleScrollView:UIScrollView {tableView}
+    private(set) var gridActive = false
+    private func showsPins(_ listing: FeiNavigationState.Listing) -> Bool {
+        listing.kind != "trash" && listing.query.isEmpty && !(listing.tabs && listing.tab != 0)
+    }
+    private func markedTitle(_ row:FeiNavigationState.Listing.Row) -> NSAttributedString? {
+        guard let listing, showsPins(listing), row.pinned else { return nil }
+        let title = NSMutableAttributedString(string:row.title+" ")
+        let pin = NSTextAttachment()
+        pin.image = UIImage(systemName:"pin.fill",withConfiguration:UIImage.SymbolConfiguration(pointSize:11))?.withTintColor(.secondaryLabel,renderingMode:.alwaysOriginal)
+        title.append(NSAttributedString(attachment:pin))
+        return title
+    }
     var isSelecting: Bool { listing?.selection != nil }
     private var pendingSelection = false
     private var labels: [String:String] = [:]
@@ -242,16 +374,25 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
 
     private func leadingImage(for row: FeiNavigationState.Listing.Row,inTrash: Bool) -> UIImage? {
         guard row.folder || inTrash else { return nil }
+        return folderGlyph(symbol: row.folder ? "folder" : "doc.text",
+                           inbox: row.folder && !row.shared_folder && row.clipper_destination == true,
+                           shared: row.shared_folder)
+    }
+
+    private func folderGlyph(symbol: String, inbox: Bool = false, shared: Bool = false) -> UIImage? {
         let size = UIFontMetrics(forTextStyle: .headline).scaledValue(for: 22)
         let configuration = UIImage.SymbolConfiguration(pointSize: size)
         guard let folder = UIImage(systemName: "folder",withConfiguration: configuration) else { return nil }
-        let glyph = row.folder ? folder : UIImage(systemName: "doc.text",withConfiguration: configuration)
-        guard let glyph else { return nil }
-        let canvas = CGSize(width: folder.size.width,height: max(folder.size.height,glyph.size.height,size))
+        guard let glyph = UIImage(systemName: symbol, withConfiguration: configuration) else { return nil }
+        let canvas = CGSize(width: folder.size.width, height: max(folder.size.height, size))
+        let scale = min(folder.size.width / glyph.size.width, folder.size.height / glyph.size.height, 1)
+        let width = glyph.size.width * scale
+        let height = glyph.size.height * scale
         return UIGraphicsImageRenderer(size: canvas).image { renderer in
-            glyph.draw(at: CGPoint(x: (canvas.width - glyph.size.width) / 2,y: (canvas.height - glyph.size.height) / 2))
-            guard row.folder, row.shared_folder || row.clipper_destination == true else { return }
-            let symbol = row.shared_folder ? "person.2.fill" : "scissors"
+            glyph.draw(in: CGRect(x: (canvas.width - width) / 2, y: (canvas.height - height) / 2,
+                                  width: width, height: height))
+            guard shared || inbox else { return }
+            let symbol = shared ? "person.2.fill" : "scissors"
             guard let mark = UIImage(systemName: symbol,withConfiguration: UIImage.SymbolConfiguration(pointSize: size * 0.34)) else { return }
             let badge = CGRect(x: canvas.width - mark.size.width,y: canvas.height - mark.size.height,width: mark.size.width,height: mark.size.height)
             renderer.cgContext.setBlendMode(.clear)
@@ -259,19 +400,6 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
             renderer.cgContext.setBlendMode(.normal)
             mark.draw(in: badge)
         }.withRenderingMode(.alwaysTemplate)
-    }
-
-    private func applyPinnedHeader() {
-        guard let listing else { return }
-        let collapsed = listing.query.isEmpty && collapsedPinned.contains(listing.scope)
-        pinnedHeaderArrow?.image = disclosureImage(expanded: !collapsed)
-        pinnedHeaderArrow?.tintColor = .secondaryLabel
-        pinnedHeaderTitle?.text = labels["pinned"]
-        pinnedHeaderTitle?.textColor = palette.textColor
-        pinnedHeaderTitle?.font = interfaceFont(.headline)
-        pinnedHeaderButton?.isEnabled = listing.query.isEmpty
-        pinnedHeaderButton?.accessibilityLabel = labels["pinned"]
-        pinnedHeaderButton?.accessibilityValue = collapsed ? "collapsed" : "expanded"
     }
 
     override func viewDidLoad() {
@@ -292,11 +420,19 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
         tableView.keyboardDismissMode = .interactive; tableView.alwaysBounceVertical = true
         source = FeiNotesDataSource(tableView: tableView) { [weak self] table,index,id in
             guard let self else { return nil }
+            if id.hasPrefix(Self.galleryPrefix),let listing=self.listing { return self.galleryRow(index,in:table,listing:listing) }
+            if id == Self.sharedID || id == Self.favoriteID {
+                let cell = table.dequeueReusableCell(withIdentifier:"destination") ?? UITableViewCell(style:.default,reuseIdentifier:"destination")
+                cell.contentConfiguration = self.destinationContent(id)
+                cell.accessoryType = .disclosureIndicator
+                cell.accessibilityIdentifier=id
+                return cell
+            }
             guard let row=self.rows[id] else { return nil }
             let isTrash = self.listing?.kind == "trash"
             let cell = table.dequeueReusableCell(withIdentifier: "note",for: index)
             var content = cell.defaultContentConfiguration()
-            content.text = row.title; content.textProperties.numberOfLines = 1; content.textProperties.font = self.interfaceFont(.headline)
+            content.text = row.title; if let title=self.markedTitle(row) {content.attributedText=title}; content.textProperties.numberOfLines = 2; content.textProperties.font = self.interfaceFont(.headline)
             content.textProperties.color = self.palette.textColor
             content.textProperties.adjustsFontForContentSizeCategory = true
             content.secondaryText = row.summary.isEmpty ? nil : row.summary
@@ -309,6 +445,10 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
             content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12,leading: 16,bottom: 12,trailing: 16)
             content.image = self.leadingImage(for: row,inTrash: isTrash)
             content.imageProperties.tintColor = row.folder ? self.palette.folderColor : self.palette.textColor
+            if row.folder && !isTrash {
+                content = self.folderContent(title:row.title,detail:row.summary.isEmpty ? nil : row.summary,image:self.leadingImage(for:row,inTrash:false))
+                if let title=self.markedTitle(row) {content.attributedText=title}
+            }
             cell.automaticallyUpdatesContentConfiguration = false
             cell.automaticallyUpdatesBackgroundConfiguration = false
             cell.selectionStyle = self.isSelecting || isTrash ? .none : .default
@@ -327,11 +467,11 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
                 }
                 var content = baseContent
                 let highlight = !self.isSelecting && (self.browsesWorkspace ? self.selectedNote == id : state.isSelected)
-                content.textProperties.color = highlight ? self.palette.selectedTextColor : self.palette.textColor
-                content.secondaryTextProperties.color = highlight ? self.palette.selectedTextColor : .secondaryLabel
-                content.imageProperties.tintColor = highlight ? self.palette.selectedTextColor : row.folder ? self.palette.folderColor : self.palette.textColor
+                content.textProperties.color = self.palette.textColor
+                content.secondaryTextProperties.color = .secondaryLabel
+                content.imageProperties.tintColor = row.folder ? self.palette.folderColor : self.palette.textColor
                 var background = UIBackgroundConfiguration.listGroupedCell()
-                background.backgroundColor = highlight ? self.palette.selectedColor : self.palette.rowColor
+                background.backgroundColor = highlight ? UIColor.tertiarySystemFill : self.palette.rowColor
                 background.backgroundColorTransformer = nil
                 if cell.backgroundConfiguration != background { cell.backgroundConfiguration = background }
                 if cell.contentConfiguration as? UIListContentConfiguration != content { cell.contentConfiguration = content }
@@ -339,6 +479,7 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
                 cell.accessibilityValue = [isTrash ? self.labels[row.folder ? "trash-folder-kind" : "trash-document-kind"] : nil,
                     row.shared_folder ? self.labels["already-shared-folder"] : row.shared_badge ? self.labels["already-shared"] : nil,
                     row.unread_update ? self.labels["unread-update"] : nil].compactMap { $0 }.joined(separator: ", ")
+                cell.accessoryType = .none
                 var image: UIImage?
                 let tint: UIColor
                 let size: CGSize
@@ -352,12 +493,12 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
                 } else if row.shared_badge && !self.isSelecting && !self.isReordering {
                     let pointSize = min(17,UIFontMetrics(forTextStyle: .footnote).scaledValue(for: 13,compatibleWith: cell.traitCollection))
                     image = UIImage(systemName: "person.2",withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize,weight: .regular))
-                    tint = highlight ? self.palette.selectedTextColor : .secondaryLabel
+                    tint = .secondaryLabel
                     size = CGSize(width: 30,height: 24)
                 } else if row.folder && !isTrash && !self.isSelecting {
-                    image = self.disclosureImage()
-                    tint = highlight ? self.palette.selectedTextColor : .secondaryLabel
-                    size = CGSize(width: max(16,self.disclosureSize),height: max(24,self.disclosureSize))
+                    cell.accessoryView=nil
+                    cell.accessoryType = .disclosureIndicator
+                    return
                 } else if row.unread_update && !self.isSelecting && !self.isReordering {
                     image = UIImage(systemName: "circle.fill",withConfiguration: UIImage.SymbolConfiguration(pointSize: 7))
                     tint = .systemBlue
@@ -376,6 +517,10 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
             cell.showsReorderControl = self.isReordering && !self.isSelecting
             return cell
         }
+        source.sectionTitle = { [weak self] section in
+            guard let self,section == 1,self.hasGridDestinations else{return nil}
+            return self.labels["library-root"]
+        }
         source.movable = { [weak self] path in
             guard let self,self.isReordering,!self.isSelecting,self.listing?.can_reorder == true else { return false }
             return self.canDragRow(path)
@@ -391,15 +536,13 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
         searchController.searchResultsUpdater = self; searchController.delegate = self
         searchController.obscuresBackgroundDuringPresentation = false
         searchController.hidesNavigationBarDuringPresentation = false
-        tabs.apportionsSegmentWidthsByContent=true
-        tabs.accessibilityIdentifier = "fei.notes.tabs"
-        tabs.addTarget(self,action: #selector(changeTab),for: .valueChanged)
         count.font = .preferredFont(forTextStyle: .subheadline); count.adjustsFontForContentSizeCategory = true; count.textColor = .secondaryLabel
         count.accessibilityIdentifier = "fei.notes.count"
         headerStack.axis = .vertical; headerStack.spacing = 8
         headerStack.translatesAutoresizingMaskIntoConstraints = false; header.addSubview(headerStack)
-        headerStack.addArrangedSubview(count); headerStack.addArrangedSubview(tabs)
-        NSLayoutConstraint.activate([headerStack.topAnchor.constraint(equalTo: header.topAnchor,constant: 14),headerStack.leadingAnchor.constraint(equalTo: header.leadingAnchor,constant: 20),headerStack.trailingAnchor.constraint(equalTo: header.trailingAnchor,constant: -20),headerStack.bottomAnchor.constraint(equalTo: header.bottomAnchor,constant: -12),tabs.heightAnchor.constraint(greaterThanOrEqualToConstant: 32)])
+        headerStack.addArrangedSubview(originControl)
+        headerStack.addArrangedSubview(count)
+        NSLayoutConstraint.activate([headerStack.topAnchor.constraint(equalTo: header.topAnchor,constant: 14),headerStack.leadingAnchor.constraint(equalTo: header.leadingAnchor,constant: 20),headerStack.trailingAnchor.constraint(equalTo: header.trailingAnchor,constant: -20),headerStack.bottomAnchor.constraint(equalTo: header.bottomAnchor,constant: -12)])
         tableView.tableHeaderView = header
         empty.font = .preferredFont(forTextStyle: .body); empty.textColor = .secondaryLabel
         empty.adjustsFontForContentSizeCategory = true; empty.textAlignment = .center; empty.numberOfLines = 0; empty.lineBreakMode = .byWordWrapping
@@ -517,7 +660,6 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
         compactSearch.tintColor = theme.toolbarColor
         compose.tintColor = theme.toolbarColor
         composeButton.tintColor = theme.toolbarColor
-        applyPinnedHeader()
         if changed {
             UIView.performWithoutAnimation {
                 for cell in tableView.visibleCells { cell.configurationUpdateHandler?(cell,cell.configurationState) }
@@ -531,7 +673,7 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
         let labelsChanged = self.labels != labels
         self.labels = labels; isBusy=busy; self.canCompose=canCompose
         let previous = listing
-        if browsesWorkspace,let previous,previous.scope != next.scope { browserOffsets[previous.scope] = captureAnchor() }
+        if let previous,previous.scope != next.scope { browserOffsets[previous.scope] = captureAnchor() }
         if let previous,previous.scope == next.scope, (previous.selection == nil) != (next.selection == nil) {
             restoreOffset = SearchOrigin(scope: next.scope,query: next.query,anchor: captureAnchor())
         }
@@ -542,6 +684,7 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
         if previous?.kind != next.kind {
             tableView.contentInsetAdjustmentBehavior = next.kind == "trash" ? .scrollableAxes : .always
         }
+        syncLibraryLayout(next)
         let ordered = listingSnapshot(next).itemIdentifiers
         if var pending = pendingMove {
             if pending.scope != next.scope || ordered == pending.order && next.can_reorder || pending.writing && next.can_reorder || next.notice != nil && next.notice != previous?.notice { pendingMove = nil }
@@ -553,7 +696,7 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
             resultReturn = nil
             resetSearch()
         }
-        if previous == nil || browsesWorkspace && previous?.scope != next.scope {
+        if previous?.scope != next.scope {
             restoreOffset = SearchOrigin(scope: next.scope,query: next.query,anchor: browserOffsets[next.scope] ?? .top)
         }
         updateRowHeight()
@@ -572,12 +715,17 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
         }
         search.accessibilityLabel = labels["search"]
         if !isSearching,search.text != next.query { search.text = next.query }
-        tabs.setTitle(labels["all-notes"],forSegmentAt: 0); tabs.setTitle(labels["favorites"],forSegmentAt: 1); tabs.setTitle(labels["sharing"],forSegmentAt: 2)
-        tabs.selectedSegmentIndex = next.tab; tabs.isHidden = !next.tabs
-        tabs.isUserInteractionEnabled = !isSelecting; tabs.accessibilityTraits = isSelecting ? [.notEnabled] : []
+        originControl.isHidden = !showsOrigins
+        if showsOrigins { configureOrigins(originControl) }
+        count.isHidden = !destinations(next).isEmpty
+        if #available(iOS 26.0,*),let item=parent?.navigationItem {
+            let detail = String(format:labels["item-count"] ?? "%d items",next.rows.count)
+            item.subtitle = next.selection == nil && next.query.isEmpty && next.kind != "trash" ? detail : nil
+            item.largeSubtitle = ""
+        }
         empty.text = next.rows.isEmpty ? next.empty : nil
         tableView.isUserInteractionEnabled = !busy && pendingMove == nil; search.isUserInteractionEnabled = !busy && pendingMove == nil
-        if rowDrag == nil && pendingMove == nil && (previous?.rows != next.rows || previous?.interface_size != next.interface_size || previous?.shared_count != next.shared_count || previous?.selection?.serial != next.selection?.serial || labelsChanged || source.snapshot().itemIdentifiers != ordered) {
+        if rowDrag == nil && pendingMove == nil && (previousNote != selectedNote && gridActive || previous?.rows != next.rows || previous?.interface_size != next.interface_size || previous?.shared_count != next.shared_count || previous?.favorite_count != next.favorite_count || previous?.selection?.serial != next.selection?.serial || labelsChanged || source.snapshot().itemIdentifiers != ordered) {
             var snapshot = listingSnapshot(next)
             let settled: () -> Void = { [weak self] in self?.restoreSearchAnchor(); self?.restoreSelection() }
             if previous == nil {
@@ -585,7 +733,7 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
                 source.applySnapshotUsingReloadData(snapshot,completion: settled)
             } else {
                 snapshot.reconfigureItems(Array(Set(source.snapshot().itemIdentifiers).intersection(snapshot.itemIdentifiers)))
-                let animates = previous?.selection?.serial == next.selection?.serial && previous?.scope == next.scope && previous?.query == next.query &&
+                let animates = previous?.shared_origin == next.shared_origin && previous?.selection?.serial == next.selection?.serial && previous?.scope == next.scope && previous?.query == next.query &&
                     source.snapshot().itemIdentifiers != ordered && view.window != nil && !UIAccessibility.isReduceMotionEnabled
                 source.apply(snapshot,animatingDifferences: animates,completion: settled)
             }
@@ -599,19 +747,18 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
         let message = next.notice
         notice.update(message,kind: next.notice_kind,accent: palette.accentColor)
         if message != nil && message != previous?.notice { UIAccessibility.post(notification: .announcement,argument: message) }
-        applyPinnedHeader()
         updateSelection(previous: previous?.selection)
         view.setNeedsLayout()
     }
     private func updateRowHeight() {
         tableView.rowHeight = ceil(interfaceFont(.headline).lineHeight)+ceil(interfaceFont(.subheadline).lineHeight)+28
+        tableView.estimatedRowHeight = tableView.rowHeight
     }
 
     @objc private func contentSizeChanged() {
         guard let listing else { return }
         restoreOffset = SearchOrigin(scope: listing.scope,query: listing.query,anchor: captureAnchor())
         updateRowHeight()
-        applyPinnedHeader()
         tableView.reloadData()
         view.setNeedsLayout()
     }
@@ -673,7 +820,6 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
             if controller.navigationItem.searchController != nil { controller.navigationItem.searchController = nil }
             if controller.toolbarItems != nil { controller.toolbarItems = nil }
             if !preparing,controller.navigationController?.isToolbarHidden == false { controller.navigationController?.setToolbarHidden(true,animated: false) }
-            tabs.isHidden = true
             return
         }
         controller.definesPresentationContext = true
@@ -755,9 +901,14 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
             (docked ? listKeyboardBottom : listBottom).isActive = true
         }
         let size = headerStack.systemLayoutSizeFitting(CGSize(width: max(0,tableView.bounds.width-40),height: UIView.layoutFittingCompressedSize.height),withHorizontalFittingPriority: .required,verticalFittingPriority: .fittingSizeLevel)
-        let height = ceil(size.height)+26
+        let height = count.isHidden && originControl.isHidden ? 20 : ceil(size.height)+26
         if header.frame.size != CGSize(width: tableView.bounds.width,height: height) {
             header.frame.size = CGSize(width: tableView.bounds.width,height: height); tableView.tableHeaderView = header
+        }
+        let columns=max(1,Int((tableView.bounds.width-32+10)/155))
+        if columns != galleryColumns {
+            galleryColumns=columns
+            if gridActive,let listing { source.applySnapshotUsingReloadData(listingSnapshot(listing)) }
         }
         restoreSearchAnchor()
     }
@@ -770,8 +921,27 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
         refreshSearchControls()
     }
 
+    func tableView(_ tableView:UITableView,willDisplayHeaderView view:UIView,forSection section:Int) {
+        guard let header=view as? UITableViewHeaderFooterView,let title=source.tableView(tableView,titleForHeaderInSection:section) else {return}
+        var config=UIListContentConfiguration.groupedHeader()
+        config.text=title
+        config.textProperties.font = interfaceFont(.headline)
+        config.textProperties.color = .secondaryLabel
+        config.textProperties.transform = .none
+        header.contentConfiguration=config
+    }
+    func tableView(_ tableView:UITableView,heightForRowAt indexPath:IndexPath)->CGFloat {
+        if gridActive,source.itemIdentifier(for:indexPath)?.hasPrefix(Self.galleryPrefix) == true {
+            return max(128,interfaceFont(.headline).lineHeight*2+interfaceFont(.footnote).lineHeight*2+54)+10
+        }
+        return tableView.rowHeight
+    }
     func tableView(_ tableView: UITableView,didSelectRowAt indexPath: IndexPath) {
         guard let id = source.itemIdentifier(for: indexPath),let listing else { return }
+        if id == Self.sharedID || id == Self.favoriteID {
+            tableView.deselectRow(at:indexPath,animated:true);openDestination(id);return
+        }
+        if id.hasPrefix(Self.galleryPrefix) { return }
         if isSelecting { batch("select:"+id); return }
         if !browsesWorkspace { tableView.deselectRow(at: indexPath,animated: true) }
         if listing.kind == "trash" { return }
@@ -867,13 +1037,8 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
         }
     }
     func searchBarSearchButtonClicked(_ searchBar: UISearchBar) { searchBar.searchTextField.resignFirstResponder() }
-    @objc private func changeTab() {
-        guard let listing else { return }
-        if browsesWorkspace { coordinator?.send("browse-scope",value: ["all","favorites","shared"][tabs.selectedSegmentIndex],scope: listing.scope) }
-        else { coordinator?.send("list-tab",value: String(tabs.selectedSegmentIndex),scope: listing.scope) }
-    }
     func tableView(_ tableView: UITableView,contextMenuConfigurationForRowAt indexPath: IndexPath,point: CGPoint) -> UIContextMenuConfiguration? {
-        guard !isSelecting,rowDrag == nil,let listing,let id = source.itemIdentifier(for: indexPath) else { return nil }
+        guard !isSelecting,rowDrag == nil,let listing,let id = source.itemIdentifier(for: indexPath),rows[id] != nil else { return nil }
         let browser = browsesWorkspace
         return UIContextMenuConfiguration(identifier: id as NSString,previewProvider: nil) { [weak self] _ in
             self?.coordinator?.itemMenu(id,scope: listing.scope,browsingWorkspace: browser)
@@ -881,44 +1046,78 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
     }
     private func listingSnapshot(_ listing: FeiNavigationState.Listing) -> NSDiffableDataSourceSnapshot<Int,String> {
         var snapshot=NSDiffableDataSourceSnapshot<Int,String>()
-        let pinned=listing.rows.filter { $0.pinned && !$0.folder }.map(\.id)
-        if !pinned.isEmpty {
-            snapshot.appendSections([0])
-            if !collapsedPinned.contains(listing.scope) || !listing.query.isEmpty { snapshot.appendItems(pinned,toSection: 0) }
-        }
-        snapshot.appendSections([1]); snapshot.appendItems(listing.rows.filter { !$0.pinned || $0.folder }.map(\.id),toSection: 1)
+        let scopes=destinations(listing)
+        if !scopes.isEmpty {snapshot.appendSections([0]);snapshot.appendItems(scopes,toSection:0)}
+        snapshot.appendSections([1])
+        if gridActive {
+            snapshot.appendItems(stride(from:0,to:listing.rows.count,by:galleryColumns).map { Self.galleryPrefix+listing.rows[$0].id },toSection:1)
+        } else { snapshot.appendItems(listing.rows.map(\.id),toSection:1) }
         return snapshot
     }
-    func tableView(_ tableView: UITableView,heightForHeaderInSection section: Int) -> CGFloat { source.snapshot().sectionIdentifiers[section]==0 ? max(44,ceil(interfaceFont(.headline).lineHeight)+12) : .leastNormalMagnitude }
-    func tableView(_ tableView: UITableView,viewForHeaderInSection section: Int) -> UIView? {
-        guard source.snapshot().sectionIdentifiers[section]==0,listing != nil else { return nil }
-        let container=UIView(), button=UIButton(type: .system)
-        let title = UILabel()
-        title.isAccessibilityElement = false
-        let arrow = UIImageView()
-        arrow.contentMode = .center
-        let stack = UIStackView(arrangedSubviews: [title,arrow]); stack.alignment = .center
-        arrow.setContentHuggingPriority(.required,for: .horizontal)
-        stack.isUserInteractionEnabled = false; stack.translatesAutoresizingMaskIntoConstraints = false
-        pinnedHeaderButton=button; pinnedHeaderTitle=title; pinnedHeaderArrow=arrow
-        button.accessibilityIdentifier="fei.notes.pinned-header"
-        applyPinnedHeader()
-        button.addTarget(self,action: #selector(togglePinned),for: .touchUpInside); button.translatesAutoresizingMaskIntoConstraints=false
-        container.addSubview(button); button.addSubview(stack)
-        NSLayoutConstraint.activate([button.topAnchor.constraint(equalTo: container.topAnchor),button.bottomAnchor.constraint(equalTo: container.bottomAnchor),button.leadingAnchor.constraint(equalTo: container.leadingAnchor),button.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            stack.leadingAnchor.constraint(equalTo: button.leadingAnchor,constant: 16),stack.trailingAnchor.constraint(equalTo: button.trailingAnchor,constant: UIDevice.current.userInterfaceIdiom == .phone ? -23 : -16),stack.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-            arrow.widthAnchor.constraint(greaterThanOrEqualToConstant: 16),arrow.heightAnchor.constraint(greaterThanOrEqualToConstant: 24)])
-        return container
+
+    private(set) lazy var displayButton: UIBarButtonItem = {
+        let item = UIBarButtonItem(image: nil, style: .plain, target: self, action: #selector(toggleDisplay))
+        item.accessibilityIdentifier = "fei.library.display"
+        return item
+    }()
+
+    @objc private func toggleDisplay() {
+        guard let listing, !displayButton.isHidden, !isBusy else { return }
+        if gridActive { gridScopes.remove(listing.scope) } else { gridScopes.insert(listing.scope) }
+        UserDefaults.standard.set(Array(gridScopes), forKey: "FeiLibraryGridScopes")
+        syncLibraryLayout(listing)
+        source.applySnapshotUsingReloadData(listingSnapshot(listing))
+        view.setNeedsLayout()
     }
-    @objc private func togglePinned() {
-        guard let listing,listing.query.isEmpty else { return }
-        if collapsedPinned.contains(listing.scope) { collapsedPinned.remove(listing.scope) } else { collapsedPinned.insert(listing.scope) }
-        UserDefaults.standard.set(Array(collapsedPinned),forKey: "FeiCollapsedPinnedScopes")
-        source.apply(listingSnapshot(listing),animatingDifferences: !UIAccessibility.isReduceMotionEnabled) { [weak self] in self?.restoreSelection() }
-        applyPinnedHeader()
+
+    private var showsOrigins:Bool { listing?.tabs == true && listing?.tab == 2 }
+    private func configureOrigins(_ control:UISegmentedControl) {
+        let keys = ["sources-all","sources-mine","sources-received"]
+        if control.numberOfSegments == 0 {
+            for (index,key) in keys.enumerated() { control.insertSegment(withTitle:labels[key],at:index,animated:false) }
+            control.addTarget(self,action:#selector(changeOrigin(_:)),for:.valueChanged)
+            control.accessibilityIdentifier = "fei.shared.origins"
+        }
+        for (index,key) in keys.enumerated() where control.titleForSegment(at:index) != labels[key] { control.setTitle(labels[key],forSegmentAt:index) }
+        control.selectedSegmentIndex = listing?.shared_origin ?? 0
+    }
+    @objc private func changeOrigin(_ control:UISegmentedControl) {
+        guard let listing,showsOrigins else {return}
+        coordinator?.send("library-filter",value:String(control.selectedSegmentIndex),scope:listing.scope)
+    }
+
+    private func syncLibraryLayout(_ next:FeiNavigationState.Listing) {
+        gridActive = next.kind != "trash" && next.selection == nil && next.query.isEmpty && !isReordering && gridScopes.contains(next.scope)
+        displayButton.image = UIImage(systemName: gridActive ? "square.grid.2x2" : "list.bullet")
+        displayButton.accessibilityLabel = labels[gridActive ? "grid-view" : "list-view"]
+        displayButton.accessibilityHint = labels[gridActive ? "switch-to-list" : "switch-to-grid"]
+        displayButton.isHidden = next.kind == "trash" || next.selection != nil || !next.query.isEmpty || isReordering
+        displayButton.isEnabled = !isBusy
+        tableView.accessibilityIdentifier = gridActive ? "fei.notes.grid" : "fei.notes.list"
+    }
+    private func galleryRow(_ path:IndexPath,in table:UITableView,listing:FeiNavigationState.Listing)->UITableViewCell {
+        let cell = table.dequeueReusableCell(withIdentifier:"gallery") as? FeiGalleryRow ?? FeiGalleryRow(style:.default,reuseIdentifier:"gallery")
+        for tile in cell.cards.arrangedSubviews { tile.removeFromSuperview() }
+        let start=path.row*galleryColumns
+        for column in 0..<galleryColumns {
+            guard listing.rows.indices.contains(start+column) else { cell.cards.addArrangedSubview(UIView());continue }
+            let row=listing.rows[start+column]
+            let card=FeiLibraryCard(frame:.zero)
+            card.configure(row,title:markedTitle(row),font:interfaceFont(.headline),folderColor:palette.folderColor,background:selectedNote == row.id ? .tertiarySystemFill : palette.rowColor)
+            card.addAction(UIAction { [weak self] _ in
+                guard let self,self.listing?.scope == listing.scope else { return }
+                self.coordinator?.send(self.browsesWorkspace ? "browse-open" : "list-open",id:row.id,scope:listing.scope)
+            },for:.touchUpInside)
+            card.contextActions.menuProvider = { [weak self] in
+                guard let self, self.listing?.scope == listing.scope, !self.isSelecting, self.rows[row.id] != nil else { return nil }
+                return self.coordinator?.itemMenu(row.id, scope: listing.scope, browsingWorkspace: self.browsesWorkspace)
+            }
+            cell.cards.addArrangedSubview(card)
+        }
+        return cell
     }
     private func swipe(_ keys: [(String,String,UIColor)],id: String) -> UISwipeActionsConfiguration? {
-        guard let listing,!isSelecting else { return nil }
+        guard let listing,!isSelecting,rows[id] != nil else { return nil }
         let config = UISwipeActionsConfiguration(actions: keys.map { key,symbol,color in
             let item = coordinator?.rowItem(id,in: listing)
             let labelKey: String

@@ -32,6 +32,27 @@ pub enum HomeTab {
     Shared,
 }
 
+pub(crate) fn personal_library_title() -> &'static str {
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    if !crate::cloud_restore::local_only() { return crate::settings::tr("我的 iCloud", "My iCloud"); }
+
+    #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
+    { return if unsafe { crate::ipad::fei_ios_is_phone() } { crate::settings::tr("我的 iPhone","On My iPhone") } else { crate::settings::tr("我的 iPad","On My iPad") }; }
+    #[allow(unreachable_code)]
+    crate::settings::tr("我的 Mac","On My Mac")
+}
+
+impl HomeTab {
+    pub(crate) fn library_title(self) -> &'static str {
+        match self {
+            Self::Recent => personal_library_title(),
+            Self::Starred => crate::settings::tr("收藏", "Favorites"),
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            Self::Shared => crate::settings::tr("共享", "Shared"),
+        }
+    }
+}
+
 /// The optional list columns (标题 is always shown).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Col {
@@ -355,10 +376,10 @@ impl SortDir {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HomeSort { Manual, Visited, Modified, Created, Title }
+pub(crate) enum HomeSort { Manual, Visited, Modified, Created, Title, Kind }
 impl HomeSort {
-    fn key(self) -> &'static str { match self { Self::Manual => "manual", Self::Visited => "visited", Self::Modified => "modified", Self::Created => "created", Self::Title => "title" } }
-    fn of(key: &str) -> Self { match key { "manual" => Self::Manual, "modified" => Self::Modified, "created" => Self::Created, "title" => Self::Title, _ => Self::Visited } }
+    fn key(self) -> &'static str { match self { Self::Manual => "manual", Self::Visited => "visited", Self::Modified => "modified", Self::Created => "created", Self::Kind => "kind", Self::Title => "title" } }
+    fn of(key: &str) -> Self { match key { "manual" => Self::Manual, "modified" => Self::Modified, "created" => Self::Created, "kind" => Self::Kind, "title" => Self::Title, _ => Self::Visited } }
 }
 impl HomeSort {
     fn label(self) -> &'static str {
@@ -367,16 +388,21 @@ impl HomeSort {
             Self::Visited => "最近访问时间",
             Self::Modified => "最近修改时间",
             Self::Created => "创建时间",
-            Self::Title => "标题",
+            Self::Title => "标题", Self::Kind => crate::settings::tr("类型","Kind"),
         }
     }
     /// The direction a column sorts by the first time it is picked.
-    fn default_dir(self) -> SortDir { if self == Self::Title { SortDir::Asc } else { SortDir::Desc } }
+    fn default_dir(self) -> SortDir { if matches!(self,Self::Title | Self::Kind) { SortDir::Asc } else { SortDir::Desc } }
     /// 手动排序 has no direction; the others do.
     fn directional(self) -> bool { self != Self::Manual }
 }
 
 pub struct Home {
+    pub(crate) favorites_expanded: bool,
+    pub(crate) favorite_positions: std::collections::HashMap<String, crate::sidebar_drag::Spring<1>>,
+    pub(crate) favorite_frame: Option<web_time::Instant>,
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(crate) shared_origin: usize,
     pub tab: HomeTab,
     pub grid: bool,
     grid_scroll: UniformListScrollHandle,
@@ -397,6 +423,8 @@ pub struct Home {
     shared_sort_dir: SortDir,
     sort_dir: SortDir,
     folders_first: bool,
+    favorites_folders_first: bool,
+    shared_folders_first: bool,
     /// The header's 显示 menu (view and sort) is open.
     pub view_menu: bool,
     pub sort_menu: bool,
@@ -419,6 +447,10 @@ struct Level { key: u64, parent: Option<String>, order: Order, entries: Rc<Vec<E
 impl Default for Home {
     fn default() -> Self {
         Home {
+            favorite_positions: Default::default(), favorite_frame: None,
+            favorites_expanded: false,
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            shared_origin: 0,
             tab: HomeTab::Recent,
             grid: true,
             grid_scroll: Default::default(),
@@ -439,6 +471,8 @@ impl Default for Home {
             shared_sort_dir: SortDir::Desc,
             sort_dir: SortDir::Desc,
             folders_first: false,
+            favorites_folders_first: false,
+            shared_folders_first: false,
             view_menu: false,
             sort_menu: false,
             thumbs: Default::default(),
@@ -459,6 +493,8 @@ impl Home {
         self.shared_sort = source.shared_sort;
         self.shared_sort_dir = source.shared_sort_dir;
         self.folders_first = source.folders_first;
+        self.favorites_folders_first = source.favorites_folders_first;
+        self.shared_folders_first = source.shared_folders_first;
         self.sort_dir = source.sort_dir;
     }
 
@@ -505,6 +541,19 @@ impl Home {
         { false }
     }
 
+    fn current_folders_first(&self) -> bool {
+        if self.shared() { self.shared_folders_first }
+        else if self.tab == HomeTab::Starred { self.favorites_folders_first }
+        else { self.folders_first }
+    }
+
+    fn toggle_current_folders_first(&mut self) {
+        let setting = if self.shared() { &mut self.shared_folders_first }
+            else if self.tab == HomeTab::Starred { &mut self.favorites_folders_first }
+            else { &mut self.folders_first };
+        *setting = !*setting;
+    }
+
     fn order(&self) -> HomeSort {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if self.shared() { return self.shared_sort.unwrap_or(HomeSort::Modified); }
@@ -538,7 +587,7 @@ impl Home {
             HomeSort::Visited => Col::Visited,
             HomeSort::Modified => Col::Modified,
             HomeSort::Created => Col::Created,
-            HomeSort::Title | HomeSort::Manual => Col::Visited,
+            HomeSort::Kind | HomeSort::Title | HomeSort::Manual => Col::Visited,
         }
     }
 }
@@ -578,7 +627,8 @@ impl Order {
         }
         let asc = |o: std::cmp::Ordering| if self.dir == SortDir::Asc { o } else { o.reverse() };
         let order = match self.field {
-            HomeSort::Title => asc(a.title.cmp(&b.title)),
+            HomeSort::Kind => asc(kind_class(a).cmp(&kind_class(b)).then_with(||fdl_core::natural::cmp(&a.title,&b.title))),
+            HomeSort::Title => asc(fdl_core::natural::cmp(&a.title,&b.title)),
             HomeSort::Visited => asc(visited(a).cmp(&visited(b))),
             HomeSort::Modified => asc(a.meta.modified.cmp(&b.meta.modified)),
             HomeSort::Created => asc(a.meta.created.cmp(&b.meta.created)),
@@ -587,6 +637,12 @@ impl Order {
         let group = if self.folders_first { b.meta.folder.is_some().cmp(&a.meta.folder.is_some()) } else { std::cmp::Ordering::Equal };
         group.then(order).then_with(|| a.meta.place().cmp(&b.meta.place())).then_with(|| a.id.cmp(&b.id))
     }
+}
+
+fn kind_class(e: &Entry) -> u8 {
+    use crate::store::DocKind;
+    if e.meta.folder.is_some() { return 0 }
+    match e.meta.kind { DocKind::Doc => if e.meta.markdown { 2 } else { 1 }, DocKind::Board => 3, DocKind::Table => 4 }
 }
 
 fn visited(e: &Entry) -> u64 {
@@ -625,7 +681,7 @@ impl Workspace {
         if id.starts_with("collection-") { self.sharing.collection = Some(id.into()); cx.notify(); return; }
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if self.shared_batch() && self.shared_list_room(id, cx).is_some_and(|room| room.scope.folder) { return; }
-        if self.batch.is_some() { self.toggle_check(id); cx.notify(); return; }
+        if self.batch.is_some() { self.toggle_check(id, cx); cx.notify(); return; }
         if self.is_shared() && self.view == crate::app::View::Folder { self.open(id, window, cx); return; }
         #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
         if matches!(self.view, crate::app::View::Home | crate::app::View::Folder) && !self.is_shared()
@@ -649,7 +705,7 @@ impl Workspace {
             return;
         }
         if self.batch.is_none() { return self.open(id, window, cx) }
-        if !self.toggle_check(id) {
+        if !self.toggle_check(id, cx) {
             self.show_toast_kind(crate::ui::ToastKind::Error, &crate::localized_format!("一次最多选择 {} 项", "Select up to {} items at a time", crate::sidebar::BATCH_LIMIT), cx);
         }
         cx.notify();
@@ -670,33 +726,70 @@ impl Workspace {
             // 我的文档 is the library's top level.
             HomeTab::Recent => self.level_entries(None),
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-            HomeTab::Shared => Rc::new(self.sorted_shared_entries(self.shared_collection_entries(cx))),
-            HomeTab::Starred => Rc::new(self.sorted_entries({
-                #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-                let entries = self.favorite_entries(cx);
-                #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
-                let entries = self.entries.iter().filter(|e| e.meta.folder.is_none() && e.meta.starred > 0).cloned().collect();
-                entries
-            })),
+            HomeTab::Shared => {
+                let rows=self.filtered_shared_entries(cx);
+                Rc::new(self.sorted_shared_entries(rows))
+            },
+            HomeTab::Starred => Rc::new(self.sorted_favorites(cx)),
         }
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(crate) fn shared_sidebar_order(&self, entries:&[Entry]) -> Order {
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        let field=self.home.shared_sort.unwrap_or_else(|| if entries.iter().any(|e|e.meta.parent.is_none() && e.meta.place().0) {HomeSort::Manual} else {HomeSort::Modified});
+        Order { field,dir:self.home.shared_sort_dir,folders_first:self.home.shared_folders_first }
+    }
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(crate) fn scope_sidebar_entries(&self,cx:&App)->Vec<Entry> {
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        let mut rows=self.shared_sidebar_entries(cx);
+        if self.home.shared_origin == 0 { return rows; }
+        let tree=crate::tree::Tree::new(&rows);
+        let retained:std::collections::HashSet<_>=rows.iter().filter(|e|e.meta.parent.is_none()).filter(|e| {
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            let owned=self.shared_list_room(&e.id,cx).map(|r|r.scope.owner.is_none());
+            owned==Some(self.home.shared_origin==1)
+        }).flat_map(|e|tree.subtree(&e.id)).collect();
+        rows.retain(|e|retained.contains(&e.id));
+        rows
+    }
+
+    pub(crate) fn sorted_favorites(&self, cx:&App) -> Vec<Entry> {
+        let _ = cx;
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        let entries = self.favorite_entries(cx);
+        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
+        let entries = self.entries.iter().filter(|e| e.meta.starred > 0).cloned().collect();
+        let mut entries:Vec<Entry> = entries;
+        sort_entries(&mut entries,Order { field:self.home.favorites_sort,dir:self.home.favorites_sort_dir,folders_first:self.home.favorites_folders_first });
+        entries
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(crate) fn filtered_shared_entries(&self,cx:&App)->Vec<Entry> {
+                let mut rows=self.shared_collection_entries(cx);
+                if self.sharing.collection.is_none() && self.home.shared_origin != 0 {
+                    rows.retain(|e|self.shared_list_room(&e.id,cx).is_some_and(|r|if self.home.shared_origin == 1 { r.scope.owner.is_none() } else { r.scope.owner.is_some() }));
+                }
+        rows
+    }
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     pub(crate) fn favorite_entries(&self, cx: &App) -> Vec<Entry> {
         let mut ids = std::collections::HashSet::new();
         self.shared_sidebar_entries(cx).into_iter().chain(self.personal_navigation_entries(cx))
-            .filter(|entry| entry.meta.folder.is_none() && entry.meta.starred > 0 && ids.insert(entry.id.clone())).collect()
+            .filter(|entry| entry.meta.starred > 0 && ids.insert(entry.id.clone())).collect()
     }
 
     #[cfg(target_os = "ios")]
     pub(crate) fn mobile_home_sort_key(&self) -> &'static str { self.home.order().key() }
 
     #[cfg(target_os = "ios")]
-    pub(crate) fn folder_priority(&self) -> bool { self.home.folders_first }
+    pub(crate) fn folder_priority(&self) -> bool { self.home.current_folders_first() }
 
     #[cfg(target_os = "ios")]
     pub(crate) fn toggle_folder_priority(&mut self, cx: &mut Context<Self>) {
-        self.home.folders_first = !self.home.folders_first;
+        self.home.toggle_current_folders_first();
         self.save_home();
         cx.notify();
     }
@@ -715,13 +808,15 @@ impl Workspace {
     /// One level of the tree as 主页 shows it (a folder's page uses it too).
     /// Cards show no body, links or reminders: the entries come without them (`tree::face`).
     pub(crate) fn level_entries(&self, parent: Option<&str>) -> Rc<Vec<Entry>> {
-        let (key, order) = (self.entries.generation(), Order { field: self.home.order(), dir: self.home.direction(), folders_first: self.home.folders_first && self.home.tab == HomeTab::Recent });
+        let (key, order) = (self.entries.generation(), Order { field: self.home.order(), dir: self.home.direction(), folders_first: self.home.current_folders_first() });
         let mut level = self.home.level.borrow_mut();
         if let Some(l) = level.as_ref().filter(|l| l.key == key && l.order == order && l.parent.as_deref() == parent) { return l.entries.clone(); }
         // A folder's 正文 is the folder's own card, not one inside it.
         let notes: std::collections::HashSet<&str> = self.entries.iter().filter_map(|e| e.note.as_deref()).collect();
         let entries = self.entries.iter().filter(|e| e.meta.parent.as_deref() == parent && !notes.contains(e.id.as_str())).map(crate::tree::face).collect();
-        let entries = Rc::new(if self.is_shared() && parent.is_some() { Self::shared_folder_order(entries) } else { self.sorted_entries(entries) });
+        let mut entries = if self.is_shared() && parent.is_some() { Self::shared_folder_order(entries) } else { self.sorted_entries(entries) };
+        entries.sort_by_key(|entry| !entry.meta.pinned);
+        let entries = Rc::new(entries);
         *level = Some(Level { key, parent: parent.map(str::to_string), order, entries: entries.clone() });
         entries
     }
@@ -760,9 +855,7 @@ impl Workspace {
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     pub(crate) fn sorted_shared_entries(&self, entries: Vec<Entry>) -> Vec<Entry> {
         let order = self.shared_order(&entries);
-        let mut entries = self.sorted_entries_by(entries, order);
-        entries.sort_by_key(|entry| !entry.meta.pinned);
-        entries
+        self.sorted_entries_by(entries, order)
     }
 
     fn displayed_order(&self, entries: &[Entry]) -> HomeSort {
@@ -820,7 +913,7 @@ impl Workspace {
 
     fn sorted_entries_by(&self, mut v: Vec<Entry>, field: HomeSort) -> Vec<Entry> {
         let dir = if field == self.home.order() { self.home.direction() } else { field.default_dir() };
-        sort_entries(&mut v, Order { field, dir, folders_first: self.home.folders_first && self.home.tab == HomeTab::Recent });
+        sort_entries(&mut v, Order { field, dir, folders_first: self.home.current_folders_first() });
         v
     }
 
@@ -977,6 +1070,8 @@ impl Workspace {
         let s = self.store.settings();
         self.home.grid = !s.home_list;
         self.home.folders_first = s.home_folders_first;
+        self.home.favorites_folders_first = s.favorites_folders_first;
+        self.home.shared_folders_first = s.shared_folders_first;
         self.home.sort = s.home_sort.as_deref().map(HomeSort::of).unwrap_or(HomeSort::Manual);
         self.home.favorites_sort = s.home_favorites_sort.as_deref().map(HomeSort::of).filter(|sort| *sort != HomeSort::Manual).unwrap_or(HomeSort::Modified);
         self.home.favorites_sort_dir = s.home_favorites_sort_dir.as_deref().map(SortDir::of).unwrap_or_else(|| self.home.favorites_sort.default_dir());
@@ -988,6 +1083,8 @@ impl Workspace {
     fn save_home(&mut self) {
         let mut s = self.store.settings();
         s.home_folders_first = self.home.folders_first;
+        s.favorites_folders_first = self.home.favorites_folders_first;
+        s.shared_folders_first = self.home.shared_folders_first;
         (s.home_list, s.home_sort) = (!self.home.grid, Some(self.home.sort.key().to_string()));
         s.home_favorites_sort = Some(self.home.favorites_sort.key().into());
         s.home_favorites_sort_dir = Some(self.home.favorites_sort_dir.key().into());
@@ -1022,23 +1119,12 @@ impl Workspace {
             #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
             { unreachable!() }
         } else { crate::folders::CreateTarget::Library(None) };
-        let header = page_header(self, crate::settings::text("主页"), 26., cx).relative().children(search)
+        let header = page_header(self, self.home.tab.library_title(), 26., cx).relative().children(search)
             .when(narrow, |d| d.child(crate::ui::header_icon("home-search", "search").mr(px(4.))
                 .tip(crate::settings::tr("搜索文档", "Search documents"), Some(crate::shortcuts::hint("workspace::FocusSearch", "⌘ + J")))
                 .on_click(cx.listener(|w, _, window, cx| w.open_search(window, cx)))))
             .when(!personal_destination, |d| d.child(self.place_button("home-more", None, cx)))
             .when(!personal_destination, |d| d.child(self.import_button("home-import", None, cx)))
-            .children({
-                #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-                { (self.home.shared() && !crate::cloud_restore::local_only()).then(|| crate::ui::header_icon("home-shared-accept", "mail-check")
-                    .child(self.home.track("accept-home"))
-                    .when(self.accept_invitation_open(), |d| d.bg(Theme::fill_hover()))
-                    .tip(crate::settings::tr("接受邀请", "Accept invitation"), None)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|w, _, window, cx| w.open_accept_invitation_from("accept-home", window, cx)))) }
-                #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
-                { None::<Stateful<Div>> }
-            })
             .when(!personal_destination || shared_create, |d| d.child(crate::ui::header_icon("home-new", "plus")
                 .child(self.home.track("create-home"))
                 .selected(self.create_menu.as_ref().is_some_and(|(_, pos)| self.home.anchor("create-home").is_some_and(|b| point(b.left(), b.bottom() + px(4.)) == *pos)))
@@ -1058,17 +1144,7 @@ impl Workspace {
             return div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(self.empty_main(cx)).into_any_element();
         }
         let entries = self.home_entries(cx);
-        // Tabs as segmented items: the current one on a quiet fill, no accent.
-        let tab = |id: &'static str, label: &'static str, t: HomeTab| {
-            crate::design::Segment::new(id, crate::settings::label(label)).selected(self.home.tab == t)
-                .on_click(cx.listener(move |w, _, _, cx| {
-                    w.row_menu = None;
-                    w.create_menu = None;
-                    w.home.tab = t;
-                    w.home.sort_menu = false;
-                    cx.notify();
-                }))
-        };
+
         // 批量管理: the sidebar's 批量操作 selection, entered and shown here
         // too, with a toolbar of its own.
         let text_btn = |id: &'static str, ic: &'static str, label: &'static str, enabled: bool| {
@@ -1107,28 +1183,22 @@ impl Workspace {
                     .on_click(cx.listener(|w, _, _, cx| { w.batch = None; w.row_menu = None; cx.notify(); })))
         } else { // Menu state at render: the popover's outside-press handler clears it on mouse-down, before a click
             // would fire, so toggle on mouse-down from this snapshot.
+            let compact = f32::from(window.viewport_size().width) - if self.sidebar_open {self.sidebar_w(window)} else {0.} < 610.;
             let sort_open = self.home.sort_menu; toolbar
-            .child(tab("home-tab-recent", crate::settings::text("我的文档"), HomeTab::Recent))
-            .child(tab("home-tab-star", {
-                #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-                { crate::settings::tr("全部收藏", "All Favorites") }
-                #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
-                { crate::settings::text("收藏") }
-            }, HomeTab::Starred))
             .children({
                 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-                { (!crate::cloud_restore::local_only()).then(|| tab("home-tab-shared", crate::settings::tr("共享文档", "Shared documents"), HomeTab::Shared)) }
+                { (shared_tab && self.sharing.collection.is_none()).then(|| self.shared_source_tabs(cx)) }
                 #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
-                { None::<crate::design::Segment> }
+                { None::<crate::design::Segmented> }
             })
             .child(div().flex_1())
-            .map(|d| d.child(text_btn("home-batch", "batch", crate::settings::text("批量管理"), true).text_color(Theme::text_caption()).mr(px(8.))
+            .map(|d| d.child(text_btn("home-batch", "batch", if compact { "" } else { crate::settings::text("批量管理") }, true).tip(crate::settings::text("批量管理"),None).text_color(Theme::text_caption()).mr(px(8.))
                 .on_click(cx.listener(move |w, _, _, cx| { if shared_tab { w.batch = Some(vec![]); #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))] { w.sharing.batch = true; } } else { w.begin_personal_batch(); } w.row_menu = None; w.home.sort_menu = false; cx.notify(); }))))
             .child(
                 div().id("home-sort").relative().h(px(28.)).px(px(10.)).flex().items_center().gap(px(6.))
                     .rounded(px(9.)).text_size(px(13.)).text_color(Theme::text_caption()).cursor_pointer()
                     .hover(|s| s.bg(Theme::fill_hover())).when(self.home.sort_menu, |d| d.bg(Theme::fill_hover_strong()))
-                    .child(icon("sort-down", 14., Theme::icon())).child(crate::settings::label(self.displayed_order(&entries).label()))
+                    .child(icon("sort-down", 14., Theme::icon())).when(!compact, |row|row.child(crate::settings::label(self.displayed_order(&entries).label())))
                     .child(self.home.track("home-sort"))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.home.sort_menu = !sort_open; cx.notify(); })),
             )
@@ -1141,7 +1211,23 @@ impl Workspace {
         let body = if let Some(body) = shared_body { body } else if entries.is_empty() && (self.home.grid || self.home.tab == HomeTab::Recent) {
             empty_state("illus/empty-list.svg", crate::settings::text("当前列表暂无内容")).into_any_element()
         } else if self.home.grid { self.render_home_grid(&entries, false, window, cx) } else { self.render_home_list(&entries, false, cx) };
-        div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(toolbar).child(div().h(px(8.)).flex_none()).child(body).into_any_element()
+        let content=div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(toolbar);
+        content.child(div().h(px(8.)).flex_none()).child(body).into_any_element()
+    }
+
+
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    fn shared_source_tabs(&self, cx: &Context<Self>) -> crate::design::Segmented {
+        let mut tabs = crate::design::Segmented::new().flex_none();
+        for (index, label) in [crate::settings::tr("全部", "All"), crate::settings::tr("我发起的", "Shared by me"), crate::settings::tr("我收到的", "Shared with me")].into_iter().enumerate() {
+            tabs = tabs.child(crate::design::Segment::new(("shared-origin", index), label)
+                .selected(index == self.home.shared_origin)
+                .on_click(cx.listener(move |workspace, _, _, cx| {
+                    workspace.home.shared_origin = index;
+                    cx.notify();
+                })));
+        }
+        tabs
     }
 
     pub(crate) fn render_home_list(&self, entries: &[Entry], in_folder: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -1174,7 +1260,7 @@ impl Workspace {
                 ),
             );
         for c in &cols {
-            let sorted = !matches!(order, HomeSort::Title | HomeSort::Manual) && *c == sort;
+            let sorted = !matches!(order, HomeSort::Kind | HomeSort::Title | HomeSort::Manual) && *c == sort;
             header = header.child(
                 col_cell().pl(px(20.)).child(
                     self.sort_head(SharedString::from(format!("home-col-{}", c.label())), c.label(), sorted, c.sort(), cx),
@@ -1223,7 +1309,7 @@ impl Workspace {
                         .when(!self.home.shared() && self.document_has_shared_status(e, cx), |d| {
                             d.child(crate::sidebar::shared_document_badge().ml(px(6.)))
                         })
-                        .when(e.meta.pinned, |d| d.child(icon("pin-filled", 14., Theme::pinned()).ml(px(6.))))
+                        .when(e.meta.pinned && (in_folder || self.home.tab == HomeTab::Recent), |d| d.child(icon("pin-filled", 14., Theme::pinned()).ml(px(6.))))
                         .children({
                             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
                             { (self.home.tab == HomeTab::Shared && cx.try_global::<crate::cloud_sync::activity::ActivityView>().is_some_and(|view| view.0.iter().any(|row| row.room.scope.note == e.id && row.unread)))
@@ -1320,6 +1406,7 @@ impl Workspace {
                         div().min_w_0().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::BOLD)
                             .child(e.title.clone()).into_any_element()
                     })
+                    .when(e.meta.pinned && (self.view == crate::app::View::Folder || self.home.tab == HomeTab::Recent), |d| d.child(icon("pin-filled", 13., Theme::pinned())))
                     .when(shared, |d| d.pr(px(16.)).child(crate::sidebar::shared_document_badge().mt(px(3.)))));
                 // A 画板: its board, drawn to fit the rest of the card.
                 if e.meta.kind == crate::store::DocKind::Board {
@@ -1413,7 +1500,7 @@ impl Workspace {
             let selected_order = if self.home.shared() { self.shared_order(&self.shared_collection_entries(cx)) } else { selected_order };
                     let mut menu = Popover::new("sort-menu").menu().min_w(px(200.))
                     .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.home.sort_menu = false; cx.notify(); }));
-                for (index, order) in [HomeSort::Manual, HomeSort::Visited, HomeSort::Modified, HomeSort::Created, HomeSort::Title].into_iter().enumerate() {
+                for (index, order) in [HomeSort::Manual, HomeSort::Visited, HomeSort::Modified, HomeSort::Created, HomeSort::Title, HomeSort::Kind].into_iter().enumerate() {
 
                     if self.home.tab == HomeTab::Starred && order == HomeSort::Manual { continue; }
                     let g = SharedString::from(format!("home-order-{index}"));
@@ -1437,10 +1524,17 @@ impl Workspace {
                             })));
                     }
                 }
-                let manual = self.home.order() == HomeSort::Manual;
-                menu = menu.when(self.home.tab == HomeTab::Recent, |d| d.child(MenuSeparator::new()).child(MenuItem::new("home-folders-first").label(crate::settings::tr("文件夹优先", "Folders first")).checked(self.home.folders_first && !manual)
+                let manual = selected_order == HomeSort::Manual;
+                menu = menu.child(MenuSeparator::new()).child(MenuItem::new("home-folders-first")
+                    .label(crate::settings::tr("文件夹优先", "Folders first"))
+                    .checked(self.home.current_folders_first() && !manual)
                     .disabled(manual)
-                    .on_click(cx.listener(|w, _, _, cx| { if w.home.order() == HomeSort::Manual { return; } w.home.folders_first = !w.home.folders_first; w.save_home(); w.home.sort_menu = false; cx.notify(); }))));
+                    .on_click(cx.listener(|w, _, _, cx| {
+                        w.home.toggle_current_folders_first();
+                        w.save_home();
+                        w.home.sort_menu = false;
+                        cx.notify();
+                    })));
                 let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None);
                 out.push(place(pos, corner, menu));
             }

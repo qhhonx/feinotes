@@ -34,3 +34,5 @@ pub mod versions;
 pub mod vfs;
 pub mod whiteboard;
 pub mod home;
+
+pub mod natural;

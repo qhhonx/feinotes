@@ -109,7 +109,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
                 ws.close_sharing(window, cx);
                 ws.home.tab = crate::home::HomeTab::Shared;
                 ws.home.grid = false; ws.batch = Some(vec![]); ws.sharing.batch = true;
-                ws.toggle_check(&rooms[0].scope.note); ws.toggle_check(&rooms[1].scope.note);
+                ws.toggle_check(&rooms[0].scope.note, cx); ws.toggle_check(&rooms[1].scope.note, cx);
                 ws.ask_batch_delete(window, cx);
                 ensure!(matches!(&ws.sharing.sheet, Some(Sheet::EndMany(selected, personal)) if selected.len() == 2 && personal.is_empty()), "Batch removal lost its role-aware confirmation");
             }

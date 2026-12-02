@@ -150,7 +150,12 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
         }
         previousTheme = next.theme; previousAppearance = next.appearance
         }
-        let path = next.browser?.path ?? []
+        var path = next.browser?.path ?? []
+        if let library = next.browser, library.personal && (library.shared || library.favorites) {
+            let route = FeiNavigationState.Route(key: library.shared ? "shared" : "favorites",
+                title: next.labels[library.shared ? "shared-scope" : "favorites"] ?? library.title)
+            path.insert(route,at: 0)
+        }
         updateSidebarGestures()
         let existing = Dictionary(uniqueKeysWithValues: browserNavigation.viewControllers.compactMap { ($0 as? FeiRouteController).map { ($0.routeKey,$0) } })
         let controllers = [browserRoot] + path.map { route in
@@ -193,7 +198,7 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
         settingsItem.accessibilityLabel = next.labels[next.kind == "settings" ? "close-settings" : "settings"]; settingsItem.isEnabled = !next.busy
         var leading = [settingsItem]
         let browserScope = next.browser?.listing.scope
-        if next.browser?.folder != nil {
+        if !path.isEmpty {
             let back = UIBarButtonItem(image: UIImage(systemName: "chevron.backward"),primaryAction: UIAction { [weak self] _ in self?.returnToBrowserParent() })
             back.accessibilityIdentifier = "fei.browser.parent"; back.accessibilityLabel = next.labels["back"]; leading = [back]
         }
@@ -211,6 +216,7 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
         #endif
         let dismiss = items.first { $0.accessibilityIdentifier == "fei.ipad.dismiss-sidebar" }
         var actions = [more]
+        if let list = browser.notesList { actions.append(list.displayButton) }
         // The browser may stay open while switching between unrelated document sessions.
         if let share = coordinator.folderShareItem(next,browser: true) {
             if next.browser?.folder == previous?.browser?.folder,
@@ -275,8 +281,8 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
     }
 
     private func returnToBrowserParent() {
-        guard let browser = state?.browser,browser.folder != nil,state?.busy == false,browser.listing.selection == nil else { return }
-        let target = browser.path.dropLast().last?.key ?? (!browser.personal ? "shared-origin" : browser.shared ? "shared" : "all")
+        guard let browser = state?.browser,(browser.folder != nil || browser.shared || browser.favorites),state?.busy == false,browser.listing.selection == nil else { return }
+        let target = browser.path.dropLast().last?.key ?? (browser.folder == nil ? "all" : !browser.personal ? "shared-origin" : browser.shared ? "shared" : browser.favorites ? "favorites" : "all")
         editor.navigationCoordinator?.send("browse-scope",value: target,scope: browser.listing.scope)
     }
 
@@ -286,7 +292,7 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
         let showingSidebar: Bool
         if #available(iOS 26.0,*) { showingSidebar = isShowing(.primary) }
         else { showingSidebar = primaryVisible }
-        let nestedSidebar = showingSidebar && state?.browser?.folder != nil
+        let nestedSidebar = showingSidebar && (state?.browser?.folder != nil || state?.browser?.favorites == true || state?.browser?.shared == true)
         // The split controller keeps its edge-open gesture while the sidebar is hidden.
         // A visible folder owns swipes originating inside its actual view.
         if presentsWithGesture == nestedSidebar { presentsWithGesture = !nestedSidebar }
@@ -296,7 +302,7 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,shouldReceive touch: UITouch) -> Bool {
         guard gestureRecognizer === sidebarBackGesture,state?.busy == false,
-              state?.browser?.folder != nil,state?.browser?.listing.selection == nil,
+              (state?.browser?.folder != nil || state?.browser?.favorites == true || state?.browser?.shared == true),state?.browser?.listing.selection == nil,
               browser.notesList?.allowsFolderBackGesture == true,
               let column = browserNavigation.viewIfLoaded,column.window != nil,
               let touched = touch.view,touched === column || touched.isDescendant(of: column) else { return false }

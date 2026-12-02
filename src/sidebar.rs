@@ -10,6 +10,8 @@ use crate::design::{Button, MenuItem, MenuLabel, MenuSeparator, Popover, menu};
 use crate::ui::{TipExt, TitleBarExt, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
 
+mod library_navigation;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SidebarSection { Personal, Shared, Pinned, Local }
 
@@ -165,10 +167,37 @@ impl Workspace {
 
     /// Sidebar width for the current window: the dragged width, kept between
     /// 268 and min(800, window − 540).
+    pub(crate) fn set_sidebar(&mut self,open:bool,cx:&mut Context<Self>) {
+        self.sidebar_open=open;
+        if crate::settings::prefs().sidebar_closed==open {self.set_pref(|p|p.sidebar_closed = !open,cx);} else {cx.notify();}
+    }
+
     pub(crate) fn sidebar_w(&self, window: &Window) -> f32 {
         let vw = f32::from(window.viewport_size().width);
         let max = theme::SIDEBAR_MAX.min(vw - theme::SIDEBAR_MIN_CONTENT).max(theme::SIDEBAR_MIN);
         self.sidebar_width.clamp(theme::SIDEBAR_MIN, max)
+    }
+
+    fn browsing_tab(&self) -> crate::home::HomeTab {
+        #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+        { self.library_source_tab() }
+        #[cfg(not(all(target_os = "macos", feature = "cloudkit-sync")))]
+        { self.home.tab }
+    }
+
+    fn enter_library_scope(&mut self, tab: crate::home::HomeTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.personal_action(window, cx, move |w, window, cx| {
+            w.navigate_home(window, cx);
+            if w.view != View::Home { return; }
+            w.home.tab = tab;
+            w.folder_current = None;
+            w.batch = None;
+            w.create_menu = None;
+            w.home.sort_menu = false;
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            { w.sharing.collection = None; w.sharing.batch = false; }
+            cx.notify();
+        });
     }
 
     pub(crate) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -203,8 +232,7 @@ impl Workspace {
                     .icon("panel-left-close")
                     .tip(crate::settings::tr("收起侧栏", "Hide sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
                     .on_click(cx.listener(|w, _, _, cx| {
-                        w.sidebar_open = false;
-                        cx.notify();
+                        w.set_sidebar(false,cx);
                     })),
             )
             .child(div().flex_1())
@@ -237,6 +265,12 @@ impl Workspace {
                 .child(crate::settings::tr("主页", "Home"))
                 .on_click(cx.listener(|w, _, window, cx| w.navigate_home(window, cx))),
         );
+        let library = self.store.is_session();
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        let shared_tree = self.browsing_tab() == crate::home::HomeTab::Shared;
+        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
+        let shared_tree = false;
+
 
         // 置顶 and 我的文档's heading stand still above the list, as 我的文档's own header (the
         // maintainer, 2026-11-25): the rows scroll under it, and so does the scrollbar's track.
@@ -245,6 +279,9 @@ impl Workspace {
         // Pinned docs are shortcuts: they stay in 我的文档 too.
         let order = self.home.order_rule();
         pinned.sort_by(|a,b| order.cmp(a,b));
+        if library {
+            list=list.child(self.library_groups(window,cx));
+        } else {
         if !pinned.is_empty() {
             fixed = fixed.child(self.section(0, crate::settings::text("置顶"), cx));
             if !self.folded[0] {
@@ -257,16 +294,19 @@ impl Workspace {
             fixed = fixed.child(div().h(px(GROUP_GAP - SECTION_TOP)));
         }
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-        if !crate::cloud_restore::local_only() { list = list.child(self.shared_sidebar(shared_rows, window, cx)).child(div().h(px(GROUP_GAP - SECTION_TOP))); }
+        if !crate::cloud_restore::local_only() && (!library || shared_tree) { list = list.child(self.shared_sidebar(shared_rows, window, cx)).child(div().h(px(GROUP_GAP - SECTION_TOP))); }
         // Dropped from outside with no tree shown to open a slot in: the heading lights.
         // 工作区: one root is headed by its folder's name (W5); several show
         // as rows of the tree under 文件夹; none, a way to open one.
         let roots = self.store.roots();
-        if roots.is_empty() {
+        if library && shared_tree {
+            // This scope has its own folder tree above.
+        } else if roots.is_empty() {
             list = list.child(self.empty_home(cx));
         } else {
-            list = list.child(self.section(1, crate::settings::text("我的文档"), cx));
+            list = list.child(self.section(1, if library { crate::settings::tr("目录", "Contents") } else { crate::settings::text("我的文档") }, cx));
             list = list.child(self.render_folder_rows(window, cx));
+        }
         }
         // The first listing still running: grey rows in place of the tree, fading out over it once it is here.
         let load = if crate::loading::adding(cx) { crate::loading::Phase::Gone } else { crate::loading::phase(cx) };
@@ -328,7 +368,7 @@ impl Workspace {
             .flex_col()
             .when_some(surface(), |d, c| d.bg(c))
             .child(header)
-            .child(nav)
+            .when(!library, |v| v.child(nav))
             .child(fixed)
             .child(self.sidebar_drop_zone(div().id("doc-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.list_scroll).child(list).child(crate::design::scroll::bar("doc-list", &self.list_scroll, 0.)), cx))
             .children(crate::changelog::card(cx.listener(|_, _, _, cx| cx.notify())))
@@ -344,7 +384,7 @@ impl Workspace {
             self.batch_section(true, rows.iter().filter(|row| !row.room.scope.folder).take(BATCH_LIMIT).map(|row| row.room.scope.note.clone()).collect(), cx)
         } else {
             self.section_heading(None, crate::settings::tr("共享文档", "Shared documents"), folded, folded && rows.iter().any(|row| row.unread), cx)
-                .child(self.section_invitation_button(cx)).child(self.section_batch_button(true, cx)).child(self.section_add_button(true, cx))
+                .child(self.section_batch_button(true, cx)).child(self.section_add_button(true, cx))
         };
         let mut section = div().flex().flex_col().child(header);
         if let Some(entries) = entries { section = section.child(self.render_shared_sidebar_rows(entries, window, cx)); }
@@ -512,15 +552,7 @@ impl Workspace {
             }))
     }
 
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-    fn section_invitation_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        Self::section_trigger("shared-section-accept", "mail-check").ml(px(2.))
-            .child(self.home.track("accept-sidebar"))
-            .when(self.accept_invitation_open(), |d| d.bg(selection_fill()))
-            .tip(crate::settings::tr("接受邀请", "Accept invitation"), None)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|w, _, window, cx| w.open_accept_invitation_from("accept-sidebar", window, cx)))
-    }
+
 
     fn section_add_button(&self, shared: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         use crate::folders::CreateTarget;
@@ -544,9 +576,10 @@ impl Workspace {
 
     /// Check or uncheck a 我的文档 row (entering 批量操作 if needed); false
     /// when the 50-page limit blocks it.
-    pub(crate) fn toggle_check(&mut self, id: &str) -> bool {
+    pub(crate) fn toggle_check(&mut self, id: &str, cx: &App) -> bool {
+        if self.favorite_batch() && !self.sorted_favorites(cx).iter().any(|e| e.id == id) { return false; }
         if crate::shared_store::root_of_row(id).is_some() { return false; }
-        if !self.shared_batch() { self.folded[1] = false; }
+        if !self.shared_batch() && !self.favorite_batch() { self.folded[1] = false; }
         let sel = self.batch.get_or_insert_with(Vec::new);
         if let Some(i) = sel.iter().position(|x| x == id) {
             sel.remove(i);
@@ -632,7 +665,7 @@ impl Workspace {
                         let id = id.clone();
                         w.personal_action(window, cx, move |w, _, cx| {
                             if w.shared_batch() { w.begin_personal_batch(); }
-                            w.toggle_check(&id);
+                            w.toggle_check(&id, cx);
                             cx.notify();
                         });
                     } else {
@@ -641,6 +674,11 @@ impl Workspace {
                     }
                 }),
             )
+            .when(key == "favorite-link", |d| { let item=e.id.clone(); d.on_click(cx.listener(move |w,_,window,cx| {
+                if w.favorite_batch() { w.toggle_check(&item, cx); cx.notify(); return; }
+                let id=item.clone();
+                w.personal_action(window,cx,move|w,window,cx|{ w.navigate_home(window,cx); if w.view==View::Home {w.home.tab=crate::home::HomeTab::Starred;w.home_click(&id,window,cx);} });
+            })) })
             .when(key == "pinned", |d| { let id = e.id.clone(); d.on_click(cx.listener(move |w, _, window, cx| { w.sidebar_focused = true; w.open_personal_sidebar_item(&id, SidebarSection::Pinned, window, cx); })) })
             // A 本机文件 row opens on click, and can be carried up into the tree to import it.
             .when(key == "local", |d| {
@@ -666,7 +704,7 @@ impl Workspace {
                     }
                     w.personal_action(window, cx, move |w, _, cx| {
                     let batch = in_lib && w.batch.is_some();
-                    if batch && !w.batch.as_ref().is_some_and(|b| b.contains(&id2)) && !w.toggle_check(&id2) {
+                    if batch && !w.batch.as_ref().is_some_and(|b| b.contains(&id2)) && !w.toggle_check(&id2, cx) {
                         return;
                     }
                     w.row_menu = Some(RowMenu { id: id2.clone(), pos, corner: Anchor::TopLeft, sub: false, batch, from: None });
@@ -845,6 +883,7 @@ impl Workspace {
                 .text_color(if selected { self.sidebar_selection_text(e.meta.folder.is_some()) } else if drop_target { Theme::text() } else { text_color() })
                 .when(selected, |d| d.when_some(crate::themes::interface_chrome().num_override("sidebar.selected.weight"), |d, w| d.font_weight(FontWeight(w))))
                 .child(crate::ui::document_title(&title).child(ui_text(title)))
+                .when(e.meta.pinned && (section != SidebarSection::Shared || e.meta.parent.is_some()), |d| d.child(icon("pin-filled",12.,Theme::pinned()).ml(px(5.))))
                 .when(matches!(section, SidebarSection::Personal | SidebarSection::Pinned) && self.document_has_shared_status(e, cx), |d| {
                     d.child(shared_document_badge().ml(px(6.)))
                 })
@@ -873,7 +912,7 @@ impl Workspace {
         let give = if float { (if folder { 52. } else { 28. }) * if menu_open { 1. } else { self.folder_drag.reveal(&e.id) } } else { 0. };
         let title = div().flex_1().min_w_0().flex().mr(px(give)).child(self.sidebar_title(e, section, selected, drop_target, cx));
         // 批量操作: 我的文档 rows get a checkbox and lose "…"; checked rows are tinted.
-        let batch = self.batch.as_ref().filter(|_| key == "doc" && !self.shared_batch());
+        let batch = self.batch.as_ref().filter(|_| if self.favorite_batch() { key == "favorite-link" } else { key == "doc" && !self.shared_batch() });
         let checked = batch.is_some_and(|b| b.contains(&e.id));
         let blocked = batch.is_some_and(|b| !checked && b.len() >= BATCH_LIMIT);
         self.row_base(e, key, cx)
@@ -1392,11 +1431,9 @@ impl Workspace {
                 .child(checkbox(if all { Check::On } else if n > 0 { Check::Partial } else { Check::Off }, false))
                 .on_click(cx.listener(move |w, _, _, cx| { w.batch = Some(if all { vec![] } else { ids.clone() }); cx.notify(); })))
             .child(div().flex_1().min_w_0().ml(px(6.)).text_size(px(theme::ui_font())).text_color(Theme::text()).child(crate::localized_format!("已选 {n} 项", "Selected: {n}")));
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-        let row = row.when(shared, |row| row.child(self.section_invitation_button(cx)));
         row.child(Self::section_trigger(if shared { "shared-batch-exit" } else { "batch-exit" }, "x").ml(px(if shared { 2. } else { 8. }))
             .tip(crate::settings::text("退出批量操作"), None)
             .on_click(cx.listener(|w, _, _, cx| { w.batch = None; w.row_menu = None; cx.notify(); })))
-            .child(self.section_add_button(shared, cx))
+            .when(!self.favorite_batch(), |d| d.child(self.section_add_button(shared, cx)))
     }
 }

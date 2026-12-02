@@ -64,7 +64,7 @@ impl Workspace {
                 entries.sort_by_key(|entry|ranks.get(entry.id.as_str()).copied().unwrap_or(usize::MAX));
             } else { entries = self.sorted_entries_with_rule(entries,&order.rule); }
         }
-        entries.sort_by_key(|entry|!entry.meta.pinned);
+        if self.private_order_key().is_none() { entries.sort_by_key(|entry| !entry.meta.pinned); }
         entries
     }
     pub(crate) fn mobile_sort_key(&self, cx: &App) -> String {
@@ -75,10 +75,8 @@ impl Workspace {
     }
 
     pub(crate) fn mobile_folders_first(&self, cx: &App) -> Option<bool> {
-        if self.home.tab != HomeTab::Recent || !self.mobile_can_sort(cx) { return None; }
-        let rows = self.mobile_visible_entries(cx);
-        (rows.iter().any(|entry| entry.meta.folder.is_some()) && rows.iter().any(|entry| entry.meta.folder.is_none()))
-            .then(|| self.folder_priority())
+        if !self.mobile_can_sort(cx) || self.is_shared() && !self.mobile_personal_browser(cx) { return None; }
+        Some(self.folder_priority())
     }
 
     pub(crate) fn mobile_native_sort(&mut self,key:&str,cx:&mut Context<Self>) -> bool {

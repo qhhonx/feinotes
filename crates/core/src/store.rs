@@ -314,6 +314,10 @@ pub struct Settings {
     #[serde(default)]
     pub home_folders_first: bool,
     #[serde(default)]
+    pub favorites_folders_first: bool,
+    #[serde(default)]
+    pub shared_folders_first: bool,
+    #[serde(default)]
     pub home_manual_initialized: bool,
     /// Main window size, remembered like the quick note window's.
     #[serde(default, skip_serializing_if = "Option::is_none")]

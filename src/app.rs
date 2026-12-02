@@ -417,6 +417,8 @@ pub struct Rename {
 pub struct Workspace {
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     pub(crate) handoff: crate::handoff::Handoff,
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(crate) last_library_location: Option<crate::library_location::LibraryLocation>,
     pub quick_note: bool,
     pub shortcut_recording: Option<String>,
     pub shortcut_strokes: Vec<String>,
@@ -683,7 +685,11 @@ impl Workspace {
     pub(crate) fn build_window_with_recent(quick: bool, document: Option<String>, store: Option<SharedStore>,
         open_recent: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         #[cfg(target_os = "ios")]
-        cx.observe_self(|workspace,cx| crate::ipad::publish_navigation(workspace,cx)).detach();
+        cx.observe_self(|workspace,cx| {
+            #[cfg(feature = "cloudkit-sync")]
+            workspace.remember_library_location();
+            crate::ipad::publish_navigation(workspace,cx);
+        }).detach();
         crate::settings::load();
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         cx.observe_global_in::<crate::cloud_subscription::PurchaseChanged>(window, |ws, window, cx| {
@@ -870,6 +876,8 @@ impl Workspace {
         let sidebar_width = settings.sidebar_width.unwrap_or(theme::SIDEBAR_WIDTH);
         let history_limit = store.history_limit();
         let mut ws = Workspace {
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            last_library_location: None,
             quick_note: quick,
             shortcut_recording: None,
             shortcut_strokes: vec![],
@@ -926,7 +934,7 @@ impl Workspace {
             authors_editor: None,
             search,
             search_sel: None,
-            sidebar_open: !quick,
+            sidebar_open: !quick && !crate::settings::prefs().sidebar_closed,
             sidebar_width,
             sidebar_was_open: false,
             widen_from: None,
@@ -1011,12 +1019,17 @@ impl Workspace {
         // An empty library opens on 主页's empty state; only a quick note
         // window starts a document of its own. The last-read preference
         // changes the document choice, preserving product open/access guards.
-        let document = document.or_else(|| (!quick && open_recent && !cfg!(target_family = "wasm") && !crate::settings::prefs().start_home).then(|| {
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        let restored = document.is_none() && !quick && open_recent && !crate::settings::prefs().start_home && ws.restore_library_location(window,cx);
+        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
+        let restored = false;
+        let document = document.or_else(|| (!restored && !quick && open_recent && !cfg!(target_family = "wasm") && !crate::settings::prefs().start_home).then(|| {
             ws.entries.iter().filter(|e| e.meta.opened > 0).max_by_key(|e| e.meta.opened)
-                .or_else(|| ws.entries.first()).map(|e| e.id.clone())
+                .or_else(|| (!ws.store.is_session()).then(|| ws.entries.first()).flatten()).map(|e| e.id.clone())
         }).flatten());
         match document {
             Some(id) => { if !ws.try_open(&id, window, cx) { ws.view = View::Home; } }
+            None if restored => {},
             None if quick => ws.new_quick_note(window, cx),
             None => { ws.view = View::Home; crate::gpui_compat::focus(window,&ws.focus,cx); }
         }
@@ -1046,7 +1059,7 @@ impl Workspace {
         // `opened == 0`): the first document, as before — `max_by_key`
         // keeps the last of equal maxima, which would open the last
         // guide instead.
-        let id = self.entries.iter().filter(|e| e.meta.opened > 0).max_by_key(|e| e.meta.opened).or_else(|| self.entries.first()).map(|e| e.id.clone());
+        let id = self.entries.iter().filter(|e| e.meta.opened > 0).max_by_key(|e| e.meta.opened).or_else(|| (!self.store.is_session()).then(|| self.entries.first()).flatten()).map(|e| e.id.clone());
         match id {
             Some(id) => self.open(&id, window, cx),
             None => self.view = View::Home,
@@ -1736,6 +1749,8 @@ impl Workspace {
     }
 
     pub(crate) fn breadcrumb_library_title(&self) -> &'static str {
+        #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+        if self.is_shared() { return self.library_source_tab().library_title(); }
         if self.is_shared() {
             #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
             if self.shared_sidebar_section() == crate::sidebar::SidebarSection::Personal {
@@ -1743,7 +1758,7 @@ impl Workspace {
             }
             return crate::settings::tr("共享文档", "Shared documents");
         }
-        crate::settings::tr("我的文档", "My documents")
+        self.home.tab.library_title()
     }
 
     pub(crate) fn navigate_breadcrumb_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2441,7 +2456,7 @@ impl Workspace {
     /// usable width it is None and the caller shows a search icon instead.
     pub(crate) fn header_search(&self, window: &Window, cx: &mut Context<Self>) -> Option<crate::design::Field> {
         let main = f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. };
-        let title = crate::settings::label(crate::settings::text("主页"));
+        let title = crate::settings::label(self.home.tab.library_title());
         let title_w = f32::from(window.text_system().shape_line(title.clone().into(), px(17.), &[window.text_style().highlight(HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() }).to_run(title.len())], None).width);
         // page_header's left inset (26 with the sidebar, else the traffic
         // lights plus the 4 + 28 + 12 of 展开侧栏), then 16 clear of the title.
@@ -2621,16 +2636,23 @@ impl Workspace {
                         .icon("panel-left-open")
                         .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
                         .on_click(cx.listener(|w, _, _, cx| {
-                            w.sidebar_open = true;
-                            cx.notify();
+                            w.set_sidebar(true,cx);
                         })),
                 )
-                .child(
+                .when(!session, |d| d.child(
                     crate::design::Button::ghost("header-home").no_drag().ml(px(4.)).icon("home")
                         .tip(crate::settings::text("返回主页"), None)
                         .on_click(cx.listener(|w, _, window, cx| w.navigate_home(window, cx))),
-                )
+                ))
                 .child(div().mx(px(12.)).child(divider()))
+            })
+            .children({
+                #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+                { session.then(|| crate::design::Button::ghost("back-to-library-list").no_drag().icon("chevron-left")
+                    .tip(crate::settings::tr("返回列表","Back to list"), None)
+                    .on_click(cx.listener(|w, _, window, cx| w.return_to_library_source(window,cx)))) }
+                #[cfg(not(all(target_os = "macos", feature = "cloudkit-sync")))]
+                { None::<crate::design::Button> }
             })
             .child(
                 div()
@@ -2965,6 +2987,8 @@ pub(crate) const HEADER_ACTIONS_H: f32 = 32.;
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        if window.is_window_active() || crate::devtools::scripted() { self.remember_library_location(); }
         crate::design::menu::set_viewport(window);
         self.sidebar_window_active = window.is_window_active();
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -3370,8 +3394,7 @@ impl Workspace {
             .on_action(cx.listener(|w, _: &ImportFromApps, window, cx| { if !w.is_shared() { w.open_import_apps(None, window, cx); } }))
             .on_action(cx.listener(|w, _: &ToggleSidebar, _, cx| {
                 if w.is_shared() { return; }
-                w.sidebar_open = !w.sidebar_open;
-                cx.notify();
+                w.set_sidebar(!w.sidebar_open,cx);
             }))
             .on_action(cx.listener(|w, _: &FindInDoc, window, cx| w.find_in_doc(false, window, cx)))
             .on_action(cx.listener(|w, _: &ReplaceInDoc, window, cx| {

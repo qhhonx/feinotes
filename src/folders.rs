@@ -345,13 +345,17 @@ impl Workspace {
             CreateTarget::Library(parent) | CreateTarget::PersonalSidebar(parent) if !self.is_shared() => Some(parent.clone()),
             _ => None,
         };
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        let sidebar_invite=target==CreateTarget::SharedSidebar;
         let menu = match target {
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-            CreateTarget::SharedSidebar | CreateTarget::ShareNew => menu.children([false, true].into_iter().map(|folder| {
+            CreateTarget::SharedSidebar | CreateTarget::ShareNew => menu.children([
+                (crate::cloud_sync::shared::NewSharedItem::Document,"new-shared-document","doc",tr("文档","Document")),
+                (crate::cloud_sync::shared::NewSharedItem::Board,"new-shared-board","whiteboard",tr("画板","Board")),
+                (crate::cloud_sync::shared::NewSharedItem::Folder,"new-shared-folder","folder",tr("文件夹","Folder")),
+            ].into_iter().map(|(kind,id,glyph,label)| {
                 let sidebar = target == CreateTarget::SharedSidebar;
-                let kind = crate::cloud_sync::shared::NewSharedItem::for_folder(folder);
-                row(if folder { "new-shared-folder" } else { "new-shared-document" }, if folder { "folder" } else { "doc" },
-                    crate::sharing::new_shared_title(kind))
+                row(id,glyph,label)
                     .on_click(cx.listener(move |w, _, window, cx| {
                         if sidebar {
                             #[cfg(target_os = "macos")]
@@ -360,7 +364,12 @@ impl Workspace {
                             w.personal_action(window, cx, move |w, window, cx| w.open_new_shared_item(kind, window, cx));
                         } else { w.new_and_share(kind, window, cx); }
                     }))
-            })),
+            })).child(crate::design::MenuSeparator::new())
+                .child(crate::design::MenuItem::new("shared-menu-invitation").icon("mail-check").label(tr("接受邀请","Accept invitation"))
+                    .on_click(cx.listener(move |w,_,window,cx| {
+                        w.create_menu=None;
+                        w.open_accept_invitation_from(if sidebar_invite {"create-shared-sidebar"} else {"create-home"},window,cx);
+                    }))),
             #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
             CreateTarget::SharedFolder { room, parent, section } => {
                 if !can_create_folder { return None; }
@@ -508,6 +517,8 @@ impl Workspace {
         // The row's "…" only manages the folder (新建 is the "+" beside it); a
         // right-click still creates straight from the menu. The folder page's header "…"
         // is this same menu, its "+" the same 新建 menu.
+        let star_id=m.id.clone();
+        let starred=self.entries.iter().find(|entry|entry.id==star_id).is_some_and(|entry|entry.meta.starred>0);
         let create = m.from.is_none();
         vec![deferred(anchored().anchor(m.corner).position(pos).snap_to_window_with_margin(px(8.)).child(crate::design::Popover::new("folder-row-menu").menu().fit(crate::design::room(pos, m.corner)).min_w(px(190.))
             .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.row_menu = None; cx.notify(); }))
@@ -516,6 +527,12 @@ impl Workspace {
                 if personal { w.personal_action(window, cx, move |w, window, cx| w.new_child(&doc, window, cx)); }
                 else { w.new_child(&doc, window, cx); } }))))
             .when(create && self.can_create_folder(&folder, cx), |d| d.child(row("fr-new-folder", "folder", tr("新建文件夹", "New folder")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.new_folder(folder.clone(), None, window, cx); }))))
+            .child(row("fr-star",if starred {"star-off"} else {"star"},if starred {tr("取消收藏","Remove from favorites")} else {tr("收藏","Add to favorites")})
+                .on_click(cx.listener(move |w,_,window,cx| {
+                    let id=star_id.clone();
+                    w.row_menu=None;
+                    if personal {w.personal_action(window,cx,move|w,_,cx|w.toggle_star(&id,cx));} else {w.toggle_star(&id,cx);}
+                })))
             .child(row("fr-rename", "square-pen", tr("重命名", "Rename")).on_click(cx.listener(move |w, _, window, cx| {
                 let rename = rename.clone();
                 if personal { w.personal_action(window, cx, move |w, window, cx| w.start_rename(&rename, window, cx)); }

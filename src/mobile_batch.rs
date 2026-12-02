@@ -76,7 +76,7 @@ impl Workspace {
             }
             Some(key) if key.starts_with("select:")=>{
                 let id = &key[7..];
-                if valid.iter().any(|candidate|candidate == id) { self.toggle_check(id); }
+                if valid.iter().any(|candidate|candidate == id) { self.toggle_check(id, cx); }
             }
             Some("copy") if self.batch.as_ref().is_some_and(|v|!v.is_empty())=>{ self.batch_copy(cx); self.mobile_batch = None; return; }
             Some("delete") if self.batch.as_ref().is_some_and(|v|!v.is_empty())=>{ self.ask_batch_delete(window,cx); self.batch = None; self.mobile_batch = None; return; }

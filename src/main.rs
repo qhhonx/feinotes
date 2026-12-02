@@ -72,6 +72,8 @@ mod docmenu;
 mod editor;
 mod highlight;
 mod history;
+#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+mod library_location;
 mod home;
 mod html;
 mod input;

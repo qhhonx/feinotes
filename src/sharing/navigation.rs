@@ -167,6 +167,26 @@ impl Workspace {
     }
 
     #[cfg(target_os = "macos")]
+    pub(crate) fn library_source_tab(&self) -> crate::home::HomeTab {
+        use crate::home::HomeTab;
+        if !self.is_shared() { return self.home.tab; }
+        if self.sidebar_entry.as_ref().is_some_and(|entry| entry.section == crate::sidebar::SidebarSection::Shared) { return HomeTab::Shared; }
+        if self.shared_sidebar_section() == crate::sidebar::SidebarSection::Personal { return HomeTab::Recent; }
+        self.sharing.personal_route.as_ref().map(|route| route.home.tab).unwrap_or(HomeTab::Shared)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn return_to_library_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_shared() {
+            let tab = self.library_source_tab();
+            let from_folder = self.sharing.personal_route.as_ref().is_some_and(|route| route.folder.is_some() && route.home.tab == tab);
+            self.navigate_personal_route(if from_folder { View::Folder } else { View::Home }, None, None, Some(tab), window, cx);
+        } else if self.folder_current.is_some() {
+            self.show_view(View::Folder,cx);
+        } else { self.navigate_home(window,cx); }
+    }
+
+    #[cfg(target_os = "macos")]
     pub(crate) fn shared_sidebar_section(&self) -> crate::sidebar::SidebarSection {
         use crate::sidebar::SidebarSection;
         if self.sidebar_entry.as_ref().is_some_and(|entry| entry.section == SidebarSection::Personal) {
@@ -779,6 +799,8 @@ impl Workspace {
         }
         self.remember_scroll(cx);
         if self.is_shared() { self.refresh_shared_entry(cx); }
+        let shared_origin = self.home.shared_origin;
+        let favorites_expanded = self.home.favorites_expanded;
         let route = if self.is_shared() { self.sharing.personal_route.take() } else { Some(Box::new(PersonalRoute {
             document: self.current.clone(), selection: self.editor.as_ref().map(|editor| editor.read(cx).core.sel),
             query: self.search.read(cx).text.clone(), folder: self.folder_current.clone(), collection: self.sharing.collection.clone(),
@@ -824,6 +846,8 @@ impl Workspace {
             }
             #[cfg(not(target_os = "ios"))]
             let _ = (browser_tab,browser_query,browser_folder,browser_collection,folder_scope);
+            ws.home.shared_origin = shared_origin;
+            ws.home.favorites_expanded = favorites_expanded;
             ws.sharing.personal_route = route; ws.sharing.folded = folded;
             #[cfg(target_os = "macos")]
             if let Some(created) = created { ws.finish_sidebar_creation(&waiting, created, window, cx); }
@@ -896,6 +920,8 @@ impl Workspace {
         if !self.save_before(cx, move |w, window, cx| w.navigate_personal_route(view, retry, retry_entry, tab, window, cx)) { return; }
         self.remember_scroll(cx);
         self.refresh_shared_entry(cx);
+        let shared_origin = self.home.shared_origin;
+        let favorites_expanded = self.home.favorites_expanded;
         let route = self.sharing.personal_route.take();
         let sidebar = self.sidebar_open; let width = self.sidebar_width; let folded = self.sharing.folded; let personal_folded = self.folded;
         let sidebar_focused = self.sidebar_focused;
@@ -914,13 +940,14 @@ impl Workspace {
             ws.folder_drag.personal_rows = None;
             if let Some(route) = route {
                 ws.home = route.home;
-                #[cfg(target_os = "ios")]
                 { ws.folder_current = route.folder; ws.sharing.collection = route.collection; ws.search.update(cx,|field,cx|field.set_text(&route.query,cx)); }
                 if document.is_none() && let (Some(selection), Some(editor)) = (route.selection, &ws.editor) {
                     let unchanged = ws.current.as_ref().and_then(|id| ws.entries.iter().find(|entry| &entry.id == id).map(|entry| entry.meta.modified)) == route.modified;
                     editor.update(cx, |editor, cx| { editor.core.sel = if unchanged { selection } else { crate::editor::core::Selection::caret(selection.head) }; editor.core.fix_selection(); cx.notify(); });
                 }
             }
+            ws.home.shared_origin = shared_origin;
+            ws.home.favorites_expanded = favorites_expanded;
             if let Some(id) = document {
                 if ws.try_open(&id, window, cx) { ws.sidebar_entry = entry; }
             }

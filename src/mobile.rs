@@ -25,7 +25,7 @@ pub(crate) struct ReturnPoint {
 }
 #[cfg(target_os="ios")]
 #[derive(Default)]
-pub(crate) struct Navigation { pub links: Vec<ReturnPoint>, pub trash: Option<ReturnPoint> }
+pub(crate) struct Navigation { pub favorite_folder:Option<String>, pub links: Vec<ReturnPoint>, pub trash: Option<ReturnPoint> }
 
 #[cfg(target_os = "ios")]
 mod shell {
@@ -80,6 +80,13 @@ mod shell {
         }
 
         pub(crate) fn mobile_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            if self.view == View::Home && !self.is_shared() && self.sharing.collection.is_none() && self.home.tab != crate::home::HomeTab::Recent {
+                self.cancel_shared_open();
+                self.home.tab = crate::home::HomeTab::Recent;
+                self.search.update(cx, |field,cx| field.set_text("",cx));
+                cx.notify();
+                return;
+            }
             self.cancel_shared_open();
             cx.notify();
             if self.view == View::Doc && self.preview.is_some() { self.exit_preview(cx); return; }
@@ -126,6 +133,12 @@ mod shell {
                 self.show_view(View::Folder, cx);
                 hide_keyboard();
             } else if self.view == View::Folder {
+                if self.folder_current.is_some() && self.folder_current==self.mobile_navigation.favorite_folder {
+                    self.mobile_navigation.favorite_folder=None;
+                    self.folder_current=None;
+                    self.home.tab=crate::home::HomeTab::Starred;
+                    self.show_view(View::Home,cx);hide_keyboard();return;
+                }
                 self.folder_current = self.folder_current.as_ref()
                     .and_then(|id| self.entries.iter().find(|entry| &entry.id == id))
                     .and_then(|entry| entry.meta.parent.clone());
@@ -157,19 +170,34 @@ mod shell {
             hide_keyboard();
         }
 
+        pub(crate) fn folder_counts(&self, visible:&[crate::store::Entry], cx:&App) -> std::collections::HashMap<String,usize> {
+            let mut counts:std::collections::HashMap<_,_>=visible.iter().filter(|e|e.meta.folder.is_some()).map(|e|(e.id.clone(),0)).collect();
+            if counts.is_empty() {return counts;}
+            let personal=!self.is_shared() || self.mobile_personal_browser(cx);
+            let mut seen=std::collections::HashSet::new();
+            let mut count=|e:&crate::store::Entry| {
+                if let Some(parent)=e.meta.parent.as_ref() && let Some(total)=counts.get_mut(parent) && seen.insert((parent.clone(),e.id.clone())) { *total+=1; }
+            };
+            if personal {
+                self.personal_navigation_entries(cx).iter().for_each(&mut count);
+                self.shared_sidebar_entries(cx).iter().for_each(count);
+            } else { self.entries.iter().for_each(count); }
+            counts
+        }
+
         pub(crate) fn mobile_visible_entries(&self, cx: &App) -> Vec<crate::store::Entry> {
             let personal = !self.is_shared() || self.mobile_personal_browser(cx);
             if !self.query(cx).is_empty() { return self.search_results(cx); }
-            if personal && self.home.tab == crate::home::HomeTab::Shared { return self.mobile_order_entries(self.sorted_shared_entries(self.shared_collection_entries(cx))); }
+            if personal && self.home.tab == crate::home::HomeTab::Shared { return self.mobile_order_entries(self.sorted_shared_entries(self.filtered_shared_entries(cx))); }
             let mut entries = if personal { self.personal_navigation_entries(cx) } else { self.entries.to_vec() };
             if !personal && self.current_room(cx).is_some_and(|room| room.scope.folder) {
                 entries.retain(|entry| entry.meta.parent == self.folder_current && self.folder_current.is_some());
-                // Personal pins remain available in shortcuts and menus. The
-                // shared folder itself has a single order for all members.
-                for entry in &mut entries { entry.meta.pinned = false; }
-                return Self::shared_folder_order(entries);
+                for entry in &mut entries { entry.meta.pinned=self.shared_child_marks(&entry.id,cx).is_some_and(|marks|marks.0); }
+                let mut ordered=Self::shared_folder_order(entries);
+                ordered.sort_by_key(|entry|!entry.meta.pinned);
+                return ordered;
             }
-            if self.home.tab == crate::home::HomeTab::Starred {
+            if self.home.tab == crate::home::HomeTab::Starred && self.folder_current.is_none() {
                 entries = self.favorite_entries(cx);
             } else { entries.retain(|entry| entry.meta.parent == self.folder_current); }
             for entry in &mut entries {
@@ -178,11 +206,16 @@ mod shell {
                     entry.meta.starred = starred;
                 }
             }
-            self.mobile_order_entries(self.sorted_entries(entries))
+            let mut ordered=self.mobile_order_entries(self.sorted_entries(entries));
+            if self.home.tab==crate::home::HomeTab::Recent { ordered.sort_by_key(|entry|!entry.meta.pinned); }
+            ordered
         }
 
         pub(crate) fn mobile_open_entry(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
             self.mobile_navigation.links.clear(); self.mobile_navigation.trash=None;
+            if self.home.tab == crate::home::HomeTab::Starred && self.folder_current.is_none() {
+                self.mobile_navigation.favorite_folder=self.entries.iter().find(|e|e.id==id && e.meta.folder.is_some()).map(|e|e.id.clone());
+            }
             if !self.is_shared() && self.mobile_collection(id,cx) { return; }
             if let Some(room) = self.shared_list_room(id,cx) { self.open_shared_note(&room,window,cx); }
             else if self.home.tab == crate::home::HomeTab::Starred && let Some(room) = self.shared_child_room(id,cx) {

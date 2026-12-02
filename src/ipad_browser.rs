@@ -21,30 +21,36 @@ pub(crate) fn project(w: &Workspace,cx: &App) -> Option<serde_json::Value> {
         while let Some(id) = folder {
             if path.iter().any(|(seen,_)|seen==&id) { break; }
             let Some(entry) = entries.iter().find(|entry|entry.id==id && entry.meta.folder.is_some()) else { break; };
+            let favorite_root=w.mobile_navigation.favorite_folder.as_deref()==Some(id.as_str());
             path.push((id,display_title(&entry.title)));
+            if favorite_root {break;}
             folder = entry.meta.parent.clone();
         }
         path.reverse();
     }
+    let from_favorites=path.first().is_some_and(|(id,_)|Some(id)==w.mobile_navigation.favorite_folder.as_ref());
     let folder = path.last().map(|(id,_)|id.clone());
-    let title = path.last().map(|(_,title)|title.clone()).unwrap_or_else(||tr("主页","Home").into());
+    let title = path.last().map(|(_,title)|title.clone()).unwrap_or_else(|| if w.home.tab==crate::home::HomeTab::Recent {tr("文档库","Library")}else{w.home.tab.library_title()}.into());
     let path = path.into_iter().map(|(id,title)|serde_json::json!({"key":format!("folder:{id}"),"title":title})).collect::<Vec<_>>();
     let query = w.query(cx);
     let notice = w.mobile_list_notice();
-    let rows = entries(w,cx).into_iter().map(|entry|serde_json::json!({"id":entry.id,"title":display_title(&entry.title),"folder":entry.meta.folder.is_some(),"pinned":entry.meta.pinned,"reorderable":w.mobile_row_reorderable(&entry),
+    let visible=entries(w,cx);
+    let counts=w.folder_counts(&visible,cx);
+    let rows = visible.into_iter().map(|entry|serde_json::json!({"id":entry.id,"title":display_title(&entry.title),"folder":entry.meta.folder.is_some(),"pinned":entry.meta.pinned,"reorderable":w.mobile_row_reorderable(&entry),
         "shared_badge":!w.mobile_shared_list_context(cx) && w.published_document_share(&entry,cx),"shared_folder":w.mobile_folder_share_mark(&entry,cx),"unread_update":shared && w.shared_document_unread(&entry.id,cx),
         "clipper_destination":entry.meta.clipper_destination && entry.meta.share_root.is_none(),
-        "summary":if entry.meta.folder.is_some() { String::new() } else { crate::mobile::list_summary(&entry.body,&query) }})).collect::<Vec<_>>();
-    Some(serde_json::json!({"folder":folder,"favorites":w.home.tab==crate::home::HomeTab::Starred,"shared":shared,"personal":personal,"can_create":if personal { !shared && w.home.tab == crate::home::HomeTab::Recent } else { w.can_create_in_shared_folder(folder.as_deref(),cx) },"title":title,"path":path,
-        "listing":{"kind":if shared { "shared" } else { "notes" },"can_select":w.mobile_can_select(cx),"can_sort":w.mobile_can_sort(cx),"can_reorder":w.mobile_can_reorder(cx),"shared_create":shared && folder.is_none() && query.is_empty() && !crate::cloud_restore::local_only(),"sort_rule":w.mobile_sort_key(cx),"folders_first":w.mobile_folders_first(cx),"selection":w.mobile_batch_state(cx),"shared_count":w.shared_entries(cx).len(),"notice_kind":notice.map(|(kind, _)| kind),"interface_size":settings::prefs().ui_font,"notice":notice.map(|(_, text)| text),"scope":scope(w,cx),"query":w.search.read(cx).text,"tab":match w.home.tab { crate::home::HomeTab::Starred=>1,crate::home::HomeTab::Shared=>2,_=>0 },"tabs":folder.is_none() && query.is_empty() && personal,
+        "summary":if let Some(count)=counts.get(&entry.id) { crate::localized_format!("{} 个项目","{} items",count) } else { crate::mobile::list_summary(&entry.body,&query) }})).collect::<Vec<_>>();
+    Some(serde_json::json!({"folder":folder,"favorites":from_favorites || w.home.tab==crate::home::HomeTab::Starred,"shared":shared,"personal":personal,"can_create":if personal { !shared && w.home.tab == crate::home::HomeTab::Recent } else { w.can_create_in_shared_folder(folder.as_deref(),cx) },"title":title,"path":path,
+        "listing":{"favorite_count":w.favorite_entries(cx).len(),"shared_origin":w.home.shared_origin,"kind":if shared { "shared" } else { "notes" },"can_select":w.mobile_can_select(cx),"can_sort":w.mobile_can_sort(cx),"can_reorder":w.mobile_can_reorder(cx),"shared_create":shared && folder.is_none() && query.is_empty() && !crate::cloud_restore::local_only(),"sort_rule":w.mobile_sort_key(cx),"folders_first":w.mobile_folders_first(cx),"selection":w.mobile_batch_state(cx),"shared_count":w.shared_entries(cx).len(),"notice_kind":notice.map(|(kind, _)| kind),"interface_size":settings::prefs().ui_font,"notice":notice.map(|(_, text)| text),"scope":scope(w,cx),"query":w.search.read(cx).text,"tab":match w.home.tab { crate::home::HomeTab::Starred=>1,crate::home::HomeTab::Shared=>2,_=>0 },"shared_available":!crate::cloud_restore::local_only(),"tabs":folder.is_none() && query.is_empty() && personal,
         "empty":if !query.is_empty() { tr("没有找到匹配的结果","No matching documents") } else if w.home.tab==crate::home::HomeTab::Starred { tr("暂无收藏文档","No favorite documents yet") } else if w.home.tab==crate::home::HomeTab::Shared { tr("暂无共享文档。你可以从菜单接受邀请，或邀请他人一起编辑文档。","No shared documents yet. Accept an invitation from the menu, or invite someone to edit a document with you.") } else { tr("点新建按钮创建文档","Tap New to start a document") },"rows":rows}}))
 }
 
 fn select_scope(w: &mut Workspace,target: String,window: &mut Window,cx: &mut Context<Workspace>) {
     let folder = target.strip_prefix("folder:").map(str::to_owned);
     if let Some(id) = &folder {
-        if !w.mobile_collection_exists(id,cx) && !w.entries.iter().chain(w.personal_navigation_entries(cx).iter()).any(|e|&e.id==id&&e.meta.folder.is_some()) { return; }
+        if !w.collection_exists(id,cx) && !w.entries.iter().chain(w.personal_navigation_entries(cx).iter()).any(|e|&e.id==id&&e.meta.folder.is_some()) { return; }
     } else if !matches!(target.as_str(),"all"|"favorites"|"shared") { return; }
+    if target == "shared" && crate::cloud_restore::local_only() { return; }
     let keep_editor = w.mobile_personal_browser(cx);
     if w.is_shared() && !keep_editor && folder.as_ref().is_none_or(|id|!w.entries.iter().any(|e|&e.id==id)) {
         w.personal_action(window,cx,move|w,window,cx|select_scope(w,target,window,cx)); return;
@@ -54,9 +60,10 @@ fn select_scope(w: &mut Workspace,target: String,window: &mut Window,cx: &mut Co
     w.cancel_shared_open();
     QUERIES.with(|queries|queries.borrow_mut().insert(scope(w,cx),w.search.read(cx).text.clone()));
     w.mobile_batch=None; w.batch=None;
-    let (collection,folder) = if folder.as_ref().is_some_and(|id|w.mobile_collection_exists(id,cx)) { (folder,None) } else { (None,folder) };
+    let (collection,folder) = if folder.as_ref().is_some_and(|id|w.collection_exists(id,cx)) { (folder,None) } else { (None,folder) };
     w.home.tab = if target=="shared" || collection.is_some() { crate::home::HomeTab::Shared } else if target=="favorites" { crate::home::HomeTab::Starred } else { crate::home::HomeTab::Recent };
     w.sharing.collection=collection;
+    if folder.is_none() { w.mobile_navigation.favorite_folder=None; }
     w.folder_current=folder;
     let query=QUERIES.with(|queries|queries.borrow().get(&scope(w,cx)).cloned().unwrap_or_default());
     w.search.update(cx,|field,cx|field.set_text(&query,cx));
@@ -85,7 +92,9 @@ pub(crate) fn command(w:&mut Workspace,action:&str,value:Option<&str>,id:Option<
             if w.mobile_personal_browser(cx) { w.remember_personal_browser(cx); }
             cx.notify();
         },
-        "browse-open"=>if let Some(id)=id { if let Some(entry)=entries(w,cx).iter().find(|e|e.id==id) { if entry.meta.folder.is_some() && w.shared_list_room(id,cx).is_none() { select_scope(w,format!("folder:{id}"),window,cx); } else { w.mobile_open_entry(id,window,cx); } } },
+        "browse-open"=>if let Some(id)=id { if let Some(entry)=entries(w,cx).iter().find(|e|e.id==id) { if entry.meta.folder.is_some() && w.shared_list_room(id,cx).is_none() {
+            if w.home.tab==crate::home::HomeTab::Starred && w.folder_current.is_none() { w.mobile_navigation.favorite_folder=Some(id.to_owned()); }
+            select_scope(w,format!("folder:{id}"),window,cx); } else { w.mobile_open_entry(id,window,cx); } } },
         "browse-new-folder"=>if let Some(name)=value.map(str::trim).filter(|v|!v.is_empty()) {
             if (!w.is_shared() || w.mobile_personal_browser(cx)) && w.home.tab!=crate::home::HomeTab::Recent { return; }
             if w.mobile_personal_browser(cx) {

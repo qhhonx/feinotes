@@ -130,28 +130,28 @@ fn open_editor(cx: &mut App) -> anyhow::Result<()> {
     let preview = std::env::var("FEI_QA_ANNOTATION_THREAD").ok().and_then(|s| uuid::Uuid::parse_str(&s).ok())
         .zip(std::env::var("FEI_QA_ANNOTATION_NOTE").ok())
         .filter(|_| std::env::var_os("FEI_MOBILE_QA_FIXTURES").is_some());
-    let entry = store.list().into_iter().find(|entry| entry.meta.folder.is_none());
+    #[cfg(feature = "cloudkit-sync")]
+    let resuming = crate::ipad_session::resuming();
+    #[cfg(not(feature = "cloudkit-sync"))]
+    let resuming = false;
+    if store.list().is_empty() && !has_cloud() && !resuming {
+        let xml = "<title>随手记</title>\n<p>在这里记下今天的想法。</p>";
+        store.create_from(&crate::docxml::parse(xml)?)?;
+    }
     #[cfg(feature = "mobile-qa")]
-    let entry = preview.as_ref().and_then(|(_, title)| store.list().into_iter().find(|e| &e.title == title)).or(entry);
-    let id = match entry {
-        Some(entry) => Some(entry.id),
-        None if has_cloud() => None,
-        #[cfg(feature = "cloudkit-sync")]
-        None if crate::ipad_session::resuming() => None,
-        None => {
-            let xml = "<title>随手记</title>\n<p>在这里记下今天的想法。</p>";
-            Some(store.create_from(&crate::docxml::parse(xml)?)?)
-        }
-    };
+    let preview_document = preview.as_ref().and_then(|(_,title)| store.list().into_iter().find(|entry| &entry.title == title)).map(|entry|entry.id);
     cx.set_global(store);
     #[cfg(feature = "cloudkit-sync")]
     crate::ipad_session::start(crate::ipad_session::base_path()?,cx)?;
     cx.open_window(WindowOptions::default(), move |window, cx| {
         cx.new(|cx| {
-            let mut workspace = match id {
-                Some(id) => crate::app::Workspace::new_document_window(Some(id), window, cx),
-                None => crate::app::Workspace::new(window, cx),
-            };
+            #[cfg(feature = "mobile-qa")]
+            let target = preview_document;
+            #[cfg(not(feature = "mobile-qa"))]
+            let target = None;
+            let mut workspace = crate::app::Workspace::build_window_with_recent(false, target.clone(), None, false, window, cx);
+            #[cfg(feature = "cloudkit-sync")]
+            if target.is_none() && !crate::settings::prefs().start_home { workspace.restore_library_location(window,cx); }
             workspace.search.update(cx, |field, _| { field.size = 17.; field.line_height = 24.; });
             #[cfg(feature = "mobile-qa")]
             if let Some((thread, title)) = preview
@@ -160,7 +160,6 @@ fn open_editor(cx: &mut App) -> anyhow::Result<()> {
                 && editor.update(cx, |ed, cx| ed.restore_handoff_comments(crate::handoff::CommentView::Thread { thread, anchor: Some(0) }, cx)) {
                 return workspace;
             }
-            if crate::mobile::native_shell(window) { workspace.show_view(crate::app::View::Home, cx); }
             workspace
         })
     })?;
@@ -287,7 +286,7 @@ struct NativeConfirmation { versions: Option<Vec<NativeCloudVersion>>, selected_
 struct NativeCloudVersion { sequence:i64, time:String, preview:String }
 
 #[derive(serde::Serialize)]
-struct NativeListing { kind:&'static str, can_select:bool, can_sort:bool, can_reorder:bool, shared_create:bool, sort_rule:String, folders_first:Option<bool>, shared_count:usize, selection:Option<serde_json::Value>, interface_size:String, notice:Option<String>, notice_kind:Option<&'static str>, scope:String, query:String, tab:usize, tabs:bool, header_detail:Option<String>, empty:String, rows:Vec<NativeListingRow> }
+struct NativeListing { favorite_count:usize, shared_origin:usize, kind:&'static str, can_select:bool, can_sort:bool, can_reorder:bool, shared_create:bool, sort_rule:String, folders_first:Option<bool>, shared_count:usize, selection:Option<serde_json::Value>, interface_size:String, notice:Option<String>, notice_kind:Option<&'static str>, scope:String, query:String, tab:usize, tabs:bool, shared_available:bool, header_detail:Option<String>, empty:String, rows:Vec<NativeListingRow> }
 #[derive(serde::Serialize)]
 struct NativeListingRow { id:String, title:String, summary:String, folder:bool, pinned:bool, reorderable:bool, shared_badge:bool, shared_folder:bool, clipper_destination:bool, unread_update:bool }
 pub(crate) fn editor_scope(workspace:&crate::app::Workspace) -> String { format!("{:?}|{:?}",workspace.store.root(),workspace.current) }
@@ -419,7 +418,11 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
     let shared_opening = workspace.mobile_shared_opening(cx);
     let opening = workspace.sharing.opening.as_ref().filter(|_| shared_opening.is_some());
     let title = opening.map_or(title, |pending| display_title(&pending.title));
-    let mut routes = vec![NavigationRoute { key: "notes".into(), title: tr("主页","Home").into() }];
+    let mut routes = vec![NavigationRoute { key: "notes".into(), title: tr("文档库","Library").into() }];
+    if workspace.home.tab != crate::home::HomeTab::Recent {
+        let key = if workspace.home.tab == crate::home::HomeTab::Starred { "favorites" } else { "shared-library" };
+        routes.push(NavigationRoute { key: key.into(), title: workspace.home.tab.library_title().into() });
+    }
     let trash_origin=workspace.mobile_navigation.trash.as_ref().filter(|point|point.root==workspace.store.root());
     let in_settings=workspace.view==View::Settings || workspace.view==View::Trash && trash_origin.is_some_and(|point|point.view==View::Settings);
     let previous = if in_settings { workspace.mobile_settings_return } else if workspace.view==View::Trash { trash_origin.map_or(View::Home,|point|point.view) } else { workspace.view };
@@ -432,7 +435,14 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
     while let Some(id) = folder {
         if ancestors.iter().any(|(seen, _): &(String, String)| seen == &id) { break; }
         let Some(entry) = browser_entries.iter().find(|entry| entry.id == id) else { break };
+        let favorite_root=workspace.mobile_navigation.favorite_folder.as_deref()==Some(id.as_str());
         ancestors.push((id, display_title(&entry.title)));
+        if favorite_root {
+            if workspace.home.tab == crate::home::HomeTab::Recent {
+                routes.push(NavigationRoute { key:"favorites".into(),title:crate::home::HomeTab::Starred.library_title().into() });
+            }
+            break;
+        }
         folder = entry.meta.parent.clone();
     }
     if matches!(previous, View::Doc | View::Folder) {
@@ -490,7 +500,7 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
         ("show-comment-markers",tr("显示批注","Show annotations")),("hide-comment-markers",tr("隐藏批注","Hide annotations")),
         ("hide-author-highlights",tr("隐藏作者","Hide Authors")),
         ("doc-info",tr("文档信息","Document information")),("reorder",tr("调整顺序","Reorder")),("cloud-versions",tr("iCloud 历史版本","iCloud Version History")),("sharing",tr("共享文档","Shared documents")),("share-note",if shared_folder { folder_access } else if workspace.is_shared() { document_access } else { tr("共享","Share") }),
-        ("share-object",tr("共享","Share")),("share-document",tr("共享文档","Share document")),("share-board",tr("共享画板","Share board")),("new-and-share",tr("新建并共享","Create and share")),("new-shared-document",crate::sharing::new_shared_title(NewSharedItem::Document)),("new-shared-board",crate::sharing::new_shared_title(NewSharedItem::Board)),("new-shared-folder",crate::sharing::new_shared_title(NewSharedItem::Folder)),("folders-first",tr("文件夹优先","Folders first")),("new-in-my-documents",tr("新建到我的文档","New in My Documents")),("export-document",crate::docmenu::export_title(false)),("export-board",crate::docmenu::export_title(true)),("stop-sharing",tr("停止共享","Stop sharing")),("shared-folder-access",folder_access),("shared-document-access",document_access),("shared-sync-status",tr("同步状态","Sync status")),("sync-diagnostics",crate::cloud_sync::diagnostics_ui::action_title()),("editing-collaborators",tr("正在编辑","Editing")),
+        ("share-object",tr("共享","Share")),("share-document",tr("共享文档","Share document")),("share-board",tr("共享画板","Share board")),("switch-to-grid",tr("切换为宫格视图","View as Gallery")),("switch-to-list",tr("切换为列表视图","View as List")),("new-and-share",tr("新建并共享","Create and share")),("new-shared-document",crate::sharing::new_shared_title(NewSharedItem::Document)),("new-shared-board",crate::sharing::new_shared_title(NewSharedItem::Board)),("new-shared-folder",crate::sharing::new_shared_title(NewSharedItem::Folder)),("folders-first",tr("文件夹优先","Folders first")),("new-in-my-documents",tr("新建到我的文档","New in My Documents")),("export-document",crate::docmenu::export_title(false)),("export-board",crate::docmenu::export_title(true)),("stop-sharing",tr("停止共享","Stop sharing")),("shared-folder-access",folder_access),("shared-document-access",document_access),("shared-sync-status",tr("同步状态","Sync status")),("sync-diagnostics",crate::cloud_sync::diagnostics_ui::action_title()),("editing-collaborators",tr("正在编辑","Editing")),
         ("sync-needs-attention",tr("同步需要处理","Sync needs attention")),
         ("sync-retry",tr("立即同步","Sync now")),("sync-settings",tr("前往 iCloud 设置","Open iCloud Settings")),
         ("already-shared",tr("已共享","Shared")),("online-collaborators",tr("在线协作者","Online collaborators")),
@@ -500,7 +510,7 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
         ("share-access-action",if workspace.sharing_access(cx) == Some(crate::cloud_sync::shared::Access::Owner) { tr("成员与权限","Members and access") } else { tr("查看共享权限","View sharing access") }),
         ("members-and-access",tr("成员与权限","Members and access")),("view-share-access",tr("查看共享权限","View sharing access")),
         ("unread-update",tr("有未读更新","Unread updates")),
-        ("slash",tr("斜杠菜单","Slash menu")),("edit-note",tr("编辑文档","Edit document")),("keyboard",tr("显示键盘","Show keyboard")),("hide-keyboard",tr("收起键盘","Hide keyboard")),("not-editable",tr("此共享文档当前不可编辑","This shared document is not editable")),("opening",tr("正在打开文档库…","Opening library…")),("search",tr("搜索文档","Search documents")),("all-notes",tr("我的文档","My documents")),("favorites",tr("全部收藏","All Favorites")),("back",tr("返回","Back")),("done",tr("完成","Done")),("settings",tr("设置","Settings")),("close-settings",tr("关闭设置","Close settings")),
+        ("slash",tr("斜杠菜单","Slash menu")),("edit-note",tr("编辑文档","Edit document")),("keyboard",tr("显示键盘","Show keyboard")),("hide-keyboard",tr("收起键盘","Hide keyboard")),("not-editable",tr("此共享文档当前不可编辑","This shared document is not editable")),("opening",tr("正在打开文档库…","Opening library…")),("search",tr("搜索文档","Search documents")),("shared-scope",tr("共享","Shared")),("sources-all",tr("全部","All")),("sources-mine",tr("我发起的","Shared by me")),("sources-received",tr("我收到的","Shared with me")),("grid-view",tr("宫格","Grid")),("list-view",tr("列表","List")),("library",tr("文档库","Library")),("library-root",crate::home::personal_library_title()),("browse-library",tr("文档库","Library")),("all-notes",tr("我的文档","My documents")),("favorites",tr("收藏","Favorites")),("back",tr("返回","Back")),("done",tr("完成","Done")),("settings",tr("设置","Settings")),("close-settings",tr("关闭设置","Close settings")),
         ("note-count",tr("%d 篇文档","%d documents")),("item-count",tr("%d 个项目","%d items")),("result-count",tr("%d 个结果","%d results")),
         ("new",tr("新建文档","New document")),("new-folder",tr("新建文件夹","New folder")),("new-in-folder",tr("新建","New")),("share-folder",tr("共享文件夹","Share folder")),("already-shared-folder",tr("已共享文件夹","Shared folder")),
         ("more",tr("更多","More")),("note-more",tr("文档更多操作","Document actions")),("folder-more",tr("文件夹更多操作","Folder actions")),("end-typing",tr("结束输入","End typing")),("cancel",tr("取消","Cancel")),("rename",tr("重命名","Rename")),
@@ -629,14 +639,14 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
         NativeConfirmation { versions,selected_version,serial:0,title,message,action,danger,choice,choice_on,save_failed:matches!(workspace.confirm,Some(Confirm::SaveFailed)), enable_cloud:matches!(workspace.confirm,Some(Confirm::SwitchCloudLibrary { cloud:true,.. })), above_document_sheet:matches!(workspace.confirm,Some(Confirm::EndSharing { .. })) }
     });
     let query = workspace.query(cx);
-    let listing = (opening.is_none() && (matches!(body_view,View::Home | View::Folder) && unsafe { fei_ios_is_phone() } || body_view==View::Trash) && (!workspace.is_shared() || crate::cloud_sync::shared::scope(&workspace.store,cx).is_some_and(|scope|scope.folder))).then(||NativeListing {
+    let listing = (opening.is_none() && (matches!(body_view,View::Home | View::Folder) && unsafe { fei_ios_is_phone() } || body_view==View::Trash) && (!workspace.is_shared() || crate::cloud_sync::shared::scope(&workspace.store,cx).is_some_and(|scope|scope.folder))).then(||NativeListing { favorite_count:workspace.favorite_entries(cx).len(),shared_origin:workspace.home.shared_origin,
         kind:if body_view==View::Trash { "trash" } else if !workspace.is_shared() && workspace.home.tab==crate::home::HomeTab::Shared { "shared" } else { "notes" },can_select:workspace.mobile_can_select(cx),can_sort:workspace.mobile_can_sort(cx),can_reorder:workspace.mobile_can_reorder(cx),
         shared_create:body_view == View::Home && !workspace.is_shared() && workspace.home.shared() && workspace.sharing.collection.is_none() && query.is_empty() && !crate::cloud_restore::local_only(),
         sort_rule:workspace.mobile_sort_key(cx),folders_first:workspace.mobile_folders_first(cx),shared_count:workspace.shared_entries(cx).len(),selection:workspace.mobile_batch_state(cx),
         notice_kind:workspace.mobile_list_notice().map(|(kind, _)| kind),
         notice:workspace.mobile_list_notice().map(|(_, text)| text.to_owned()),
         interface_size:settings::prefs().ui_font,scope:listing_scope(workspace),query:if body_view==View::Trash { String::new() } else { workspace.search.read(cx).text.clone() },tab:match workspace.home.tab { crate::home::HomeTab::Starred=>1,crate::home::HomeTab::Shared=>2,_=>0 },
-        tabs:body_view == View::Home && query.is_empty(),
+        tabs:body_view == View::Home && query.is_empty() && workspace.sharing.collection.is_none() && !workspace.is_shared(), shared_available:!crate::cloud_restore::local_only(),
         header_detail:(body_view == View::Trash).then(crate::trash::retention_note),
         empty:if body_view==View::Trash { tr("回收站为空","Trash is empty") } else if !query.is_empty() { tr("没有找到匹配的结果","No matching documents") } else if workspace.home.tab == crate::home::HomeTab::Starred { tr("暂无收藏文档","No favorite documents yet") } else if workspace.home.tab == crate::home::HomeTab::Shared { tr("暂无共享文档。你可以从菜单接受邀请，或邀请他人一起编辑文档。","No shared documents yet. Accept an invitation from the menu, or invite someone to edit a document with you.") } else { tr("点新建按钮创建文档","Tap New to start a document") }.into(),
         rows:if body_view==View::Trash { workspace.trash.iter().map(|entry|NativeListingRow {
@@ -645,14 +655,14 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
             folder:entry.folder,pinned:false,reorderable:false,shared_badge:!entry.folder && entry.share_root.is_some(),
             shared_folder:entry.folder && entry.share_root.is_some(),clipper_destination:false,unread_update:false })
             .chain(recoveries.iter().map(|(id,title)| NativeListingRow { id:id.clone(),title:display_title(title),
-                summary:tr("离线恢复副本","Offline Recovery Copy").into(),folder:false,pinned:false,reorderable:false,shared_badge:false,shared_folder:false,clipper_destination:false,unread_update:false })).collect() } else { workspace.mobile_visible_entries(cx).into_iter().map(|entry|NativeListingRow {
+                summary:tr("离线恢复副本","Offline Recovery Copy").into(),folder:false,pinned:false,reorderable:false,shared_badge:false,shared_folder:false,clipper_destination:false,unread_update:false })).collect() } else { { let visible=workspace.mobile_visible_entries(cx); let counts=workspace.folder_counts(&visible,cx); visible.into_iter().map(|entry|NativeListingRow {
             id:entry.id.clone(),title:display_title(&entry.title),folder:entry.meta.folder.is_some(),pinned:entry.meta.pinned,
-            summary:if entry.meta.folder.is_some() { String::new() } else { crate::mobile::list_summary(&entry.body,&query) },reorderable:workspace.mobile_row_reorderable(&entry),
+            summary:if let Some(count)=counts.get(&entry.id) { crate::localized_format!("{} 个项目","{} items",count) } else { crate::mobile::list_summary(&entry.body,&query) },reorderable:workspace.mobile_row_reorderable(&entry),
             shared_badge:!workspace.mobile_shared_list_context(cx) && workspace.published_document_share(&entry,cx),
             shared_folder:workspace.mobile_folder_share_mark(&entry,cx),
             clipper_destination:entry.meta.clipper_destination && entry.meta.share_root.is_none(),
             unread_update:workspace.home.tab == crate::home::HomeTab::Shared && workspace.shared_document_unread(&entry.id,cx),
-        }).collect() },
+        }).collect() } },
     });
     let block_target = workspace.editor.as_ref().and_then(|ed|ed.read(cx).mobile_block_toolbar_target());
     let document_needs_attention = workspace.has_conflict_banner(cx);
@@ -1110,12 +1120,15 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                                 }
                             }
                         }
+                        "library-filter" if command.scope.as_deref()==Some(listing_scope(workspace).as_str()) || command.scope.as_deref()==Some(crate::ipad_browser::scope(workspace,cx).as_str()) => {
+                            if workspace.home.shared() && workspace.sharing.collection.is_none() && let Some(value)=command.value.as_deref().and_then(|v|v.parse::<usize>().ok()).filter(|v|*v<3) {workspace.home.shared_origin=value;cx.notify();}
+                        }
                         "list-open" | "list-search" | "list-tab" => {
                             if !workspace.library_switching && matches!(workspace.view,crate::app::View::Home | crate::app::View::Folder) && command.scope.as_deref() == Some(listing_scope(workspace).as_str()) {
                                 match command.action.as_str() {
                                     "list-open" => { if let Some(id) = &id { if workspace.mobile_visible_entries(cx).iter().any(|entry|&entry.id == id) { workspace.mobile_open_entry(id,window,cx); } } }
                                     "list-search" => { if let Some(query) = &command.value { workspace.cancel_shared_open(); workspace.search.update(cx,|field,cx|field.set_text(query,cx)); cx.notify(); } }
-                                    "list-tab" if workspace.view == crate::app::View::Home => { workspace.cancel_shared_open(); workspace.mobile_navigation.links.clear(); workspace.home.tab = match command.value.as_deref() { Some("1")=>crate::home::HomeTab::Starred,Some("2")=>crate::home::HomeTab::Shared,_=>crate::home::HomeTab::Recent }; cx.notify(); }
+                                    "list-tab" if workspace.view == crate::app::View::Home => { workspace.cancel_shared_open(); workspace.mobile_navigation.links.clear(); workspace.folder_current=None; workspace.sharing.collection=None; workspace.home.tab = match command.value.as_deref() { Some("1")=>crate::home::HomeTab::Starred,Some("2") if !crate::cloud_restore::local_only()=>crate::home::HomeTab::Shared,_=>crate::home::HomeTab::Recent }; cx.notify(); }
                                     _ => {}
                                 }
                             }

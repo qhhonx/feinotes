@@ -329,9 +329,9 @@ impl Workspace {
     }
 
     fn drag_order(&self) -> crate::home::Order {
-        let mut order = self.home.order_rule();
-        if self.folder_drag.shared_rows.is_some() { order.field = crate::home::HomeSort::Manual; }
-        order
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        if let Some(entries)=&self.folder_drag.shared_rows { return self.shared_sidebar_order(entries); }
+        self.home.order_rule()
     }
 
     fn drag_rows(&self) -> Vec<Row> {
@@ -339,7 +339,7 @@ impl Workspace {
         let (key, order) = (crate::tree::shape_key(entries), self.drag_order());
         let mut c = self.folder_drag.rows.borrow_mut();
         if c.key != key || c.order != Some(order) || c.expanded != self.expanded {
-            c.rows = crate::tree::Tree::with_order(entries, Some(order)).rows(|id| self.expanded.contains(id)).into_iter()
+            c.rows = crate::tree::Tree::with_root_pins(entries, Some(order),self.folder_drag.shared_rows.is_none()).rows(|id| self.expanded.contains(id)).into_iter()
                 .map(|(e, depth)| Row { entry: Rc::new(crate::tree::face(e)), depth }).collect();
             // A folder's 正文 is its own row, not something inside it.
             let notes: HashSet<&str> = entries.iter().filter_map(|e| e.note.as_deref()).collect();

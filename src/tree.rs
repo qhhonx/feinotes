@@ -31,6 +31,10 @@ impl<'a> Tree<'a> {
     /// 我的文档 ordered by the page list's setting (`order`), or — when it is
     /// not given — by the arrangement the user dragged into place.
     pub fn with_order(entries: &'a [Entry], order: Option<crate::home::Order>) -> Self {
+        Self::with_root_pins(entries,order,true)
+    }
+
+    pub fn with_root_pins(entries: &'a [Entry], order:Option<crate::home::Order>, pin_root:bool)->Self {
         // Only folders take children. Every step over all entries is one lookup in
         // this small table, not a set of every id: the tree is rebuilt each frame
         // the sidebar draws, and a vault of 15,000 notes made that 5 ms a frame.
@@ -71,10 +75,15 @@ impl<'a> Tree<'a> {
             None => place(a, b),
         };
         roots.sort_by(cmp);
+        if pin_root && order.is_some() { roots.sort_by_key(|e|!e.meta.pinned); }
         let kids = kids.into_iter().enumerate().filter(|(f, v)| seen[*f] && !v.is_empty())
-            .map(|(f, mut v)| { if v.iter().all(|entry| entry.meta.share_root.as_deref().is_some_and(|root| root != entry.id)) {
+            .map(|(f, mut v)| {
+                if v.iter().all(|entry| entry.meta.share_root.as_deref().is_some_and(|root| root != entry.id)) {
                     v.sort_by_cached_key(|entry| (entry.meta.shared_place(&entry.id), entry.id.as_str()));
-                } else { v.sort_by(cmp); } (fids[f], v) }).collect();
+                } else { v.sort_by(cmp); }
+                if order.is_some() { v.sort_by_key(|e| !e.meta.pinned); }
+                (fids[f], v)
+            }).collect();
         Tree { roots, kids, notes }
     }
 

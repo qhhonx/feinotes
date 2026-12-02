@@ -395,7 +395,7 @@ impl Workspace {
             .child(self.sidebar_title(entry, SidebarSection::Shared, selected, false, cx))
             .children(end)
             .when((!member || cfg!(target_os = "macos")) && (!member || !batch), |d| d.on_mouse_down(MouseButton::Right, cx.listener({ let id = id.clone(); move |w, event: &MouseDownEvent, _, cx| {
-                if w.batch.is_some() && !w.batch.as_ref().is_some_and(|ids| ids.contains(&id)) { w.toggle_check(&id); }
+                if w.batch.is_some() && !w.batch.as_ref().is_some_and(|ids| ids.contains(&id)) { w.toggle_check(&id, cx); }
                 w.row_menu = Some(crate::app::RowMenu { id: format!("shared:{id}"), pos: event.position, corner: Anchor::TopLeft, sub: false, batch: w.batch.is_some(), from: None });
                 w.create_menu = None;
                 cx.stop_propagation(); cx.notify();
@@ -403,7 +403,7 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, cx.listener(move |w, event: &MouseDownEvent, _, cx| {
                 if !member && (w.shared_batch() || event.modifiers.shift) {
                     if !w.shared_batch() { w.batch = Some(vec![]); w.sharing.batch = true; if w.view == View::Home { w.home.tab = crate::home::HomeTab::Shared; } }
-                    w.toggle_check(&id); cx.notify();
+                    w.toggle_check(&id, cx); cx.notify();
                 } else if !w.shared_batch() { w.with_sidebar(true, |w| w.arm_folder_drag(&id, event.position, cx)); }
                 cx.stop_propagation();
             }))

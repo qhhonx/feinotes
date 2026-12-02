@@ -605,6 +605,38 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
             ws.open(&child, window, cx);
             eprintln!("SHARED_FOLDERS_UI_OK"); Ok(())
         })??,
+        "library-review-setup" => primary.update(cx, |ws,window,cx| -> Result<()> {
+            ws.navigate_home(window,cx);
+            let folder=ws.store.create_folder("工作资料",None)?;
+            ws.store.create_folder("项目计划",Some(&folder))?;
+            let note=ws.store.create_from(&crate::model::Document { title:crate::model::RichText::plain("评审记录"),..Default::default() })?;
+            ws.entries.set(ws.store.list());
+            ws.toggle_star(&folder,cx);ws.toggle_star(&note,cx);
+            ws.home.tab=crate::home::HomeTab::Starred;
+            ensure!(ws.home_entries(cx).iter().any(|e|e.id==folder),"Favorited folder missing from collection");
+            ws.home.favorites_expanded=true;ws.sharing.folded=false;cx.notify();Ok(())
+        })??,
+        "library-favorite-selection" => primary.update(cx, |ws,_,cx| -> Result<()> {
+            ensure!(ws.favorite_batch(), "Favorites batch mode not active");
+            let selected=ws.batch.as_ref().unwrap();
+            ensure!(selected.len()==2 && ws.sorted_favorites(cx).iter().all(|e|selected.contains(&e.id)), "Sidebar batch does not match favorites");
+            Ok(())
+        })??,
+        "library-received-inside" => primary.update(cx, |ws,_,cx| -> Result<()> {
+            ensure!(ws.is_shared() && ws.home.shared_origin==2, "Received filter was lost inside shared workspace");
+            let rows=ws.scope_sidebar_entries(cx);
+            ensure!(rows.iter().any(|e| e.title=="Shared reader fixture") && !rows.iter().any(|e|e.title=="Shared owner fixture"),"Sidebar lost filtered scope");
+            Ok(())
+        })??,
+        "library-review-origins" => primary.update(cx, |ws,_,cx| -> Result<()> {
+            let rows=ws.scope_sidebar_entries(cx);
+            let order=ws.shared_sidebar_order(&rows);
+            let sidebar=crate::tree::Tree::with_root_pins(&rows,Some(order),false);
+            let actual:Vec<_>=sidebar.children(None).iter().map(|e|e.id.clone()).collect();
+            let expected:Vec<_>=ws.home_entries(cx).iter().map(|e|e.id.clone()).collect();
+            ensure!(actual==expected && !actual.is_empty(),"Filtered sidebar and content disagree");
+            eprintln!("Directory filter {} matched {} shared roots",ws.home.shared_origin,actual.len());Ok(())
+        })??,
         "sidebar-setup" | "sidebar-scope-setup" => primary.update(cx, |ws, window, cx| -> Result<()> {
             let original = ws.entries.iter().find(|entry| entry.title == "Personal fixture").context("Missing personal fixture")?.id.clone();
             std::fs::write(root.join("qa-personal-original"), &original)?;

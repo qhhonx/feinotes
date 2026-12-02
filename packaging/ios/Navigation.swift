@@ -2,10 +2,12 @@ import UIKit
 
 struct FeiNavigationState: Decodable, Equatable, Sendable {
     struct Listing: Decodable, Equatable, Sendable {
+        let shared_origin: Int?
+        let favorite_count: Int?
         struct Row: Decodable, Equatable, Sendable { let id:String; let title:String; let summary:String; let folder:Bool; let pinned:Bool; let reorderable:Bool; let shared_badge:Bool; let shared_folder:Bool; let clipper_destination:Bool?; let unread_update:Bool }
         struct Selection: Decodable,Equatable,Sendable { let serial:UInt64; let ids:[String]; let selected:[String]; let limit:Int; let can_move:Bool; let moving:Bool }
         let kind:String; let can_select:Bool; let can_sort:Bool; let can_reorder:Bool; let shared_create:Bool; let sort_rule:String; let folders_first:Bool?; let shared_count:Int; let selection:Selection?; let notice_kind:String?
-        let interface_size:String; let notice:String?; let scope:String; let query:String; let tab:Int; let tabs:Bool; let header_detail:String?; let empty:String; let rows:[Row]
+        let interface_size:String; let notice:String?; let scope:String; let query:String; let tab:Int; let tabs:Bool; let shared_available:Bool; let header_detail:String?; let empty:String; let rows:[Row]
     }
     struct Browser: Decodable,Equatable,Sendable { let folder:String?; let favorites:Bool; let shared:Bool; let personal:Bool; let can_create:Bool; let title:String; let path:[Route]; let listing:Listing }
     struct QA: Decodable,Equatable,Sendable {
@@ -222,7 +224,7 @@ class FeiRouteController: UIViewController {
 
     @discardableResult
     func configureNavigationTitleMode() -> Bool {
-        let large = isWorkspaceBrowser || ["notes","shared"].contains(routeKey) || routeKey.hasPrefix("folder:")
+        let large = isWorkspaceBrowser || ["notes","shared","favorites","shared-library"].contains(routeKey) || routeKey.hasPrefix("folder:")
         let mode: UINavigationItem.LargeTitleDisplayMode = large ? .always : .never
         if navigationItem.largeTitleDisplayMode != mode { navigationItem.largeTitleDisplayMode = mode }
         return large
@@ -287,10 +289,10 @@ class FeiRouteController: UIViewController {
             addChild(list); list.view.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(list.view)
             NSLayoutConstraint.activate([list.view.topAnchor.constraint(equalTo: view.topAnchor),list.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),list.view.leadingAnchor.constraint(equalTo: usesSafeWidth ? view.safeAreaLayoutGuide.leadingAnchor : view.leadingAnchor),list.view.trailingAnchor.constraint(equalTo: usesSafeWidth ? view.safeAreaLayoutGuide.trailingAnchor : view.trailingAnchor)])
             list.didMove(toParent: self); notesList = list
-            setContentScrollView(list.tableView,for: .all)
+            setContentScrollView(list.visibleScrollView,for: .all)
         }
         guard let notesList else { return }
-        if notesList.view.isHidden { setContentScrollView(notesList.tableView,for: .all) }
+        if notesList.view.isHidden { setContentScrollView(notesList.visibleScrollView,for: .all) }
         notesList.view.isHidden = false
         notesList.update(listing,labels: labels,busy: busy,canCompose: coordinator.showsComposeShortcut,theme: coordinator.theme,selectedNote: selectedNote)
     }
@@ -1362,7 +1364,12 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
                 shareOverviewScope = nil
             }
         }
-        if route.barIdentity == identity {
+        let expectsDisplayButton = !hasPadWorkspace && (state.kind == "notes" || state.kind == "folder")
+            && state.listing?.selection == nil && route.notesList?.tableView.isEditing == false
+        let needsDisplayButton = expectsDisplayButton && route.notesList.map { list in
+            controller.navigationItem.rightBarButtonItems?.contains(where: { $0 === list.displayButton }) != true
+        } == true
+        if route.barIdentity == identity && !needsDisplayButton {
             controller.navigationItem.rightBarButtonItems?.first { $0.accessibilityIdentifier == "fei.share" || $0.accessibilityIdentifier == "fei.folder.share" }?.isEnabled = !state.busy
             let presentation = (state.shared_sync?.attention == true, state.theme ?? .system)
             if moreBadgeRevision?.0 != presentation.0 || moreBadgeRevision?.1 != presentation.1 {
@@ -1462,7 +1469,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             more.accessibilityIdentifier = "fei.library-actions"
             updateSharedSyncButton(more,state: state,folder: true)
             let share = state.kind == "folder" ? folderShareItem(state,browser: false) : nil
-            controller.navigationItem.rightBarButtonItems = [more] + (share.map { [$0] } ?? [])
+            controller.navigationItem.rightBarButtonItems = [more] + (route.notesList.map { [$0.displayButton] } ?? []) + (share.map { [$0] } ?? [])
             if state.kind == "notes" && state.routes.count == 1 {
                 let settings = UIBarButtonItem(image: UIImage(systemName: "gearshape"), style: .plain,
                     target: self, action: #selector(openSettings))
@@ -1788,11 +1795,11 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         if listing?.can_sort == true { organize.append(sort) }
         var menus: [UIMenuElement] = []
         if let listing,listing.shared_create {
-            menus.append(menuSection([UIMenu(title: label("new-and-share"),image: UIImage(systemName: "person.badge.plus"),children: [
+            menus.append(menuSection([
                 menuAction("new-shared-document","square.and.pencil") { [weak self] in self?.send("new-shared-document",scope: listing.scope) },
                 menuAction("new-shared-board","scribble.variable") { [weak self] in self?.send("new-shared-board",scope: listing.scope) },
                 menuAction("new-shared-folder","folder.badge.plus") { [weak self] in self?.send("new-shared-folder",scope: listing.scope) }
-            ])]))
+            ]))
         } else if !isVirtualListing {
             var create = [
                 menuAction("new","square.and.pencil") { [weak self] in self?.composeNote() },
