@@ -1,0 +1,12 @@
+Library
+Add frequently used documents and folders to Favorites. Browse personal and shared documents separately. Filter Shared by “Shared by me” or “Shared with me”. Switch between list and gallery views.
+
+Collaboration
+Author markers and live collaborator cursors share the document margin, with a list of collaborators. Your own cursor stays visible when cursors overlap.
+
+Improvements
+• Thin author markers are easier to tap.
+• The clipper inbox uses a system folder icon with a scissors badge.
+
+Feedback
+In Fei Notes, open Settings → About → Telegram Feedback Group. In TestFlight, select Fei Notes and choose Send Beta Feedback. You can attach a screenshot.
