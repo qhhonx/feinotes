@@ -128,13 +128,16 @@ impl Editor {
         } else {
             Some(crate::localized_format!("{} 位作者", "{} authors", count))
         };
-        Some(div().id(("author-rail", row.0)).absolute().left(px(-width)).w(px(width - 3.))
-            .top(px(if first { gap } else { 0. })).bottom(px(if last_row && rail.last { 1. } else { 0. }))
-            .flex().justify_end().items_start().pr(px(if compact { 5. } else { 7. }))
-            .text_size(px(if compact { 10. } else { 11. })).line_height(px(16.)).text_color(paint)
+        // Use the whole gutter for this row while keeping the stroke and label inset.
+        Some(div().id(("author-rail", row.0)).absolute().left(px(-width)).w(px(width))
+            .top_0().bottom_0()
             .cursor_pointer()
-            .child(div().absolute().right_0().top_0().bottom_0().w(px(2.)).bg(paint.opacity(if selected { 1. } else { 0.62 })))
-            .when(first, |el| el.children(label.map(|s| div().min_w_0().truncate().child(s))))
+            .child(div().absolute().left_0().right(px(3.))
+                .top(px(if first { gap } else { 0. })).bottom(px(if last_row && rail.last { 1. } else { 0. }))
+                .flex().justify_end().items_start().pr(px(if compact { 5. } else { 7. }))
+                .text_size(px(if compact { 10. } else { 11. })).line_height(px(16.)).text_color(paint)
+                .child(div().absolute().right_0().top_0().bottom_0().w(px(2.)).bg(paint.opacity(if selected { 1. } else { 0.62 })))
+                .when(first, |el| el.children(label.map(|s| div().min_w_0().truncate().child(s)))))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |ed, _, window, cx| {
                 cx.stop_propagation();
