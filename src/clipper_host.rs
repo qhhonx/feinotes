@@ -387,7 +387,7 @@ impl InstallGuide {
                 .when(self.copied, |d| d.child(hint(tr("已复制路径", "Path copied"))))));
         let sample = guide_button("clipper-open-sample", trying).disabled(!trying || self.opening.is_some())
             .label(if self.opening == Some(ChromePage::Sample) { tr("正在打开…", "Opening…") }
-                else { tr("在 Chrome 打开试剪网页", "Open Sample in Chrome") })
+                else { tr("在 Chrome 打开飞记官网", "Open the Fei Notes Website in Chrome") })
             .on_click(cx.listener(|guide, _, _, cx| guide.open_chrome(ChromePage::Sample, cx))).self_start();
         div().flex().flex_col().gap(px(10.))
             .child(panel(GuideStep::DeveloperMode, "1", tr("开启开发者模式", "Turn on Developer Mode"),
@@ -401,9 +401,10 @@ impl InstallGuide {
                 load.into_any_element()))
             .child(panel(GuideStep::Sample, "3", tr("试剪第一篇", "Try Your First Clip"),
                 if self.browser_error == Some(ChromePage::Sample) {
-                    tr("请在 Chrome 地址栏输入 example.com。", "Enter example.com in Chrome’s address bar.")
-                } else { tr("在 Chrome 工具栏的扩展菜单选择「飞记剪存 → 全文」。",
-                    "From Chrome’s toolbar, choose Fei Notes Clipper → Article.") },
+                    tr("请在 Chrome 地址栏输入 feinotes.app，再选择「飞记剪存 → 全文」。",
+                        "Enter feinotes.app in Chrome’s address bar, then choose Fei Notes Clipper → Article.")
+                } else { tr("打开飞记官网后，在 Chrome 工具栏的扩展菜单选择「飞记剪存 → 全文」。",
+                    "On the Fei Notes website, choose Fei Notes Clipper → Article from Chrome’s extensions menu.") },
                 sample.into_any_element()))
             .into_any_element()
     }
@@ -449,7 +450,7 @@ fn register(browser_support: &Path, bundle: &Path, extension: &Path, inbox: &Pat
 fn open_chrome_page(page: ChromePage) -> Result<()> {
     // Sandboxed callers may only deliver schemes the target app declares.
     // Chrome does not declare chrome:, so the guide copies that address.
-    let url = match page { ChromePage::Extensions => None, ChromePage::Sample => Some("https://example.com/") };
+    let url = match page { ChromePage::Extensions => None, ChromePage::Sample => Some("https://feinotes.app/") };
     open_application_url(url, None)
 }
 

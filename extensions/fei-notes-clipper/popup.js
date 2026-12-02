@@ -105,7 +105,7 @@ async function init() {
   });
   $("open-sample").addEventListener("click", async () => {
     try {
-      await chrome.tabs.create({ url: "https://example.com/" });
+      await chrome.tabs.create({ url: "https://feinotes.app/" });
       window.close();
     } catch (_) {
       setStatus("err", message("clipFailed"));
