@@ -245,26 +245,19 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
         let size = UIFontMetrics(forTextStyle: .headline).scaledValue(for: 22)
         let configuration = UIImage.SymbolConfiguration(pointSize: size)
         guard let folder = UIImage(systemName: "folder",withConfiguration: configuration) else { return nil }
-        if row.folder, !row.shared_folder, row.clipper_destination == true, let inbox = UIImage(named: "ClipInbox") {
-            let canvas = CGSize(width: folder.size.width,height: max(folder.size.height,size))
-            let scale = min(canvas.width / inbox.size.width,canvas.height / inbox.size.height)
-            let width = inbox.size.width * scale, height = inbox.size.height * scale
-            return UIGraphicsImageRenderer(size: canvas).image { _ in
-                inbox.withRenderingMode(.alwaysOriginal).draw(in: CGRect(x:(canvas.width - width) / 2,y:(canvas.height - height) / 2,width:width,height:height))
-            }.withRenderingMode(.alwaysTemplate)
-        }
         let glyph = row.folder ? folder : UIImage(systemName: "doc.text",withConfiguration: configuration)
         guard let glyph else { return nil }
         let canvas = CGSize(width: folder.size.width,height: max(folder.size.height,glyph.size.height,size))
         return UIGraphicsImageRenderer(size: canvas).image { renderer in
             glyph.draw(at: CGPoint(x: (canvas.width - glyph.size.width) / 2,y: (canvas.height - glyph.size.height) / 2))
-            guard row.shared_folder,
-                  let people = UIImage(systemName: "person.2.fill",withConfiguration: UIImage.SymbolConfiguration(pointSize: size * 0.34)) else { return }
-            let badge = CGRect(x: canvas.width - people.size.width,y: canvas.height - people.size.height,width: people.size.width,height: people.size.height)
+            guard row.folder, row.shared_folder || row.clipper_destination == true else { return }
+            let symbol = row.shared_folder ? "person.2.fill" : "scissors"
+            guard let mark = UIImage(systemName: symbol,withConfiguration: UIImage.SymbolConfiguration(pointSize: size * 0.34)) else { return }
+            let badge = CGRect(x: canvas.width - mark.size.width,y: canvas.height - mark.size.height,width: mark.size.width,height: mark.size.height)
             renderer.cgContext.setBlendMode(.clear)
             UIBezierPath(roundedRect: badge.insetBy(dx: -1,dy: -1),cornerRadius: 2).fill()
             renderer.cgContext.setBlendMode(.normal)
-            people.draw(in: badge)
+            mark.draw(in: badge)
         }.withRenderingMode(.alwaysTemplate)
     }
 
