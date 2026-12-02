@@ -24,6 +24,8 @@ pub(super) struct R<'a> {
     pub focused: bool,
     pub selected: Rc<HashSet<BlockId>>,
     pub targets: RefCell<Vec<BlockId>>,
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub cursor_texts: RefCell<Vec<BlockId>>,
     /// A block whose children are list rows of their own (not drawn inside it).
     pub flat: Option<BlockId>,
     pub cache: LayoutCache,
@@ -295,6 +297,8 @@ impl R<'_> {
         let sel = core.sel;
         spec.link_underline = !bm && self.focused && sel.head.block == id;
         let selection = if bm || sel.is_collapsed() { None } else { core.range_in(id, &self.units) };
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        if !self.ghost && !self.ed.remote_selections.is_empty() { self.cursor_texts.borrow_mut().push(id); }
         let caret_here = !bm && core.cell_sel.is_none() && sel.head.block == id && sel.is_collapsed();
         RichTextElement {
             id,
@@ -312,7 +316,7 @@ impl R<'_> {
                     let range = if sel.is_collapsed() { None } else { core.range_for(sel, id, &self.units) };
                     let caret = (sel.head.block == id).then_some(sel.head.offset);
                     if range.is_none() && caret.is_none() { return None; }
-                    Some(super::text::RemoteMark { range, caret, color: device.collaborator.color(), name: device.collaborator.name.clone() })
+                    Some(super::text::RemoteMark { range, caret, color: device.collaborator.color(), local_here: caret_here && self.editing_caret() && caret == Some(core.sel.head.offset) })
                 }).collect()
             },
             caret: caret_here.then_some(sel.head.offset),
@@ -687,7 +691,7 @@ impl R<'_> {
                 .id((if b.folded { "unfold" } else { "fold" }, id.0))
                 .group("fold-handler")
                 .absolute()
-                .left(px(left))
+                .left(px(left - self.ed.cursor_control_inset(id)))
                 .top(px(top))
                 .w(px(16. + pad))
                 .h(px(16.))
@@ -1525,12 +1529,16 @@ impl Editor {
             focused: self.frame.focused,
             selected: self.frame.selected.clone(),
             targets: RefCell::new(vec![]),
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            cursor_texts: RefCell::default(),
             flat: None,
             cache: self.cache.clone(),
             bounds: self.block_bounds.clone(),
             ghost: false,
         };
         let mut cover = None;
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        let mut margin_owner = (TITLE, TITLE);
         let content = match item {
             Item::Header => {
                 // The page title above the document body.
@@ -1592,6 +1600,8 @@ impl Editor {
                 let root_ix = path[0];
                 let root = self.core.doc.blocks[root_ix].id;
                 let last_row = !matches!(self.items.get(ix + 1), Some(Item::Block { path: next, .. }) if next.first() == Some(&root_ix));
+                #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+                { margin_owner = (root, b.id); }
                 let author_margin = self.author_margin(root, b.id, depth == 0, last_row, gap, cx);
                 // 版本历史 显示改动: this block is new or was rewritten here.
                 if let Some(fill) = self.mark_fill(b.id) { bgs.push((depth, fill)) }
@@ -1640,6 +1650,11 @@ impl Editor {
                 .child(div().h(px(200. + editor_chrome_insets().1)).w_full())
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_click_below))
                 .into_any_element(),
+        };
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        let content = match self.cursor_margin(margin_owner, r.cursor_texts.into_inner(), cx) {
+            Some(margin) => div().relative().child(content).child(margin).into_any_element(),
+            None => content,
         };
         let targets = r.targets.into_inner();
         self.handle_targets.extend(targets);

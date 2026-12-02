@@ -386,7 +386,7 @@ pub struct RemoteMark {
     pub range: Option<Range<usize>>,
     pub caret: Option<usize>,
     pub color: Hsla,
-    pub name: Option<SharedString>,
+    pub local_here: bool,
 }
 
 pub struct Prepared {
@@ -1357,48 +1357,41 @@ impl Element for RichTextElement {
             }
         }
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-        for mark in &self.remote {
-            if let Some(caret) = mark.caret {
-                let caret = self.text.text.floor_char_boundary(caret.min(self.text.len()));
-                let p = layout.position_for(caret);
-                let font_h = px(self.spec.size * 1.18);
+        {
+            let font_h = px(self.spec.size * 1.18);
+            let mut heads: Vec<_> = self.remote.iter().filter_map(|mark| {
+                let offset = self.text.text.floor_char_boundary(mark.caret?.min(self.text.len()));
+                Some((offset, mark))
+            }).collect();
+            heads.sort_by_key(|h| h.0);
+            for peers in heads.chunk_by(|a,b| a.0 == b.0) {
+                let (offset, first) = peers[0];
+                let p = self.caret_position(layout, bounds, offset, false);
                 let top = p.y + (lh - font_h) / 2.;
-                window.paint_quad(fill(Bounds::new(point(p.x, top), size(px(2.), font_h)), mark.color).corner_radii(px(1.)));
-                if !crate::settings::feishu() {
-                    let mut marker = PathBuilder::fill();
-                    marker.move_to(point(p.x, top + px(2.)));
-                    marker.line_to(point(p.x, top - px(4.)));
-                    marker.line_to(point(p.x + px(6.), top - px(4.)));
-                    marker.close();
-                    if let Ok(path) = marker.build() { window.paint_path(path, mark.color); }
-                } else if let Some(name) = &mark.name {
-                    let run = TextRun { len: name.len(), font: font(crate::theme::ui_family()), color: crate::cloud_sync::presence::badge_ink(mark.color),
-                        background_color: None, underline: None, strikethrough: None };
-                    let line = window.text_system().shape_line(name.clone(), px(10.), &[run], None);
-                    let mask = window.content_mask().bounds;
-                    let width = line.width + px(8.);
-                    let x = p.x.min(mask.right() - width).max(mask.left());
-                    let y = (top - px(15.)).max(mask.top());
-                    window.paint_quad(fill(Bounds::new(point(x, y), size(width, px(15.))), mark.color).corner_radii(px(3.)));
-                    let _ = crate::gpui_compat::paint_line(&line, point(x + px(4.), y), px(15.), window, cx);
+                if !(first.local_here && p == self.caret_position(layout, bounds, offset, self.caret_row_end)) {
+                    window.paint_quad(fill(Bounds::new(point(p.x, top), size(px(2.), font_h)), first.color).corner_radii(px(1.)));
+                }
+                // Stripe a single flag at the true offset when several sessions coincide.
+                let width = px(if peers.len() > 1 { 9. } else { 6. });
+                // At the right edge the flag folds into the row, keeping its tip at the caret.
+                let direction = if p.x + width > bounds.right().min(window.content_mask().bounds.right()) { -1. } else { 1. };
+                for (i, (_, mark)) in peers.iter().enumerate() {
+                    let a = i as f32 / peers.len() as f32;
+                    let b = (i+1) as f32 / peers.len() as f32;
+                    let x = |t| p.x + width * (direction * t);
+                    let y = top - px(4.);
+                    let mut flag = PathBuilder::fill();
+                    flag.move_to(point(x(a), y));
+                    flag.line_to(point(x(b), y));
+                    flag.line_to(point(x(b), y + px(5.) * (1.-b)));
+                    flag.line_to(point(x(a), y + px(5.) * (1.-a)));
+                    flag.close();
+                    if let Ok(path) = flag.build() { window.paint_path(path, mark.color); }
                 }
             }
         }
-        if self.show_caret
-            && let Some(c) = self.caret
-        {
-            let p = if self.text.is_empty() {
-                let dx = match self.align {
-                    Align::Left => px(0.),
-                    Align::Center => bounds.size.width / 2.,
-                    Align::Right => bounds.size.width - px(2.),
-                };
-                point(bounds.left() + dx, bounds.top())
-            } else if self.caret_row_end {
-                layout.position_at_row_end(c)
-            } else {
-                layout.position_for(c)
-            };
+        if self.show_caret && let Some(c) = self.caret {
+            let p = self.caret_position(layout, bounds, c, self.caret_row_end);
             // The caret: the accent, 2pt wide, the font's ascent + descent tall.
             let font_h = px(self.spec.size * 1.18);
             let top = p.y + (lh - font_h) / 2.;
@@ -1408,6 +1401,15 @@ impl Element for RichTextElement {
 }
 
 impl RichTextElement {
+    fn caret_position(&self, layout: &TextLayout, bounds: Bounds<Pixels>, offset: usize, row_end: bool) -> Point<Pixels> {
+        if self.text.is_empty() {
+            let dx = match self.align {
+                Align::Left => px(0.), Align::Center => bounds.size.width / 2., Align::Right => bounds.size.width - px(2.),
+            };
+            point(bounds.left() + dx, bounds.top() + layout.rows.first().map_or(px(0.), |row| row.base_dy))
+        } else if row_end { layout.position_at_row_end(offset) } else { layout.position_for(offset) }
+    }
+
     fn paint_button(&self, eq: &PlacedEq, window: &mut Window, cx: &mut App) {
         let EqBody::Button { line, font, color, disabled, editing, bh, wrap_h, pad } = &eq.geom.body else { return };
         let ix = eq.geom.ix;

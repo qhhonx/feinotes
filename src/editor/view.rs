@@ -3053,7 +3053,7 @@ impl Editor {
             let mut best: Option<(f32, BlockId)> = None;
             for id in &self.handle_targets {
                 let Some(b) = bb.get(id) else { continue };
-                let ext = Bounds::from_corners(point(b.left() - px(60.), b.top()), b.bottom_right());
+                let ext = Bounds::from_corners(point(b.left() - px(60. + self.cursor_control_inset(*id)), b.top()), b.bottom_right());
                 if ext.contains(&p) {
                     let area = f32::from(b.size.width) * f32::from(b.size.height);
                     if best.is_none_or(|(a, _)| area < a) {

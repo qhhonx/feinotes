@@ -697,11 +697,13 @@ private func presence(_ request: PresenceRequest, revision: UInt64) async throws
         let record = CKRecord(recordType: "QuietPresence", recordID: id)
         record["state"] = state
         #if os(macOS)
-        let deviceName = Host.current().localizedName ?? "Mac"
+        let deviceModel = "Mac"
+        let deviceName = Host.current().localizedName ?? deviceModel
         #else
-        let deviceName = "iPad"
+        let deviceModel = await MainActor.run { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
+        let deviceName = deviceModel
         #endif
-        record["name"] = request.room == nil ? String(deviceName.prefix(48)) : "Collaborator"
+        record["name"] = request.room == nil ? String(deviceName.prefix(48)) : deviceModel
         do {
             let response = try await db.modifyRecords(saving: [record], deleting: [], savePolicy: .allKeys, atomically: true)
             guard let saved = response.saveResults[id] else { throw SyncError.invalid }
@@ -762,7 +764,7 @@ private func presence(_ request: PresenceRequest, revision: UInt64) async throws
                         continue
                     }
                 }
-                devices.append(PresenceEntry(peer: record.recordID.recordName, name: request.room == nil ? String(name.prefix(48)) : "Collaborator", state: state,
+                devices.append(PresenceEntry(peer: record.recordID.recordName, name: request.room == nil || ["Mac", "iPhone", "iPad"].contains(name) ? String(name.prefix(48)) : "Collaborator", state: state,
                                              age: max(0, -date.timeIntervalSinceNow), identity: member?.identity,
                                              displayName: member?.displayName, isOwner: isOwner))
             }

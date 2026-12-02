@@ -1005,6 +1005,8 @@ impl Editor {
             focused: false,
             selected: Rc::new(HashSet::new()),
             targets: RefCell::new(vec![]),
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            cursor_texts: RefCell::default(),
             flat: None,
             cache: Rc::new(RefCell::new(HashMap::new())),
             bounds: Rc::new(RefCell::new(HashMap::new())),

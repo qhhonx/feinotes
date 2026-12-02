@@ -282,6 +282,15 @@ impl Editor {
         Some(Bounds::new(point(b.left() + px(self.handle_dx(id, add)), top + (lh - px(26.)) / 2.), size(w, px(26.))))
     }
 
+    pub(super) fn cursor_control_inset(&self, id: BlockId) -> f32 {
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        if !self.read_only && self.remote_selections.iter().any(|remote| remote.selection.head.block == id) {
+            return 18.;
+        }
+        let _ = id;
+        0.
+    }
+
     /// The handle's left edge relative to the block (tables aside).
     fn handle_dx(&self, id: BlockId, add: bool) -> f32 {
         let mut dx = if add { -34. } else { -48. };
@@ -293,7 +302,7 @@ impl Editor {
         if matches!(self.core.parent_of(id).map(|p| &p.kind), Some(BlockKind::Quote)) {
             dx -= 14.;
         }
-        dx
+        dx - self.cursor_control_inset(id)
     }
 
     fn is_empty_line(&self, id: BlockId) -> bool {

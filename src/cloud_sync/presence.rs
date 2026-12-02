@@ -19,6 +19,7 @@ const TTL: Duration = Duration::from_secs(24);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RemoteSelection {
     pub selection: Selection,
+    pub device: Option<SharedString>,
     pub collaborator: Collaborator,
 }
 
@@ -27,6 +28,7 @@ pub(crate) struct Collaborator {
     pub name: Option<SharedString>,
     pub initials: SharedString,
     color: usize,
+    pub member: u64,
 }
 
 const COLORS: [&str; 4] = ["green", "purple", "orange", "red"];
@@ -65,7 +67,7 @@ pub(crate) fn qa_online(root: &Path, id: &str, online: bool, cx: &mut App) {
     let view = cx.global_mut::<Views>().0.entry(root.to_owned()).or_default();
     if !online { view.collaborators.remove(id); return; }
     let people = ["林夏", "周宁", "陈安", "王景"].into_iter().enumerate().map(|(color, name)| Collaborator {
-        name: Some(name.into()), initials: name.chars().take(1).collect::<String>().into(), color,
+        name: Some(name.into()), initials: name.chars().take(1).collect::<String>().into(), color, member: color as u64,
     }).collect();
     view.collaborators.insert(id.to_owned(), people);
 }
@@ -298,18 +300,20 @@ fn publish(root: &Path, online: &mut HashMap<u64, Online>, room: Option<&super::
                 let initials = name.as_ref().and_then(|name| name.graphemes(true).next()).map(|value| value.to_owned().into())
                     .unwrap_or_else(|| device.alias.to_string().into());
                 let name = name.unwrap_or_else(|| crate::localized_format!("协作者 {}", "Collaborator {}", device.alias).into());
-                let collaborator = Collaborator { name: Some(name), initials, color: (device.alias - 1) % COLORS.len() };
+                let collaborator = Collaborator { name: Some(name), initials, member: peer, color: (device.alias - 1) % COLORS.len() };
                 view.collaborators.entry(note.to_owned()).or_default().push(collaborator.clone());
                 collaborator
             }).clone()
         } else {
-            Collaborator { name: None, initials: "".into(), color: (peer % COLORS.len() as u64) as usize }
+            Collaborator { name: None, member: peer, initials: "".into(), color: (peer % COLORS.len() as u64) as usize }
         };
         if let (Some(anchor), Some(head)) = (&device.state.anchor, &device.state.head)
             && let Ok(Some(doc)) = super::journal(root, cx).text_state(note)
             && let (Some(anchor), Some(head)) = (anchor.resolve(&doc), head.resolve(&doc))
         {
-            view.notes.entry(note.to_owned()).or_default().push(RemoteSelection { selection: Selection { anchor, head }, collaborator });
+            let device = (room.is_none() || matches!(device.name.as_str(), "Mac" | "iPhone" | "iPad"))
+                .then(|| SharedString::from(device.name.clone())).filter(|s| !s.is_empty());
+            view.notes.entry(note.to_owned()).or_default().push(RemoteSelection { selection: Selection { anchor, head }, collaborator, device });
         }
     }
     if self::view(root, cx) != Some(&view) { cx.update_global::<Views, _>(|views, _| { views.0.insert(root.to_path_buf(), view); }); }

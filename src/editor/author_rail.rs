@@ -1,3 +1,5 @@
+mod cursors;
+use cursors::CursorLine;
 use std::collections::HashMap;
 use gpui::{prelude::FluentBuilder, *};
 use crate::block_authors::{Author, BlockAuthors, View};
@@ -21,6 +23,7 @@ struct Detail {
     group: BlockId,
     row: BlockId,
     filter: Option<String>,
+    cursor: Option<CursorLine>,
 }
 
 #[derive(Default)]
@@ -141,8 +144,8 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |ed, _, window, cx| {
                 cx.stop_propagation();
-                let was_open = ed.author_rail.detail.as_ref().is_some_and(|detail| detail.group == id);
-                ed.author_rail.detail = (!was_open).then_some(Detail { group: id, row, filter: None });
+                let was_open = ed.author_rail.detail.as_ref().is_some_and(|detail| detail.group == id && detail.cursor.is_none());
+                ed.author_rail.detail = (!was_open).then_some(Detail { group: id, row, filter: None, cursor: None });
                 crate::gpui_compat::focus(window, &ed.focus_handle(cx), cx);
                 cx.notify();
             })).into_any_element())
@@ -162,13 +165,19 @@ impl Editor {
 
     pub(super) fn author_detail(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let detail = self.author_rail.detail.as_ref()?;
-        let group = self.author_rail.groups.get(&detail.group)?;
+        let group = self.author_rail.groups.get(&detail.group);
+        let line = detail.cursor.as_ref().and_then(|line| line.resolve(self));
+        if group.is_none() && line.as_ref().is_none_or(|(_, _, people)| people.is_empty()) {
+            self.author_rail.close_detail();
+            return None;
+        }
         let Some(bounds) = self.block_bounds.borrow().get(&detail.row).copied() else {
             self.author_rail.close_detail();
             return None;
         };
         let viewport = self.list.viewport_bounds();
-        if bounds.bottom() <= viewport.top() || bounds.top() >= viewport.bottom() {
+        let (top, bottom) = line.as_ref().map_or((bounds.top(), bounds.bottom()), |(y, end, _)| (*y, *end));
+        if bottom <= viewport.top() || top >= viewport.bottom() {
             self.author_rail.close_detail();
             return None;
         }
@@ -176,31 +185,47 @@ impl Editor {
         let max_height = (viewport.size.height - px(16.)).clamp(px(70.), px(240.));
         let mut menu = Popover::new("author-detail").menu().w(px(168.)).max_h(max_height).overflow_y_scroll()
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(MenuLabel::new(if group.insertion { crate::settings::tr("插入者", "Inserted by") } else { crate::settings::tr("作者", "Authors") }));
-        for (index, author) in group.authors.iter().enumerate() {
-            let id = author.id().to_owned();
-            let selected = detail.filter.as_deref() == Some(id.as_str());
-            menu = menu.child(MenuItem::new(("author-detail-person", index)).label(author.label())
-                .leading(div().size(px(7.)).rounded_full().bg(author.color()))
-                .checked(selected)
-                .on_click(cx.listener(move |ed, _, _, cx| {
-                    cx.stop_propagation();
-                    if let Some(detail) = ed.author_rail.detail.as_mut().filter(|detail| detail.group == key) {
-                        detail.filter = (detail.filter.as_deref() != Some(id.as_str())).then(|| id.clone());
-                    }
-                    cx.notify();
-                })));
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let mut height = px(8.);
+        if let Some(group) = group {
+            height += px(30. + 32. * group.authors.len() as f32);
+            menu = menu.child(MenuLabel::new(if group.insertion { crate::settings::tr("插入者", "Inserted by") } else { crate::settings::tr("作者", "Authors") }));
+            for (index, author) in group.authors.iter().enumerate() {
+                let id = author.id().to_owned();
+                let selected = detail.filter.as_deref() == Some(id.as_str());
+                menu = menu.child(MenuItem::new(("author-detail-person", index)).label(author.label())
+                    .leading(div().size(px(7.)).rounded_full().bg(author.color()))
+                    .checked(selected)
+                    .on_click(cx.listener(move |ed, _, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(detail) = ed.author_rail.detail.as_mut().filter(|detail| detail.group == key) {
+                            detail.filter = (detail.filter.as_deref() != Some(id.as_str())).then(|| id.clone());
+                        }
+                        cx.notify();
+                    })));
+            }
         }
-        let height = px(38. + 32. * group.authors.len() as f32).min(max_height);
-        let lower = bounds.bottom().min(viewport.bottom()) + px(5.);
+        if let Some((_, _, people)) = line && !people.is_empty() {
+            menu = menu.child(MenuLabel::new(crate::settings::tr("光标", "Cursors")));
+            height += px(30. + 32. * people.len() as f32);
+            for (index, person) in people.into_iter().enumerate() {
+                let devices = person.devices.iter().map(|s| s.as_ref()).collect::<Vec<_>>().join(" / ");
+                menu = menu.child(MenuItem::new(("cursor-detail-person", index)).label(person.label)
+                    .leading(div().size(px(7.)).rounded_full().bg(person.color))
+                    .when(!devices.is_empty(), |item| item.shortcut(devices)));
+            }
+        }
+        let height = height.min(max_height);
+        let lower = bottom.min(viewport.bottom()) + px(5.);
         let (y, anchor) = if lower + height < window.viewport_size().height {
             (lower, Anchor::TopLeft)
         } else {
-            (bounds.top().max(viewport.top()) - px(5.), Anchor::BottomLeft)
+            (top.max(viewport.top()) - px(5.), Anchor::BottomLeft)
         };
         let origin = self.content_origin.get();
-        let x = (bounds.right().min(viewport.right() - px(8.)) - px(168.)).max(viewport.left() + px(8.));
+        let x = if detail.cursor.is_some() { viewport.left() + px(self.layout.ml.min(16.)) }
+            else { bounds.right() - px(168.) };
+        let x = x.min(viewport.right() - px(176.)).max(viewport.left() + px(8.));
         Some(super::overlays::at(point(x - origin.x, y - origin.y), anchor, menu))
     }
 }
