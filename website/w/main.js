@@ -132,12 +132,18 @@ const restoredPrefix='restored:'+(sharedConflictPreview?'demo-share-conflict':sh
 const libraryIdPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 let demoShares;
 const invitationPreview=!localPreview||parameters.get('invite-preview')!=='0';
-const canAcceptInvitation=demo||(!cloudReadOnly&&localPreview&&parameters.get('invite-preview')==='1');
+const canAcceptInvitation=productionWrite||demo||(!cloudReadOnly&&localPreview&&parameters.get('invite-preview')==='1');
 const openInvitationInApp='首次加入共享，请在飞记 App 接受邀请。加入后可在网页版打开。';
+const invitationWebUnavailable='此 Apple 账号暂时无法在网页处理邀请。请在飞记 App 接受。';
+const invitationReady='可以在网页接受邀请，也可以用飞记 App。';
 const acceptInAppLabel='在飞记 App 接受';
 const invitationCopy=new Map([
   [openInvitationInApp,'Accept the invitation in the Fei Notes app. You can open the share on the web after joining.'],
+  [invitationWebUnavailable,'This Apple Account can’t process the invitation on the web right now. Accept it in the Fei Notes app.'],
+  [invitationReady,'You can accept the invitation on the web or in the Fei Notes app.'],
   [acceptInAppLabel,'Accept in Fei Notes'],
+  ['检查邀请','Check invitation'],
+  ['接受并打开','Accept and open'],
   ['检查是否已加入','Check if you’ve joined'],
   ['打开共享邀请','Open a sharing invitation'],
   ['共享邀请链接','Invitation link'],
@@ -1033,16 +1039,30 @@ function setupCloud({restoreOnly=false}={}){
             developmentWrite?developmentAssetUploader(config):undefined});
       if(entry.owner)cloud.owner=entry.owner;
       let firstPage;
+      const joining=canAcceptInvitation&&(!!incomingInvitation||$('invitation').open&&checkInvitationAfterSignIn);
       try{firstPage=await cloud.changes(null,{bootstrap:true,scopes:[catalogueScope]});}
       catch(error){
         if([error?.ckErrorCode,error?.serverErrorCode].includes('ZONE_NOT_FOUND')){
-          const member=await cloud.connectAcceptedShares?.();
+          const member=await cloud.connectAcceptedShares?.({allowEmpty:joining}).catch(error=>{
+            if(!joining||!isExpiredSession(error))throw error;
+            return null;
+          });
           if(member)firstPage={owner:member,more:false};
+          else if(joining){
+            $('settings').close();
+            $('invitation-status').textContent=invitationText(invitationWebUnavailable);
+            return;
+          }
           else{
             error.userMessage='找不到飞记的 iCloud 文档库。请先在 Mac 打开飞记并同步。';
             throw error;
           }
         }else{
+          if(joining&&isExpiredSession(error)){
+            $('settings').close();
+            $('invitation-status').textContent=invitationText(invitationWebUnavailable);
+            return;
+          }
           if(isExpiredSession(error))error.userMessage='Apple 授权未能读取此 iCloud 文档库，请重新登录。';
           throw error;
         }
@@ -1240,7 +1260,8 @@ function updateInvitationAppLink(value){
 function showInvitation(link){
   if(!invitationPreview||$('invitation').open)return;
   invalidateInvitation();
-  $('invitation-status').textContent=demo?'':invitationText(openInvitationInApp);
+  $('invitation-status').textContent=demo?'':invitationText(canAcceptInvitation?invitationReady:openInvitationInApp);
+  $('invitation-check').textContent=invitationText(canAcceptInvitation?'检查邀请':'检查是否已加入');
   $('invitation-demo').hidden=!demo;
   $('invitation-link').value=link??(demo?demoInvitation:'');
   $('invitation-link').readOnly=!!link;
@@ -1253,7 +1274,7 @@ function setInvitationBusy(busy){
 }
 function invitationError(error,fallback){
   if(isExpiredSession(error)){
-    return invitationText(openInvitationInApp);
+    return invitationText(canAcceptInvitation?invitationWebUnavailable:openInvitationInApp);
   }
   const code=[error?.serverErrorCode,error?.ckErrorCode].find(value=>typeof value==='string'&&/^[A-Z][A-Z0-9_]{0,60}$/.test(value));
   if(code==='INVITATION_ACCOUNT_REQUIRED'||['ACCESS_DENIED','PERMISSION_FAILURE','NOT_AUTHORIZED','FORBIDDEN'].includes(code)){
@@ -1310,8 +1331,8 @@ async function inspectInvitation(){
     $('invitation-details').textContent=title+' · '+permission;
     $('invitation-details').hidden=false;
     const accepted=info.status==='ACCEPTED';
-    $('invitation-status').textContent=accepted?invitationText('此账号已接受邀请。'):canAcceptInvitation?'确认后将在飞记中打开。':invitationText(openInvitationInApp);
-    $('invitation-accept').textContent=accepted?invitationText('打开共享'):'接受并打开';
+    $('invitation-status').textContent=invitationText(accepted?'此账号已接受邀请。':canAcceptInvitation?invitationReady:openInvitationInApp);
+    $('invitation-accept').textContent=invitationText(accepted?'打开共享':'接受并打开');
     $('invitation-accept').hidden=!accepted&&!canAcceptInvitation;
     openApp.hidden=accepted||demo;
     openAccepted=!!incomingInvitation&&accepted;
@@ -1382,7 +1403,7 @@ $('invitation-link').addEventListener('input',()=>{
   checkInvitationAfterSignIn=false;
   invalidateInvitation();
   const readyToOpen=updateInvitationAppLink($('invitation-link').value.trim());
-  $('invitation-status').textContent=readyToOpen?invitationText(openInvitationInApp):'';
+  $('invitation-status').textContent=readyToOpen?invitationText(canAcceptInvitation?invitationReady:openInvitationInApp):'';
 });
 $('invitation-cancel').onclick=()=>$('invitation').close();
 $('invitation').addEventListener('cancel',event=>{if(invitationBusy)event.preventDefault();});
@@ -2039,7 +2060,7 @@ function applyLanguage(language){
   document.documentElement.lang=lang;
   for(const [id,label] of Object.entries({
     'invitation-open-app':acceptInAppLabel,'invitation-title':'打开共享邀请',
-    'invitation-link-label':'共享邀请链接','invitation-check':'检查是否已加入','invitation-cancel':'取消',
+    'invitation-link-label':'共享邀请链接','invitation-check':canAcceptInvitation?'检查邀请':'检查是否已加入','invitation-cancel':'取消',
   }))$(id).textContent=invitationText(label);
   updateTabTitle();
   for(const [id,label] of Object.entries(cloudLabels)){

@@ -68,6 +68,7 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
   const root=`/database/1/${encodeURIComponent(config.containerIdentifier)}/${config.environment}/`;
   const sharedReading=readShared;
   const invitations=previewInvitations&&sharedReading;
+  const acceptingInvitations=invitations&&allowInvitationAcceptance&&(production||!readOnly);
   const leaving=!readOnly&&previewLeaveShares&&sharedReading;
   const sharedWriting=!readOnly&&(releaseWrite||previewSharedWrites)&&sharedReading;
   let allowedSharedZones=new Set();
@@ -134,7 +135,7 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
     let allowedInvitation=false;
     if(invitationPath&&invitationRequest?.action===invitationPath&&method==='POST'&&typeof options?.body==='string'){
       const body=JSON.parse(options.body);
-      allowedInvitation=(!releaseWrite||invitationPath!=='accept')&&Object.keys(body).length===1&&body.shortGUIDs?.length===1&&
+      allowedInvitation=(invitationPath==='resolve'||acceptingInvitations)&&Object.keys(body).length===1&&body.shortGUIDs?.length===1&&
         Object.keys(body.shortGUIDs[0]).length===1&&body.shortGUIDs[0].value===invitationRequest.guid;
     }
     const sharedZoneList=sharedReading&&url.pathname===root+'shared/zones/list'&&method==='GET'&&options?.body==null;
@@ -176,9 +177,9 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
     if(readOnly){
       const privateRead=privateRequest&&method==='POST'&&
         ['zones/lookup','changes/zone','records/lookup'].includes(action);
-      const invitationRead=invitationPath==='resolve'&&allowedInvitation;
+      const invitationAccess=allowedInvitation;
       if(url.origin!==origin||url.username||url.password||
-        !(privateRead||sharedZoneList||sharedChanges||sharedMembers||invitationRead||sharedIdentity))
+        !(privateRead||sharedZoneList||sharedChanges||sharedMembers||invitationAccess||sharedIdentity))
         throw new Error('此 Web 预览只允许读取 iCloud');
     }
     if(sharedPath||invitationPath||sharedIdentity||url.searchParams.has('ckWebAuthToken')||url.searchParams.has('ckAPIToken')){
@@ -201,7 +202,7 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
   const transport=new CloudTransport(config,container,guard);
   transport.readOnly=readOnly;
   if(production&&!pilot&&sharedReading){
-    transport.connectAcceptedShares=async()=>{
+    transport.connectAcceptedShares=async({allowEmpty=false}={})=>{
       if(!guard())throw new Error('账号已变化，请重新登录');
       let owner;
       identifyingSharedAccount=true;
@@ -211,7 +212,7 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
         throw Object.assign(new Error('iCloud 账号已变化，请重新登录。'),{code:'ACCOUNT_MISMATCH'});
       transport.owner=owner;
       const accepted=await transport.acceptedShareScopes();
-      if(!guard()||!accepted.length)return null;
+      if(!guard()||!accepted.length&&!(allowEmpty&&acceptingInvitations))return null;
       transport.sharedOnly=sharedOnly=true;
       return owner;
     };
@@ -295,11 +296,14 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
         info=await findAcceptedInvitation(guid);
         if(!info)throw error;
       }
+      if(info.scope.owner===transport.owner)throw new Error('这是你创建的共享，请在所有者的文档库中打开');
+      const matches=zone=>zoneKey(zone.zoneID)===zoneKey(info.zone);
+      if(info.publicInvitation&&(await currentGuestZones()).some(matches))info.status='ACCEPTED';
       let confirmed=false;
       return {...info,region,accept:async()=>{
         if(!guard())throw new Error('账号已变化，请重新检查邀请');
         if(info.status==='ACCEPTED'){leftSharedZones.delete(zoneKey(info.zone));return info.scope;}
-        if(readOnly||releaseWrite||!allowInvitationAcceptance)throw new Error('请先在飞记 App 接受邀请');
+        if(!acceptingInvitations)throw new Error('请先在飞记 App 接受邀请');
         if(confirmed)throw new Error('请重新检查这条邀请后再确认');
         confirmed=true;
         let receipt,acceptError;
@@ -311,11 +315,14 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
           acceptError=error;
         }
         if(receipt?.zoneID&&zoneKey(receipt.zoneID)!==zoneKey(info.zone))throw new Error('Apple 尚未确认此共享已生效，请重新检查邀请');
-        const accepted=shareInfo(await invitation('resolve',guid),config,guid);
-        if(zoneKey(accepted.zone)!==zoneKey(info.zone))throw new Error('Apple 尚未确认此共享已生效，请重新检查邀请');
-        if(accepted.status!=='ACCEPTED')throw acceptError??new Error('Apple 尚未确认此共享已生效，请重新检查邀请');
-        leftSharedZones.delete(zoneKey(accepted.zone));
-        return accepted.scope;
+        // Public invitations can omit participant status when resolved. Confirm
+        // membership through the account's shared database after accepting.
+        leftSharedZones.delete(zoneKey(info.zone));
+        for(let attempt=0;attempt<3;attempt++){
+          if((await currentGuestZones()).some(matches))return info.scope;
+          if(attempt<2)await new Promise(resolve=>setTimeout(resolve,600));
+        }
+        throw acceptError??new Error('Apple 尚未确认此共享已生效，请重新检查邀请');
       }};
     };
   }
@@ -754,13 +761,16 @@ function shareInfo(info,config,guid){
      (share.zoneID&&zoneKey(share.zoneID)!==zoneKey(zone.zoneID))){
     throw new Error('无法找到此邀请对应的共享文档');
   }
-  const {participantStatus:status,participantPermission:permission}=info;
+  const publicInvitation=info.participantStatus==null&&!share.blocked&&
+    ['READ_ONLY','READ_WRITE'].includes(share.publicPermission);
+  const status=publicInvitation?'INVITED':info.participantStatus;
+  const permission=publicInvitation?share.publicPermission:info.participantPermission;
   if(info.participantType==='OWNER')throw new Error('这是你创建的共享，请在所有者的文档库中打开');
   if(!['INVITED','ACCEPTED'].includes(status)||!['READ_ONLY','READ_WRITE'].includes(permission)){
     throw Object.assign(new Error('此 Apple 账号没有可接受的共享邀请'),{serverErrorCode:'INVITATION_ACCOUNT_REQUIRED'});
   }
   const title=share.fields?.['cloudkit.title']?.value;
-  return {status,permission,title:typeof title==='string'?title.slice(0,100):'',
+  return {status,permission,publicInvitation,title:typeof title==='string'?title.slice(0,100):'',
     scope:{owner:zone.zoneID.ownerRecordName,root:zone.root,folder:zone.folder},zone:zone.zoneID};
 }
 async function acceptedSharedZones(container,guard,timeout){
