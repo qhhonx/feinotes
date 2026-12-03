@@ -132,7 +132,7 @@ pub enum Menu {
     #[cfg(target_os = "ios")]
     NativeImage { block: BlockId },
     #[cfg(target_os = "ios")]
-    NativeFilePreview { block: BlockId },
+    NativeFilePreview { block: BlockId, offset: usize },
     CodeTools { block: BlockId },
     CalloutColor { block: BlockId, section: usize },
     /// Emoji picker; `selected` is the highlighted search result.
@@ -175,6 +175,7 @@ pub struct Editor {
     pub(super) items_key: Option<u64>,
     /// Scroll request applied once this frame's layout is known.
     pub(super) reveal: Option<(super::render::Reveal, u8)>,
+    pub(super) viewport_anchor: Option<super::render::ViewportAnchor>,
     pub(super) frame: super::render::Frame,
     /// Wrapped rows per hard line of code blocks (last frame).
     pub(super) code_rows: HashMap<BlockId, Vec<usize>>,
@@ -209,6 +210,10 @@ pub struct Editor {
     pub(super) table_menu: Option<super::table_mobile::MenuStamp>,
     #[cfg(target_os = "ios")]
     pub(super) format_menu: Option<super::format_mobile::SelectionStamp>,
+    #[cfg(target_os = "ios")]
+    pub(super) mobile_block_picking: bool,
+    #[cfg(target_os = "ios")]
+    pub(super) copied_mobile_block: Option<(i64, Block)>,
     /// Text drag: the pointer's last position and when the page last scrolled
     /// under it (`text_autoscroll`).
     drag_at: Option<Point<Pixels>>,
@@ -490,6 +495,7 @@ impl Editor {
             item_keys: vec![],
             items_key: None,
             reveal: None,
+            viewport_anchor: None,
             frame: Default::default(),
             code_rows: HashMap::new(),
             slash_scroll: ScrollHandle::new(),
@@ -516,6 +522,10 @@ impl Editor {
             table_menu: None,
             #[cfg(target_os = "ios")]
             format_menu: None,
+            #[cfg(target_os = "ios")]
+            mobile_block_picking: false,
+            #[cfg(target_os = "ios")]
+            copied_mobile_block: None,
             drag_at: None,
             drag_scrolled: None,
             drag_active: None,
@@ -623,12 +633,19 @@ impl Editor {
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     pub(crate) fn handoff_position(&self, cx: &App) -> crate::handoff::Position {
         use crate::handoff::{Anchor, Position};
-        if let Some((id, center, zoom)) = self.handoff_board_position(cx) {
-            return Position::Board { anchor: Anchor { pos: Pos::new(id, 0), row: self.item_of(id).unwrap_or(0) }, center, zoom, reading: self.read_only };
+        if let Some((id, center, zoom, selected)) = self.handoff_board_position(cx) {
+            return Position::Board { anchor: Anchor { pos: Pos::new(id, 0), row: self.item_of(id).unwrap_or(0) }, center, zoom, reading: self.read_only, selected };
         }
         if !self.read_only {
             let pos = self.handoff_core().sel.head;
-            return Position::Editing { anchor: Anchor { pos, row: self.item_of(pos.block).unwrap_or(0) } };
+            let core = self.handoff_core();
+            let mut context = crate::handoff::EditContext {
+                start: (!core.sel.is_collapsed()).then_some(core.sel.anchor), blocks: core.block_sel, cells: core.cell_sel,
+                ..Default::default()
+            };
+            if self.marked.is_none() { self.capture_edit_tool(&mut context); }
+            return Position::Editing { anchor: Anchor { pos, row: self.item_of(pos.block).unwrap_or(0) },
+                context: (context != Default::default()).then_some(context) };
         }
         let last = self.items.len().saturating_sub(2);
         let first = self.list.logical_scroll_top().item_ix.min(last);
@@ -661,14 +678,14 @@ impl Editor {
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-    pub(crate) fn restore_handoff_position(&mut self, position: crate::handoff::Position, window: &mut Window, cx: &mut Context<Self>) -> &'static std::ffi::CStr {
+    pub(crate) fn restore_handoff_position(&mut self, position: &crate::handoff::Position, window: &mut Window, cx: &mut Context<Self>) -> &'static std::ffi::CStr {
         use crate::handoff::Position;
         let anchor = match position {
-            Position::Board { anchor, center, zoom, .. } => {
-                if self.restore_handoff_board(anchor.pos.block, center, zoom, window, cx) { return c"board"; }
+            Position::Board { anchor, center, zoom, selected, .. } => {
+                if self.restore_handoff_board(anchor.pos.block, *center, *zoom, selected, window, cx) { return c"board"; }
                 anchor
             }
-            Position::Reading { anchor } | Position::Editing { anchor } => anchor,
+            Position::Reading { anchor } | Position::Editing { anchor, .. } => anchor,
         };
         if self.board_block_open() { self.close_open_board(window, cx); }
         let pos = anchor.pos;
@@ -677,6 +694,17 @@ impl Editor {
             self.core.sel = Selection::caret(pos);
             self.core.clear_block_sel();
             self.core.cell_sel = None;
+            if let Position::Editing { context: Some(context), .. } = position {
+                if let Some(start) = context.start && self.core.text_of(start.block).is_some()
+                    && self.core.cell_of(start.block) == self.core.cell_of(pos.block) { self.core.sel.anchor = start; }
+                if let Some(blocks) = context.blocks { self.core.select_sibling_range(blocks.anchor,blocks.head); }
+                else if let Some(cells) = context.cells && let Some(table) = self.core.table(cells.table)
+                    && [cells.anchor,cells.head].iter().all(|&(r,c)| table.rows.get(r).is_some_and(|row| c < row.len())) {
+                    self.core.cell_sel = Some(cells);
+                }
+                #[cfg(target_os = "macos")]
+                self.restore_edit_tool(*context,window,cx);
+            }
             self.core.break_coalescing();
             self.core.fix_selection();
             self.autoscroll = true;
@@ -696,6 +724,129 @@ impl Editor {
         };
         cx.notify();
         restored
+    }
+
+    #[cfg(all(any(target_os = "ios", target_os = "macos"), feature = "cloudkit-sync"))]
+    fn existing_link_panel_target(&self) -> Option<Pos> {
+        let Menu::Link { block, range, .. } = self.menu.as_ref()? else { return None };
+        let (saved,_) = super::link::link_at(self.core.text_of(*block)?,range.start)?;
+        (saved.end >= range.end).then_some(Pos::new(*block,range.start))
+    }
+
+    #[cfg(all(any(target_os = "ios", target_os = "macos"), feature = "cloudkit-sync"))]
+    fn capture_edit_tool(&self, context: &mut crate::handoff::EditContext) {
+        use crate::handoff::EditTool::*;
+        #[cfg(target_os = "ios")]
+        let tool = {
+            unsafe extern "C" { fn fei_ios_edit_panel_kind() -> u8; fn fei_ios_panel_returns_input() -> bool;
+                fn fei_ios_panel_page(bytes: *mut u8, capacity: usize) -> usize;
+            }
+            let mut bytes = [0u8;32];
+            let length = unsafe { fei_ios_panel_page(bytes.as_mut_ptr(), bytes.len()) };
+            context.page = bytes.get(..length).and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .and_then(|key| serde_json::from_value(serde_json::Value::String(key.into())).ok());
+            context.return_input = unsafe { fei_ios_panel_returns_input() };
+            match unsafe { fei_ios_edit_panel_kind() } {
+                1 => Some(Shortcuts), 2 => Some(Format), 3 => Some(Block), 4 => Some(Table), 6 => Some(BlockFromCaret),
+                5 => match self.menu {
+                    Some(Menu::NativeImage { block }) => { context.object = Some(Pos::new(block,0)); Some(Image) }
+                    Some(Menu::NativeFilePreview { block, offset }) => { context.object = Some(Pos::new(block,offset)); Some(File) }
+                    Some(Menu::NativeCode { block, .. }) => { context.object = Some(Pos::new(block,0)); Some(Code) }
+                    Some(Menu::Equation { block,offset }) => { context.object = Some(Pos::new(block,offset)); Some(Equation) }
+                    Some(Menu::Reminder { block,offset }) => { context.object = Some(Pos::new(block,offset)); Some(Reminder) }
+                    Some(Menu::Button { block,offset }) if self.core.button_at(Pos::new(block,offset)).is_some() => { context.object = Some(Pos::new(block,offset)); Some(Button) }
+                    _ => self.inspected_countdown().map(|id| { context.object = Some(Pos::new(id,0)); Countdown }),
+                },
+                7 => self.existing_link_panel_target().map(|pos| { context.object = Some(pos); Link }),
+                _ if self.mobile_block_picking => Some(PickBlocks),
+                _ => None,
+            }
+        };
+        #[cfg(target_os = "macos")]
+        let tool = match self.menu {
+            Some(Menu::TurnInto) => { context.page = Some(crate::handoff::EditPage::Blocks); Some(Format) }
+            Some(Menu::Color) => { context.page = Some(crate::handoff::EditPage::TextColors); Some(Format) }
+            Some(Menu::Align) => { context.page = Some(crate::handoff::EditPage::Paragraph); Some(Format) }
+            Some(Menu::TbMore) => Some(Format),
+            Some(Menu::Block { block,.. }) => { context.object = Some(Pos::new(block,0)); Some(Block) }
+            Some(Menu::Button { block,offset }) if self.core.button_at(Pos::new(block,offset)).is_some() => { context.object = Some(Pos::new(block,offset)); Some(Button) }
+            Some(Menu::CellBg) => { context.page = Some(crate::handoff::EditPage::CellColors); Some(Table) }
+            Some(Menu::CodeTools { block }) => { context.object = Some(Pos::new(block,0)); Some(Code) }
+            Some(Menu::Equation { block,offset }) => { context.object = Some(Pos::new(block,offset)); Some(Equation) }
+            Some(Menu::Reminder { block,offset }) => { context.object = Some(Pos::new(block,offset)); Some(Reminder) }
+            _ if self.existing_link_panel_target().is_some() => { context.object = self.existing_link_panel_target(); Some(Link) }
+            _ if self.inspected_countdown().is_some() => { context.object = self.inspected_countdown().map(|id| Pos::new(id,0)); Some(Countdown) }
+            _ if self.inline_file_card().is_some() => { context.object = self.inline_file_card(); Some(File) }
+            _ => None,
+        };
+        context.tool = tool;
+    }
+
+    #[cfg(all(any(target_os = "ios", target_os = "macos"), feature = "cloudkit-sync"))]
+    pub(crate) fn restore_edit_tool(&mut self, context: crate::handoff::EditContext, window: &mut Window,cx: &mut Context<Self>) {
+        use crate::handoff::EditTool::*;
+        if self.read_only { return; }
+        #[cfg(target_os = "ios")]
+        if !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+        let Some(tool) = context.tool else { return };
+        let pos = context.object.unwrap_or(self.core.sel.head);
+        let block = context.blocks.map_or(pos.block,|b|b.head);
+        #[cfg(target_os = "ios")]
+        match tool {
+            Shortcuts => {
+                unsafe extern "C" { fn fei_ios_resume_format_shortcuts(); }
+                gpui_mobile::show_keyboard();
+                unsafe { fei_ios_resume_format_shortcuts(); }
+            }
+            Format => self.present_format_controls(None,cx),
+            Block | BlockFromCaret => {
+                if matches!(tool,BlockFromCaret) { self.core.clear_block_sel(); }
+                self.present_block_controls(block,cx);
+            }
+            PickBlocks => { self.mobile_block_picking = true; cx.notify(); }
+            Table => self.present_table_controls(cx),
+            Image if context.page == Some(crate::handoff::EditPage::Crop) => self.open_mobile_crop(pos.block,window,cx),
+            Image => self.open_native_image(pos.block,window,cx),
+            Code => self.open_native_code(pos.block,false,cx),
+            File => self.open_native_file_preview(pos,window,cx),
+            Equation => self.open_equation_editor(pos,window,cx),
+            Reminder => self.open_reminder(pos,cx),
+            Button => self.open_button_panel(pos,window,cx),
+            Countdown => self.open_countdown(pos.block,window,cx),
+            Link => {
+                if let Some((range,_)) = self.core.text_of(pos.block).and_then(|t|super::link::link_at(t,pos.offset)) {
+                    self.open_link_panel(pos.block,range,false,window,cx);
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        match tool {
+            Shortcuts | Format => self.menu = Some(match context.page {
+                Some(crate::handoff::EditPage::TextColors | crate::handoff::EditPage::TextHighlights) => Menu::Color,
+                Some(crate::handoff::EditPage::Paragraph | crate::handoff::EditPage::Alignment) => Menu::Align,
+                Some(crate::handoff::EditPage::Writing | crate::handoff::EditPage::Styles) => Menu::TbMore,
+                _ => Menu::TurnInto,
+            }),
+            Table if context.page == Some(crate::handoff::EditPage::CellColors) && self.core.cell_sel.is_some() => self.menu = Some(Menu::CellBg),
+            Block | BlockFromCaret if self.core.block(block).is_some() => self.menu = Some(Menu::Block { block,sub:None }),
+            Code if self.core.is_code(pos.block) => self.menu = Some(Menu::CodeTools { block:pos.block }),
+            File if self.core.file_at(pos).is_some() => {
+                self.core.clear_block_sel();
+                self.core.sel = Selection::caret(pos);
+                self.restore_inline_file_card(pos);
+            }
+            Image | File => self.core.select_block(pos.block),
+            Equation => self.open_equation_editor(pos,window,cx),
+            Reminder => self.open_reminder(pos,cx),
+            Button => self.open_button_panel(pos,window,cx),
+            Countdown => self.open_countdown(pos.block,window,cx),
+            Link => {
+                if let Some((range,_)) = self.core.text_of(pos.block).and_then(|t|super::link::link_at(t,pos.offset)) {
+                    self.open_link_panel(pos.block,range,false,window,cx);
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn restart_blink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -751,15 +902,32 @@ impl Editor {
     }
 
     pub(crate) fn receive_document_at(&mut self, core: &Core, sel: Selection, cx: &mut Context<Self>) {
+        self.receive_document_state(core, sel, false, cx);
+    }
+
+    pub(crate) fn receive_document_state(&mut self, core: &Core, sel: Selection, _own_history: bool, cx: &mut Context<Self>) {
         let generation = self.core.generation;
         #[cfg(target_os = "ios")]
-        self.reset_touch_selection();
+        let panel_cells = _own_history.then_some(()).and(self.table_menu.as_ref()).and(self.core.cell_sel);
+        #[cfg(target_os = "ios")]
+        if _own_history && self.table_menu.is_some() { self.reset_touch_gestures(); } else { self.reset_touch_selection(); }
         let board_at = if crate::FEI_NOTES { self.discard_open_board(); None } else { self.open_board_at() };
         if self.core.doc.theme != core.doc.theme { self.handoff_theme = None; }
+        self.cancel_image_resize();
+        self.cancel_crop(cx);
+        #[cfg(target_os = "ios")]
+        { self.mobile_block_picking = false; }
         self.core = core.clone();
         self.core.sel = sel;
         self.core.block_sel = None;
         self.core.cell_sel = None;
+        #[cfg(target_os = "ios")]
+        if let Some(cells) = panel_cells
+            && let Some(table) = self.core.table(cells.table)
+            && [cells.head,cells.anchor].iter().all(|&(r,c)| table.rows.get(r).is_some_and(|row| c < row.len()))
+            && self.core.cell_of(sel.head.block).is_some_and(|(id,_,_)| id == cells.table) {
+            self.core.cell_sel = Some(cells);
+        }
         self.core.pending_marks = None;
         self.core.generation = generation.wrapping_add(1);
         self.core.fix_selection();
@@ -774,6 +942,8 @@ impl Editor {
         self.cat_generation = None;
         self.ro_doc = self.read_only.then(|| self.core.doc.clone());
         self.follow_open_board(board_at, cx);
+        #[cfg(target_os = "ios")]
+        self.refresh_table_panel_after_history(cx);
         self.refresh_find(false, cx);
         cx.notify();
     }
@@ -946,6 +1116,19 @@ impl Editor {
             ranked.into_iter().filter(|i| menus::SLASH_ITEMS[*i].group != 0 || menus::basic_visible(menus::SLASH_ITEMS[*i].kind, grid, with_text))
                 .filter(|i| !self.markdown || menus::markdown_ok(menus::SLASH_ITEMS[*i].kind))
                 .collect();
+        #[cfg(target_os = "ios")]
+        if self.slash.is_some() && self.slash_query().is_empty() {
+            use menus::SlashKind::*;
+            let order = [Table, Todo, Image, Link, File, Code, Countdown];
+            let mut unique = Vec::new();
+            let mut slots = ranked;
+            slots.retain(|i| {
+                let kind = menus::SLASH_ITEMS[*i].kind;
+                if unique.contains(&kind) { false } else { unique.push(kind); true }
+            });
+            slots.sort_by_key(|i|order.iter().position(|kind|*kind == menus::SLASH_ITEMS[*i].kind).unwrap_or(order.len()));
+            return slots;
+        }
         let mut groups: Vec<usize> = vec![];
         for i in &ranked {
             let g = menus::SLASH_ITEMS[*i].group;
@@ -996,6 +1179,28 @@ impl Editor {
             self.slash_scroll.set_offset(Point::default());
         }
         cx.notify();
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn mobile_slash_row(&self) -> Option<serde_json::Value> {
+        let slash = self.slash.as_ref()?;
+        let scope = format!("{}:{}:{}",slash.block.0,slash.trigger,self.slash_query());
+        let items: Vec<_> = self.slash_results().into_iter().enumerate().map(|(rank, index)| {
+            serde_json::json!({"index":index, "title":crate::settings::text(menus::SLASH_ITEMS[index].label),
+                "selected":rank == slash.selected})
+        }).collect();
+        Some(serde_json::json!({"scope":scope, "items":items}))
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn mobile_choose_slash(&mut self, token: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only || self.composing() || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+        let Some((key, expected)) = token.split_once('|') else { return };
+        let Some(slash) = self.slash.as_ref() else { return };
+        if expected != format!("{}:{}:{}",slash.block.0,slash.trigger,self.slash_query()) { return; }
+        if key == "cancel" { self.slash = None; cx.notify(); return; }
+        let Some(index) = key.parse::<usize>().ok().filter(|i|self.slash_results().contains(i)) else { return };
+        self.run_slash(menus::SLASH_ITEMS[index].kind,window,cx);
     }
 
     fn maybe_open_slash(&mut self, trigger_len: usize) {
@@ -1158,6 +1363,10 @@ impl Editor {
         // Whatever asks (the slash menu lists only these), a Markdown file gets
         // only blocks it can keep.
         if self.markdown && !menus::markdown_ok(kind) { return; }
+        #[cfg(target_os = "ios")]
+        if matches!(kind, SlashKind::Button | SlashKind::Countdown) {
+            return self.start_mobile_object_insert(kind,action,None,window,cx);
+        }
         if let Some(s) = self.slash.take() {
             let end = self.core.sel.head.offset.max(s.start);
             if s.trigger < end {
@@ -1589,6 +1798,10 @@ impl Editor {
 
     /// True when every selected character has the mark (toolbar active state).
     pub fn mark_active(&self, get: fn(&Marks) -> bool) -> bool {
+        self.all_selected_marks(get) == Some(true)
+    }
+
+    fn all_selected_marks(&self, get: impl Fn(&Marks) -> bool + Copy) -> Option<bool> {
         let us = self.core.units();
         let whole: Option<HashSet<BlockId>> = self.whole_blocks().map(|v| v.into_iter().collect());
         let mut any = false;
@@ -1605,12 +1818,25 @@ impl Editor {
                     _ => continue,
                 }
             };
+            if r.is_empty() { continue; }
             any = true;
             if !t.all_marks(r, get) {
-                return false;
+                return Some(false);
             }
         }
-        any
+        any.then_some(true)
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(super) fn mobile_mark_state(&self, get: fn(&Marks) -> bool) -> (bool,bool) {
+        if self.core.sel.is_collapsed() && self.core.cell_sel.is_none() && !self.core.in_block_mode() {
+            let caret = self.core.sel.head;
+            let marks = self.core.pending_marks.clone().or_else(|| self.core.text_of(caret.block).map(|t| t.marks_at(caret.offset)));
+            return (marks.as_ref().is_some_and(get),false);
+        }
+        let all = self.all_selected_marks(get);
+        let mixed = all == Some(false) && self.all_selected_marks(|m| !get(m)) == Some(false);
+        (all == Some(true), mixed)
     }
 
     pub fn turn(&mut self, kind: BlockKind, toggle: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -2214,6 +2440,12 @@ impl Editor {
         if self.cropping() {
             return self.cancel_crop(cx);
         }
+        #[cfg(target_os = "ios")]
+        if self.mobile_block_picking {
+            self.core.clear_block_sel();
+            self.finish_mobile_block_picking(cx);
+            return;
+        }
         if self.mention.is_some() {
             self.mention = None;
         } else if self.slash.is_some() || self.menu.is_some() {
@@ -2251,7 +2483,7 @@ impl Editor {
         self.changed(window, cx);
     }
 
-    fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
         let cells = self.core.cell_sel.is_some();
         let blocks = if cells { self.core.selected_cells_content() } else { self.core.selected_blocks_content() };
         let text = if self.core.in_block_mode() || cells {
@@ -2304,6 +2536,10 @@ impl Editor {
     /// document at once; one 撤销 takes them all back.
     fn on_space_cjk(&mut self, _: &k::SpaceCjk, window: &mut Window, cx: &mut Context<Self>) {
         if !self.guard(window, cx) || self.read_only { return; }
+        self.space_document_text(window,cx);
+    }
+
+    pub(super) fn space_document_text(&mut self,window: &mut Window,cx: &mut Context<Self>) {
         let n = self.core.space_document();
         if n == 0 { return self.toast(crate::settings::tr("没有需要加空格的地方", "No spaces to add"), cx); }
         self.toast(&crate::localized_count!(n, "已加 {} 个空格", "Added {} space", "Added {} spaces", n), cx);
@@ -2342,7 +2578,7 @@ impl Editor {
         self.paste(true, window, cx);
     }
 
-    fn paste(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn paste(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.guard(window, cx) {
             return;
         }
@@ -2467,6 +2703,33 @@ impl Editor {
         self.changed(window, cx);
     }
 
+    #[cfg(target_os = "ios")]
+    fn media_history_size(&self) -> Option<(BlockId, Option<f32>, Option<f32>)> {
+        if !self.core.sel.is_collapsed() || self.core.in_block_mode() || self.core.cell_sel.is_some() { return None; }
+        let id = self.core.sel.head.block;
+        match self.core.kind_of(id)? {
+            BlockKind::Image { width, height, .. } => Some((id, *width, *height)),
+            BlockKind::File(f) => Some((id, f.preview.width.map(|v| v as f32), f.preview.height.map(|v| v as f32))),
+            _ => None,
+        }
+    }
+
+    fn apply_local_history(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "ios")]
+        let before = self.media_history_size();
+        if redo { self.core.redo(); } else { self.core.undo(); }
+        #[cfg(target_os = "ios")]
+        if let (Some(old), Some(new)) = (before, self.media_history_size()) {
+            // Grip edits have no text caret to reveal. Preserve the same visible
+            // document position on undo and redo, as when committing the drag.
+            if old.0 == new.0 && old != new {
+                self.changed_preserving_viewport(window, cx);
+                return;
+            }
+        }
+        self.changed(window, cx);
+    }
+
     fn on_undo(&mut self, _: &k::Undo, window: &mut Window, cx: &mut Context<Self>) {
         if !self.guard(window, cx) {
             return;
@@ -2479,8 +2742,9 @@ impl Editor {
             cx.emit(EditorEvent::CloudUndo { redo: false });
             return;
         }
-        self.core.undo();
-        self.changed(window, cx);
+        self.apply_local_history(false, window, cx);
+        #[cfg(target_os="ios")]
+        self.refresh_table_panel_after_history(cx);
     }
 
     fn on_redo(&mut self, _: &k::Redo, window: &mut Window, cx: &mut Context<Self>) {
@@ -2495,8 +2759,9 @@ impl Editor {
             cx.emit(EditorEvent::CloudUndo { redo: true });
             return;
         }
-        self.core.redo();
-        self.changed(window, cx);
+        self.apply_local_history(true, window, cx);
+        #[cfg(target_os="ios")]
+        self.refresh_table_panel_after_history(cx);
     }
 
     fn on_save(&mut self, _: &k::Save, window: &mut Window, cx: &mut Context<Self>) {
@@ -2643,27 +2908,37 @@ impl Editor {
         }
     }
 
+    pub(super) fn move_adjacent_blocks(&mut self, ids: &[BlockId], down: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.read_only || self.marked.is_some() {
+            return false;
+        }
+        #[cfg(target_os = "ios")]
+        if !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) {
+            return false;
+        }
+        if !self.core.move_adjacent_blocks(ids, down) {
+            return false;
+        }
+        self.menu = None;
+        self.changed(window, cx);
+        true
+    }
+
     fn move_block_by(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
         let ids = self.core.selected_blocks();
-        let (Some(first), Some(last)) = (ids.first().copied(), ids.last().copied()) else { return };
-        // Swap with the sibling before / after the selected range.
-        let Some(path) = core::find_path(&self.core.doc.blocks, if down { last } else { first }) else { return };
-        let siblings: Vec<BlockId> = match core::parent_path(&path) {
-            None => self.core.doc.blocks.iter().map(|b| b.id).collect(),
-            Some(pp) => match core::block_at(&self.core.doc.blocks, pp) {
-                Some(p) => match (&p.kind, path.last()) {
-                    (BlockKind::Table(t), Some(core::Seg::Cell(r, c, _))) => t.rows[*r][*c].blocks.iter().map(|b| b.id).collect(),
-                    _ => p.children.iter().map(|b| b.id).collect(),
-                },
-                None => return,
-            },
-        };
-        let Some(i) = siblings.iter().position(|x| *x == if down { last } else { first }) else { return };
-        let other = if down { siblings.get(i + 1).copied() } else { i.checked_sub(1).map(|k| siblings[k]) };
-        if let Some(o) = other {
-            self.core.move_block(o, if down { first } else { last }, !down);
-        }
-        self.changed(window, cx);
+        self.move_adjacent_blocks(&ids, down, window, cx);
+    }
+
+    pub(super) fn extend_block_range_to(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.read_only || self.marked.is_some() { return false; }
+        let anchor = self.core.block_sel.map_or(self.core.sel.head.block, |range| range.anchor);
+        if !self.core.select_sibling_range(anchor, id) { return false; }
+        self.menu = None;
+        self.slash = None;
+        self.autoscroll = true;
+        crate::gpui_compat::focus(window, &self.focus, cx);
+        cx.notify();
+        true
     }
 
     fn on_move_block_up(&mut self, _: &k::MoveBlockUp, window: &mut Window, cx: &mut Context<Self>) {
@@ -2761,7 +3036,7 @@ impl Editor {
 
     /// The text position under `p`, and whether it is the end of a wrapped row
     /// (the caret is drawn there rather than at the next row's start).
-    fn pos_at_row(&self, p: Point<Pixels>) -> Option<(Pos, bool)> {
+    pub(super) fn pos_at_row(&self, p: Point<Pixels>) -> Option<(Pos, bool)> {
         let us = self.core.units();
         let atomic = {
             let bb = self.block_bounds.borrow();
@@ -2848,10 +3123,13 @@ impl Editor {
         {
             // Keep the root's focus tracking from taking focus back.
             window.prevent_default();
-            return self.open_equation_editor(Pos::new(pos.block, ix), window, cx);
+            let at = Pos::new(pos.block,ix);
+            #[cfg(target_os = "ios")]
+            if self.select_mobile_inline_object(at,cx) { return; }
+            return self.open_equation_editor(at, window, cx);
         }
         // A plain click opens a link (the caret still lands).
-        if ev.click_count == 1 && !ev.modifiers.shift && self.link_under(ev.position).is_some() {
+        if ev.click_count == 1 && !ev.modifiers.shift && (!cfg!(target_os = "ios") || self.read_only) && self.link_under(ev.position).is_some() {
             self.link_press(pos);
         }
         self.core.clear_block_sel();
@@ -2878,7 +3156,9 @@ impl Editor {
         self.dragging = ev.click_count == 1;
         self.restart_blink(window, cx);
         #[cfg(target_os = "ios")]
-        if !self.read_only { gpui_mobile::show_keyboard(); }
+        if !self.read_only && (pos.block == TITLE || self.core.cell_of(pos.block).is_some() || self.core.kind_of(pos.block).is_some_and(|k| k.has_text())) {
+            gpui_mobile::show_keyboard();
+        }
         cx.notify();
     }
 
@@ -2920,10 +3200,11 @@ impl Editor {
         // Nothing to put a caret in (image, file, divider, ...): the block menu
         // already has 剪切 / 复制 / 删除 and 在下方添加 for those.
         // The title is text too, though no block.
-        if pos.block != TITLE && !self.core.block(pos.block).is_some_and(|b| b.kind.has_text()) {
+        let in_sel = self.core.selection_holds(pos);
+        let in_range = in_sel && self.core.block_sel.is_some_and(|range| range.anchor != range.head);
+        if !in_range && pos.block != TITLE && !self.core.block(pos.block).is_some_and(|b| b.kind.has_text()) {
             return self.open_block_menu(pos.block, false, window, cx);
         }
-        let in_sel = self.core.selection_holds(pos);
         if !in_sel {
             self.core.clear_block_sel();
             self.set_caret(pos, false);

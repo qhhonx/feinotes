@@ -591,8 +591,8 @@ impl Editor {
         };
         let source = anchors.iter().filter(|a| self.anchor_group(a) == Some(group)).find_map(|a| {
             let id = match self.anchor_reveal(a)? {
-                Reveal::Block(id) => id,
-                Reveal::Find(pos) => pos.block,
+                Reveal::Block(id) | Reveal::BoardReturn(id, _) => id,
+                Reveal::Find(pos) | Reveal::Reading(pos, _) => pos.block,
                 Reveal::Caret => return None,
             };
             blocks.get(&id).copied()

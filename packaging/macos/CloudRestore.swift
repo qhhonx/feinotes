@@ -229,8 +229,19 @@ private func restore(_ db: CKDatabase, in zone: CKRecordZone.ID, account: String
     return Reply(path: destination.path, source: snapshot.files.isEmpty ? "empty" : "cloud")
 }
 
+// A separately signed offline editing build has no iCloud container entitlement.
+private var localEditorPreview: Bool {
+    Bundle.main.object(forInfoDictionaryKey: "FeiLocalEditingPreview") as? Bool == true
+}
+
+func feiCloudContainer() throws -> CKContainer {
+    guard !localEditorPreview else { throw RestoreError.invalid("此编辑候选使用本机文档库。") }
+    return CKContainer(identifier: containerID)
+}
+
 private func syncSupport() throws -> URL {
     let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+    if localEditorPreview { return support.appending(path: "Fei Notes Editor Preview") }
     if cloudEnvironment == "Development" && containerID == "iCloud.app.quietmd.cloudlab" {
         return support.appending(path: "Quiet Cloud Library")
     }
@@ -408,7 +419,7 @@ public func quietCloudRestore(_ action: Int32, _ path: UnsafePointer<CChar>?, _ 
                 try manager.createDirectory(at: parent, withIntermediateDirectories: true)
                 try Data().write(to: localChoice, options: .atomic)
             }
-            if action == 5 || action == 9 || ([2, 8, 10].contains(action) && manager.fileExists(atPath: localChoice.path))
+            if action == 5 || action == 9 || ([2, 8, 10].contains(action) && (localEditorPreview || manager.fileExists(atPath: localChoice.path)))
                 || (action == 2 && !manager.fileExists(atPath: parent.appending(path: "active-account").path)) {
                 return encoded(localReply(parent))
             }
@@ -447,7 +458,7 @@ public func quietCloudRestore(_ action: Int32, _ path: UnsafePointer<CChar>?, _ 
             }
             #endif
             let identity = syncParent == nil ? nil : deviceIdentity()
-            let container = CKContainer(identifier: containerID)
+            let container = try feiCloudContainer()
             if action == 11 {
                 let revision = quietCloudAccountRevision()
                 switch try await accountStatus(container, startupTestRoot: input) {

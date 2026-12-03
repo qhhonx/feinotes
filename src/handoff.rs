@@ -26,26 +26,55 @@ enum Revision { Clock(String), Digest(String) }
 pub(crate) struct Anchor { pub pos: Pos, pub row: usize }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EditTool { Shortcuts, Format, Block, BlockFromCaret, PickBlocks, Table, Image, File, Code, Equation, Reminder, Countdown, Button, Link }
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum EditPage {
+    Blocks, TextColors, TextHighlights, Writing, Styles, Paragraph, CellStyle, Structure, CellColors, Types, Alignment, Colors, Fill, Ink, Stroke, Language, Crop,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub(crate) struct EditContext {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub return_input: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<Pos>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocks: Option<crate::editor::core::BlockSel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells: Option<crate::editor::table_ops::CellSel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<EditTool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<EditPage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object: Option<Pos>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Position {
     Reading { anchor: Anchor },
-    Editing { anchor: Anchor },
-    Board { anchor: Anchor, center: [f64; 2], zoom: f64, reading: bool },
+    Editing { anchor: Anchor, #[serde(default, skip_serializing_if = "Option::is_none")] context: Option<EditContext> },
+    Board { anchor: Anchor, center: [f64; 2], zoom: f64, reading: bool, #[serde(default, skip_serializing_if = "Vec::is_empty")] selected: Vec<String> },
 }
 
 impl Position {
-    fn valid(self) -> bool {
+    fn valid(&self) -> bool {
         match self {
-            Self::Board { center, zoom, .. } => center.iter().all(|v| v.abs() <= 1e9) && (0.1..=30.).contains(&zoom),
+            Self::Board { center, zoom, selected, .. } => center.iter().all(|v| v.abs() <= 1e9) && (0.1..=30.).contains(zoom)
+                && selected.len() <= 32 && selected.iter().map(String::len).sum::<usize>() <= 512,
             _ => true,
         }
     }
 
-    fn reading(self) -> bool {
+    fn reading(&self) -> bool {
         matches!(self, Self::Reading { .. } | Self::Board { reading: true, .. })
     }
 
-    fn kind(self) -> &'static std::ffi::CStr {
+    fn kind(&self) -> &'static std::ffi::CStr {
         match self {
             Self::Reading { .. } => c"reading",
             Self::Editing { .. } => c"editing",
@@ -65,7 +94,7 @@ pub(crate) enum CommentView {
     Thread { thread: Uuid, #[serde(skip_serializing_if = "Option::is_none")] anchor: Option<u32> },
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct DisplayedPosition {
     // Keep the location fields in their existing position object. Older
     // clients ignore extra fields here, but reject them on the activity.
@@ -108,7 +137,7 @@ impl Activity {
         if activity.version != 1 || activity.shared_room.as_ref().is_some_and(|scope|
             link.kind != Kind::Shared || scope.validate().is_err() || (!scope.folder && scope.note != link.object.to_string())
         ) { return None; }
-        if activity.position.is_some_and(|position| !position.location.valid()
+        if activity.position.as_ref().is_some_and(|position| !position.location.valid()
             || (position.authors.is_some() && (link.kind != Kind::Shared || !position.location.reading())))
         { return None; }
         if let Some(caret) = &activity.caret { decode_caret(caret)?; }
@@ -159,7 +188,7 @@ fn trace(event: &std::ffi::CStr, detail: &std::ffi::CStr) {
 
 pub(crate) fn enqueue(payload: &str) {
     if let Some(activity) = Activity::decode(payload) {
-        trace(c"received position", activity.position.map_or(c"none", |position| position.location.kind()));
+        trace(c"received position", activity.position.as_ref().map_or(c"none", |position| position.location.kind()));
         INCOMING.with(|incoming| incoming.replace(Some(activity)));
     }
 }
@@ -175,8 +204,8 @@ pub unsafe extern "C" fn fei_handoff_receive(payload: *const std::ffi::c_char) {
 fn publish(next: Option<Activity>) {
     PUBLISHED.with_borrow_mut(|published| {
         if published.as_ref().map(|(activity, _)| activity) != next.as_ref() {
-            let previous = published.as_ref().and_then(|(activity, _)| activity.position).map(|position| position.location.kind());
-            let position = next.as_ref().and_then(|activity| activity.position).map(|position| position.location.kind());
+            let previous = published.as_ref().and_then(|(activity, _)| activity.position.as_ref()).map(|position| position.location.kind());
+            let position = next.as_ref().and_then(|activity| activity.position.as_ref()).map(|position| position.location.kind());
             if let Some(position) = position.filter(|position| Some(*position) != previous) {
                 trace(c"publishing position", position);
             }
@@ -272,8 +301,8 @@ impl Outgoing {
                 .map_or_else(|| Revision::Digest(document_digest(editor_state.handoff_document())), Revision::Clock));
         }
         let position = editor_state.handoff_position(cx);
-        let caret = match (position, self.snapshot.as_ref()) {
-            (Position::Editing { anchor }, Some(doc)) => cloud_sync::handoff_caret(doc, anchor.pos)
+        let caret = match (&position, self.snapshot.as_ref()) {
+            (Position::Editing { anchor, .. }, Some(doc)) => cloud_sync::handoff_caret(doc, anchor.pos)
                 .map(|cursor| URL_SAFE_NO_PAD.encode(cursor.encode())).filter(|cursor| cursor.len() <= MAX_CARET),
             _ => None,
         };
@@ -398,7 +427,11 @@ impl Workspace {
         if editor.core.doc.title.text != "FEI_SHARED_WRITABLE" { return; }
         let Some(block) = editor.core.doc.blocks.iter().find(|block| block.text.text == "共享正文") else { return; };
         let Ok(mut activity) = Outgoing::default().activity(self, cx) else { return; };
-        activity.position = Some(Position::Editing { anchor: Anchor { pos: Pos::new(block.id, "共".len()), row: 1 } }.into());
+        let context = std::env::var_os("FEI_QA_HANDOFF_FORMAT_PANEL").map(|_|EditContext {
+            start:Some(Pos::new(block.id,0)),tool:Some(EditTool::Format),return_input:true,
+            page:std::env::var_os("FEI_QA_HANDOFF_FORMAT_PAGE").map(|_| EditPage::TextHighlights),..Default::default()
+        });
+        activity.position = Some(Position::Editing { anchor: Anchor { pos: Pos::new(block.id, "共".len()), row: 1 }, context }.into());
         activity.caret = None;
         // The offline fixture is already open. Start at the verified shared-room continuation.
         activity.revision = Revision::Digest(document_digest(editor.handoff_document()));
@@ -415,7 +448,7 @@ impl Workspace {
         let saved_reading = self.reading_document(&id);
         let mut activity = Outgoing::default().activity(self, cx).map_err(|_| anyhow::anyhow!("Could not publish the author fixture"))?;
         let expected = if saved_reading { AuthorView::FromReading } else { AuthorView::FromEditing };
-        ensure!(activity.position.is_some_and(|position| position.authors == Some(expected) && position.location.reading()),
+        ensure!(activity.position.as_ref().is_some_and(|position| position.authors == Some(expected) && position.location.reading()),
             "Author display and its prior mode were not published");
         activity.revision = Revision::Digest(document_digest(editor.read(cx).handoff_document()));
         let activity = Activity::decode(&serde_json::to_string(&activity)?).context("Could not receive the author fixture")?;
@@ -598,11 +631,17 @@ impl Workspace {
     fn finish_handoff(&mut self, id: &str, activity: &Activity, window: &mut Window, cx: &mut Context<Self>) {
         let local_edit = self.handoff.local_edit;
         self.handoff = Handoff::default();
-        if let Some(DisplayedPosition { location: mut position, authors, theme, comments, comment_markers_hidden }) = activity.position
+        if let Some(DisplayedPosition { location: mut position, authors, theme, comments, comment_markers_hidden }) = activity.position.clone()
             && !local_edit && !self.unsaved && let Some(editor) = self.editor.clone()
             && editor.read(cx).marked.is_none()
         {
-            if let Position::Editing { anchor } = &mut position
+            // A newer projection may retain a caret through its CRDT cursor.
+            // Only restore structural selections and tools on the exact revision.
+            if let Position::Editing { context, .. } = &mut position
+                && context.is_some() && let Revision::Clock(clock) = &activity.revision
+                && cloud_sync::handoff_version(self.store.root(), id, cx) != decode_clock(clock)
+            { *context = None; }
+            if let Position::Editing { anchor, .. } = &mut position
                 && let Some(cursor) = activity.caret.as_deref().and_then(decode_caret)
                 && let Some(pos) = cloud_sync::resolve_handoff_caret(self.store.root(), id, anchor.pos, &cursor, cx)
             { anchor.pos = pos; }
@@ -613,7 +652,7 @@ impl Workspace {
             let restored = editor.update(cx, |editor, cx| {
                 editor.handoff_theme = theme.filter(|theme| editor.core.doc.theme.is_none() && theme.id() != crate::settings::prefs().theme_id());
                 let style = crate::themes::document_style(editor.displayed_theme());
-                crate::themes::with_style(style, || editor.restore_handoff_position(position, window, cx))
+                crate::themes::with_style(style, || editor.restore_handoff_position(&position, window, cx))
             });
             trace(c"position restored", restored);
             editor.update(cx, |editor, cx| editor.set_comment_markers_visible(!comment_markers_hidden.unwrap_or(false), window, cx));
@@ -621,16 +660,17 @@ impl Workspace {
             if comments_restored { trace(c"comments restored", c"comments"); }
             #[cfg(target_os = "ios")]
             if restored == c"editing" && !comments_restored {
-                self.resume_handoff_input(&editor, window, cx);
+                let context = match position { Position::Editing { context,.. } => context, _ => None };
+                self.resume_handoff_input(&editor,context,window,cx);
             }
-        } else if let Some(position) = activity.position {
+        } else if let Some(position) = &activity.position {
             trace(c"position skipped", position.location.kind());
         }
         cx.notify();
     }
 
     #[cfg(target_os = "ios")]
-    fn resume_handoff_input(&self, editor: &Entity<crate::editor::view::Editor>, window: &mut Window, cx: &mut Context<Self>) {
+    fn resume_handoff_input(&self, editor: &Entity<crate::editor::view::Editor>, context: Option<EditContext>, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(scope) = CString::new(crate::ipad::editor_scope(self)) else { return; };
         let id = self.current.clone();
         let editor_id = editor.entity_id();
@@ -643,12 +683,22 @@ impl Workspace {
                 let done = this.update_in(cx, |ws, window, cx| {
                     if ws.view != View::Doc || ws.current != id || ws.unsaved { return true; }
                     let Some(editor) = ws.editor.as_ref().filter(|editor| editor.entity_id() == editor_id) else { return true; };
-                    let editor = editor.read(cx);
+                    let entity = editor.clone();
+                    let editor = entity.read(cx);
                     if editor.read_only || editor.board_open() || editor.core.sel != selection || editor.marked.is_some() { return true; }
                     if !unsafe { fei_ios_handoff_editor_ready(scope.as_ptr()) } { return false; }
                     let focus = editor.focus_handle(cx);
                     crate::gpui_compat::focus(window, &focus, cx);
-                    gpui_mobile::show_keyboard();
+                    if let Some(context) = context && context.tool.is_some() {
+                        unsafe extern "C" { fn fei_ios_handoff_panel_return(enabled: bool, page: *const std::ffi::c_char); }
+                        let page = context.page.and_then(|page| serde_json::to_value(page).ok())
+                            .and_then(|value| CString::new(value.as_str()?).ok());
+                        unsafe { fei_ios_handoff_panel_return(context.return_input, page.as_ref().map_or(std::ptr::null(),|s|s.as_ptr())); }
+                        entity.update(cx, |ed,cx| ed.restore_edit_tool(context,window,cx));
+                        unsafe { fei_ios_handoff_panel_return(false, std::ptr::null()); }
+                    } else if context.is_none_or(|context| context.blocks.is_none() && context.cells.is_none()) {
+                        gpui_mobile::show_keyboard();
+                    }
                     trace(c"input activated", c"editing");
                     true
                 }).unwrap_or(true);
@@ -745,12 +795,12 @@ mod tests {
         let saved = loro::LoroDoc::new();
         saved.get_text("test").insert(0, "已保存").unwrap();
         let mut activity = activity(Revision::Clock(URL_SAFE_NO_PAD.encode(saved.state_vv().encode())),
-            Position::Board { anchor, center: [100., -50.], zoom: 1.5, reading: true });
+            Position::Board { anchor, center: [100., -50.], zoom: 1.5, reading: true, selected: vec![] });
         let encode = |activity: &Activity| serde_json::to_string(activity).unwrap();
         assert_eq!(Activity::decode(&encode(&activity)), Some(activity.clone()));
-        activity.position = Some(Position::Board { anchor, center: [0.; 2], zoom: 0., reading: false }.into());
+        activity.position = Some(Position::Board { anchor, center: [0.; 2], zoom: 0., reading: false, selected: vec![] }.into());
         assert_eq!(Activity::decode(&encode(&activity)), None);
-        activity.position = Some(Position::Editing { anchor }.into());
+        activity.position = Some(Position::Editing { anchor, context: None }.into());
         activity.revision = Revision::Clock("not-an-encoded-clock".into());
         assert_eq!(Activity::decode(&encode(&activity)), None);
         assert_eq!(Activity::decode(&"a".repeat(MAX_PAYLOAD + 1)), None);
@@ -760,11 +810,11 @@ mod tests {
     fn shared_authors_keep_the_legacy_reading_anchor_and_round_trip_the_prior_mode() {
         let anchor = Anchor { pos: Pos::new(TITLE, 0), row: 3 };
         let reading = Position::Reading { anchor };
-        let mut packet = activity(Revision::Digest(document_digest(&Document::default())), reading);
+        let mut packet = activity(Revision::Digest(document_digest(&Document::default())), reading.clone());
         let link = Link::parse(&packet.document).unwrap();
         packet.document = Link { kind: Kind::Shared, ..link }.url();
         let legacy = serde_json::to_value(&packet).unwrap();
-        assert_eq!(legacy["position"], serde_json::to_value(reading).unwrap());
+        assert_eq!(legacy["position"], serde_json::to_value(&reading).unwrap());
         assert_eq!(Activity::decode(&legacy.to_string()), Some(packet.clone()));
 
         for mode in [AuthorView::FromEditing, AuthorView::FromReading] {
@@ -780,14 +830,14 @@ mod tests {
         packet.document = link.url();
         assert!(Activity::decode(&serde_json::to_string(&packet).unwrap()).is_none());
         packet.document = Link { kind: Kind::Shared, ..link }.url();
-        packet.position.as_mut().unwrap().location = Position::Editing { anchor };
+        packet.position.as_mut().unwrap().location = Position::Editing { anchor,context:None };
         assert!(Activity::decode(&serde_json::to_string(&packet).unwrap()).is_none());
     }
 
     #[test]
     fn document_theme_is_optional_for_legacy_handoff() {
-        let location = Position::Editing { anchor: Anchor { pos: Pos::new(TITLE, 0), row: 0 } };
-        let mut packet = activity(Revision::Digest(document_digest(&Document::default())), location);
+        let location = Position::Editing { anchor: Anchor { pos: Pos::new(TITLE, 0), row: 0 },context:None };
+        let mut packet = activity(Revision::Digest(document_digest(&Document::default())), location.clone());
         let legacy = serde_json::to_string(&packet).unwrap();
         assert_eq!(Activity::decode(&legacy).unwrap().position.unwrap().theme, None);
         packet.position.as_mut().unwrap().theme = Some(crate::model::DocumentTheme::Notion);
@@ -799,7 +849,7 @@ mod tests {
     #[test]
     fn comments_keep_the_legacy_position_and_send_only_the_thread_identifier() {
         let position = Position::Reading { anchor: Anchor { pos: Pos::new(TITLE, 0), row: 0 } };
-        let mut packet = activity(Revision::Digest(document_digest(&Document::default())), position);
+        let mut packet = activity(Revision::Digest(document_digest(&Document::default())), position.clone());
         let legacy = serde_json::to_value(&packet).unwrap();
         let thread = Uuid::new_v4();
         for comments in [CommentView::Thread { thread, anchor: Some(2) }, CommentView::List { thread: Some(thread), resolved: true },
@@ -821,6 +871,33 @@ mod tests {
     }
 
     #[test]
+    fn editing_context_round_trips_without_breaking_caret_only_receivers() {
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum LegacyPosition { Editing { anchor: Anchor } }
+        let anchor = Anchor { pos: Pos::new(TITLE, 3), row: 0 };
+        use super::{EditPage,EditTool};
+        for (tool,page) in [
+            (EditTool::Format,EditPage::TextHighlights),
+            (EditTool::Table,EditPage::CellStyle),
+            (EditTool::Table,EditPage::Structure),
+            (EditTool::Block,EditPage::Stroke),
+            (EditTool::Code,EditPage::Language),
+            (EditTool::Image,EditPage::Crop),
+        ] {
+            let context = super::EditContext { start: Some(Pos::new(TITLE, 0)), return_input: true,
+                tool: Some(tool), page: Some(page), ..Default::default() };
+            let position = Position::Editing { anchor, context: Some(context) };
+            let encoded = serde_json::to_value(&position).unwrap();
+            let LegacyPosition::Editing { anchor: legacy } = serde_json::from_value(encoded.clone()).unwrap();
+            assert_eq!(legacy, anchor);
+            assert_eq!(serde_json::from_value::<Position>(encoded).unwrap(), position);
+        }
+        let old = serde_json::json!({"kind":"editing","anchor":anchor});
+        assert_eq!(serde_json::from_value::<Position>(old).unwrap(), Position::Editing { anchor, context: None });
+    }
+
+    #[test]
     fn an_unsaved_revision_can_be_recognized_after_projection() {
         let mut document = Document::default();
         let before = document_digest(&document);
@@ -838,7 +915,7 @@ mod tests {
     #[test]
     fn a_shared_room_hint_must_belong_to_the_requested_object() {
         let position = Position::Reading { anchor: Anchor { pos: Pos::new(TITLE, 0), row: 0 } };
-        let mut packet = activity(Revision::Digest(document_digest(&Document::default())), position);
+        let mut packet = activity(Revision::Digest(document_digest(&Document::default())), position.clone());
         let root = Uuid::new_v4();
         let room = crate::cloud_sync::shared::Room {
             scope: crate::cloud_sync::shared::Scope { note: root.to_string(), owner: Some("_fixture".into()), folder: false },

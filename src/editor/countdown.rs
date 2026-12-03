@@ -99,6 +99,7 @@ pub(super) enum Drop {
 }
 
 pub(super) struct Dialog {
+    insertion: Option<super::core::ObjectInsertTarget>,
     block: BlockId,
     by_date: bool,
     notify: bool,
@@ -462,8 +463,22 @@ impl Editor {
 
     // ---- 倒计时设置
 
+    #[cfg(any(target_os = "ios", all(target_os = "macos",feature = "cloudkit-sync")))]
+    pub(super) fn inspected_countdown(&self) -> Option<BlockId> {
+        self.cd.dialog.as_ref().filter(|d| d.insertion.is_none()).map(|d| d.block)
+    }
+
     pub(super) fn open_countdown(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(BlockKind::Countdown(c)) = self.core.block(id).map(|b| b.kind.clone()) else { return };
+        self.begin_countdown(id,c,None,window,cx);
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(super) fn draft_new_countdown(&mut self,target: super::core::ObjectInsertTarget,window: &mut Window,cx: &mut Context<Self>) {
+        self.begin_countdown(self.core.sel.head.block,Countdown::default(),Some(target),window,cx);
+    }
+
+    fn begin_countdown(&mut self,id: BlockId,c: Countdown,insertion: Option<super::core::ObjectInsertTarget>,window: &mut Window,cx: &mut Context<Self>) {
         let (y, m, d, h, mi) = crate::time::civil(crate::time::now_ms() / 1000);
         let date = parse_date(&c.date).unwrap_or((y, m, d));
         let time = parse_time(&c.time).unwrap_or((h, mi));
@@ -474,7 +489,7 @@ impl Editor {
         self.slash = None;
         self.cd.palette = None;
         self.cd.palette_in = [false; 2];
-        self.cd.dialog = Some(Dialog { block: id, by_date: c.by_date, notify: c.notify, date, time, month: (date.0, date.1), drop: None,
+        self.cd.dialog = Some(Dialog { block: id, insertion, by_date: c.by_date, notify: c.notify, date, time, month: (date.0, date.1), drop: None,
             #[cfg(target_os = "ios")] native_error: None, #[cfg(target_os = "ios")] native_color: None, #[cfg(target_os = "ios")] native_time_edited: false });
         self.cd_set_mode(c.by_date, cx);
         #[cfg(target_os = "ios")]
@@ -553,17 +568,27 @@ impl Editor {
         } else {
             f64::from(dhms[0]) * 86_400. + f64::from(dhms[1]) * 3600. + f64::from(dhms[2]) * 60. + f64::from(dhms[3]) + 1.
         };
-        let (id, by_date, notify) = (d.block, d.by_date, d.notify);
-        self.core.checkpoint(super::core::EditKind::Other);
-        if let Some(BlockKind::Countdown(c)) = self.core.block_mut(id).map(|b| &mut b.kind) {
-            c.duration = duration;
-            c.start = now;
-            c.notify = notify;
-            c.by_date = by_date;
-            c.dhms = dhms;
-            c.date = format!("{y:04}-{m:02}-{dd:02}");
-            c.time = format!("{h:02}:{mi:02}");
-        }
+        let existing_id = d.block;
+        let mut timer = if d.insertion.is_some() { Countdown::default() } else {
+            let Some(BlockKind::Countdown(current)) = self.core.kind_of(existing_id) else { return };
+            current.clone()
+        };
+        timer.duration = duration;
+        timer.start = now;
+        timer.notify = d.notify;
+        timer.by_date = d.by_date;
+        timer.dhms = dhms;
+        timer.date = format!("{y:04}-{m:02}-{dd:02}");
+        timer.time = format!("{h:02}:{mi:02}");
+        #[cfg(target_os = "ios")]
+        if let Some(color) = &d.native_color { timer.color = color.clone(); }
+        let id = if let Some(target) = d.insertion {
+            self.core.commit_countdown_insert(target,timer)
+        } else {
+            self.core.checkpoint(super::core::EditKind::Other);
+            if let Some(block) = self.core.block_mut(existing_id) { block.kind = BlockKind::Countdown(timer); }
+            existing_id
+        };
         self.cd.last.remove(&id);
         self.close_countdown(window, cx);
         self.changed_preserving_viewport(window, cx);
@@ -964,7 +989,11 @@ impl Editor {
         use crate::settings::tr;
         use serde_json::json;
         let d = self.cd.dialog.as_ref()?;
-        let Some(BlockKind::Countdown(current)) = self.core.kind_of(d.block) else { return None };
+        let defaults = Countdown::default();
+        let current = if d.insertion.is_some() { &defaults } else {
+            let BlockKind::Countdown(current) = self.core.kind_of(d.block)? else { return None };
+            current
+        };
         let mut mode = field("mode",tr("倒计时方式","Countdown mode"),"choice",if d.by_date { "date" } else { "duration" });
         mode["options"] = json!([{"value":"duration","title":tr("输入倒计时时长","Duration")},{"value":"date","title":tr("选择具体日期","End date")}]);
         let mut fields = vec![mode];
@@ -987,24 +1016,49 @@ impl Editor {
         Some(json!({"kind":"countdown","title":tr("倒计时设置","Countdown settings"),"live":false,"fields":fields,"error":d.native_error.map(crate::settings::text)}))
     }
 
+
+    pub(crate) fn mobile_timer_preset(&mut self, target: &str, minutes: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mobile_context_object().as_deref() != Some(target) || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+        let Some(id) = target.strip_prefix("countdown:").and_then(|s|s.strip_suffix(":0")).and_then(|s|s.parse::<u64>().ok()).map(BlockId) else { return };
+        if !matches!(self.core.kind_of(id),Some(BlockKind::Countdown(_))) { return; }
+        self.core.checkpoint(super::core::EditKind::Other);
+        if let Some(BlockKind::Countdown(timer)) = self.core.block_mut(id).map(|b|&mut b.kind) {
+            timer.by_date = false;
+            timer.dhms = [0,0,minutes,0];
+            timer.duration = f64::from(minutes)*60. + 1.;
+            timer.start = crate::time::now_ms();
+        }
+        self.cd.last.remove(&id);
+        self.changed_preserving_viewport(window,cx);
+    }
+
+    #[cfg(target_os = "ios")]
     pub(super) fn mobile_countdown_event(&mut self, action: &str, edit: Option<(&str,&str)>, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             "object-close"=>self.close_countdown(window,cx),
             "object-submit"=>{
-                let color = self.cd.dialog.as_ref().and_then(|d|d.native_color.clone().map(|color|(d.block,color)));
-                if self.cd.dialog.as_ref().is_some_and(|d|!d.native_time_edited) && let Some((id,color)) = color {
+                if let Some(d) = self.cd.dialog.as_ref() && d.insertion.is_none() && !d.native_time_edited {
+                    let (id,notify,color) = (d.block,d.notify,d.native_color.clone());
                     self.close_countdown(window,cx);
-                    self.set_countdown_color(id,&color,window,cx);
+                    let Some(BlockKind::Countdown(current)) = self.core.kind_of(id) else { return };
+                    let color = color.unwrap_or_else(||current.color.clone());
+                    if current.notify != notify || current.color != color {
+                        self.core.checkpoint(super::core::EditKind::Other);
+                        if let Some(BlockKind::Countdown(timer)) = self.core.block_mut(id).map(|b| &mut b.kind) {
+                            timer.notify = notify;
+                            timer.color = color;
+                        }
+                        self.changed_preserving_viewport(window,cx);
+                    }
                     return;
                 }
                 self.confirm_countdown(window,cx);
-                if self.cd.dialog.is_none() && let Some((id,color)) = color { self.set_countdown_color(id,&color,window,cx); }
             }
             "object-edit"=>{
                 let Some((key,value)) = edit else { return };
                 if let Some(d) = &mut self.cd.dialog {
                     d.native_error = None;
-                    if matches!(key,"mode"|"notify"|"end"|"days"|"hours"|"minutes"|"seconds") { d.native_time_edited = true; }
+                    if matches!(key,"mode"|"end"|"days"|"hours"|"minutes"|"seconds") { d.native_time_edited = true; }
                 }
                 match key {
                     "mode" if value == "date" || value == "duration"=>self.cd_set_mode(value == "date",cx),

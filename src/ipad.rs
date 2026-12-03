@@ -90,7 +90,8 @@ fn open_editor(cx: &mut App) -> anyhow::Result<()> {
         let samples = path.join("samples");
         let assets = crate::store::Store::assets_in(store.root());
         std::fs::create_dir_all(&assets)?;
-        for name in ["image.png","two-pages.pdf","audio-15s.wav","video-15s.mp4","file.txt"] {
+        const QA_ASSETS: &[&str] = &["image.png","canopy.jpg","two-pages.pdf","audio-15s.wav","video-15s.mp4","file.txt","riverside-supplies-v7.sqlite"];
+        for &name in QA_ASSETS {
             let source = samples.join(name);
             if source.is_file() { std::fs::copy(source,assets.join(format!("qa45-{name}")))?; }
         }
@@ -106,7 +107,7 @@ fn open_editor(cx: &mut App) -> anyhow::Result<()> {
             }
             if path.extension().and_then(|v| v.to_str()) != Some("xml") { continue; }
             let mut xml = std::fs::read_to_string(path)?;
-            for name in ["image.png","two-pages.pdf","audio-15s.wav","video-15s.mp4","file.txt"] {
+            for &name in QA_ASSETS {
                 xml = xml.replace(&format!("@{name}@"),&crate::store::asset_source_in(store.root(),&assets.join(format!("qa45-{name}"))));
             }
             let doc = crate::docxml::parse(&xml)?;
@@ -317,8 +318,12 @@ struct NavigationState {
     shared_opening:Option<crate::sharing::mobile::NativeSharedOpening>,
     slash_available:bool,
     slash_open:bool,
+    can_undo:bool,
+    slash_row:Option<serde_json::Value>,
     comments_available:bool,
-    editor_scope:String, reading:bool, write_allowed:bool, find_active:bool, board_open:bool, standalone_board_open:bool,
+    inline_format:Option<serde_json::Value>,
+    composing_text:bool,
+    editor_scope:String, reading:bool, write_allowed:bool, find_active:bool, board_open:bool, table_open:bool, standalone_board_open:bool,
     listing:Option<NativeListing>,
     information:Option<crate::docinfo::NativeInformation>,
     can_reorder:bool,
@@ -341,8 +346,15 @@ struct NavigationState {
     can_create: bool,
     can_edit: bool,
     table_active: bool,
+    image_target: Option<String>,
+    image_croppable: bool,
+    existing_link: bool,
+    context_object: Option<String>,
+    enclosing_container: Option<String>,
+    object_shortcut_state: Option<serde_json::Value>,
     block_actions: bool,
     block_selected: bool,
+    block_range: Option<editor::block_mobile::MobileBlockRange>,
     has_code: bool,
     confirmation: Option<NativeConfirmation>,
     appearance: String,
@@ -373,6 +385,7 @@ struct NavigationEnvelope<'a> { revision: u64, #[serde(flatten)] state: &'a Navi
 
 unsafe extern "C" {
     pub(crate) fn fei_ios_is_phone() -> bool;
+    pub(crate) fn fei_ios_supports_workspace_browser() -> bool;
 }
 
 unsafe extern "C" { fn fei_ios_navigation_changed(json: *const c_char); }
@@ -545,7 +558,17 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
         ("attachments",tr("图片和附件","Images and attachments")),
         ("remove-personal-folder",tr("移除分类并保留文档","Remove folder, keep items")),("accept-invitation",tr("接受邀请","Accept invitation")),("delete-shared",tr("删除共享文档","Delete shared document")),("leave-shared",tr("离开共享","Leave share")),
         ("undo",tr("撤销","Undo")),("redo",tr("重做","Redo")),
-        ("format-text",tr("文字样式","Text style")),("format-block",tr("段落类型","Block type")),("block-actions",tr("块操作","Block actions")),
+        ("format-text",tr("文字样式","Text style")),("format-block",tr("段落类型","Block type")),("format-more",tr("完整格式","All formatting")),("block-actions",tr("块操作","Block actions")),
+        ("append-row",tr("在下方插入行","Insert row below")),("append-column",tr("在右侧插入列","Insert column right")),
+        ("edit-board",tr("编辑画板","Edit board")),("copy-code",tr("复制代码","Copy code")),("wrap-code",tr("自动换行","Wrap lines")),("fold-code",tr("折叠代码","Fold code")),("expand-code",tr("展开代码","Expand code")),("export-file",tr("导出附件","Export attachment")),("open-preview",tr("打开附件预览","Open attachment preview")),
+        ("open-linked-page",tr("打开链接","Open link")),("timer-minutes",tr("%d 分钟","%d min")),("edit-link",tr("编辑链接文字与地址","Edit link text and URL")),
+        ("photo",tr("照片","Photos")),("attachment",tr("附件","Attachment")),("image-adjust",tr("调整图片","Adjust image")),("image-crop",tr("裁剪","Crop")),("select-current-block",tr("选择整块","Select block")),("object-tools",tr("对象设置","Object settings")),
+        ("select-blocks",tr("选择整块","Select blocks")),
+        ("block-first",tr("点选第一个块","Tap the first block")),
+        ("block-last",tr("点选最后一个块","Tap the last block")),
+        ("block-count",tr("已选择 %d 个块","%d blocks selected")),
+        ("block-move-up",tr("上移选中块","Move selected blocks up")),
+        ("block-move-down",tr("下移选中块","Move selected blocks down")),
         ("restore",tr("恢复","Restore")),("purge",tr("彻底删除","Delete permanently")),
         ("restore-folder",tr("恢复文件夹","Restore folder")),("purge-folder",tr("彻底删除文件夹","Delete folder permanently")),
         ("trash-document-kind",tr("文档","Document")),("trash-folder-kind",tr("文件夹","Folder")),
@@ -664,6 +687,8 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
             unread_update:workspace.home.tab == crate::home::HomeTab::Shared && workspace.shared_document_unread(&entry.id,cx),
         }).collect() } },
     });
+    let context_object = workspace.editor.as_ref().and_then(|ed|ed.read(cx).mobile_context_object());
+    let object_shortcut_state = context_object.as_deref().and_then(|key|workspace.editor.as_ref()?.read(cx).mobile_object_shortcut_state(key));
     let block_target = workspace.editor.as_ref().and_then(|ed|ed.read(cx).mobile_block_toolbar_target());
     let document_needs_attention = workspace.has_conflict_banner(cx);
     let mut state = NavigationState {
@@ -677,17 +702,29 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
         conflict_review: document_needs_attention && workspace.conflict_review.is_some(),
         #[cfg(feature = "mobile-qa")]
         qa:workspace.editor.as_ref().map(|ed| { let ed=ed.read(cx);serde_json::json!({"draft":workspace.draft.is_some(),"generation":ed.core.generation,"title":ed.core.doc.title.text,"body":ed.core.doc.plain_text(),"selection":ed.core.sel,"scroll":ed.mobile_scroll_probe(),"board":ed.mobile_board_probe()}) }),
+        can_undo:workspace.editor.as_ref().is_some_and(|ed| ed.read(cx).core.can_undo()),
+        slash_row:workspace.editor.as_ref().and_then(|e|e.read(cx).mobile_slash_row()),
         slash_open:workspace.editor.as_ref().is_some_and(|ed|ed.read(cx).slash.is_some()),
         comments_available:workspace.editor.as_ref().is_some_and(|ed|ed.read(cx).comments_available()),
+        inline_format:workspace.editor.as_ref().and_then(|ed|ed.read(cx).inline_format_state()),
+        composing_text:workspace.editor.as_ref().is_some_and(|ed|ed.read(cx).composing()),
         browser:crate::ipad_browser::project(workspace,cx),settings:workspace.native_settings(cx),local_history,sharing_title,folder_access:shared_folder,shared_opening,slash_available:workspace.editor.as_ref().is_some_and(|ed|ed.read(cx).mobile_slash_available()),editor_scope:editor_scope(workspace),reading:workspace.reading(),write_allowed:crate::cloud_sync::shared::can_edit_in(workspace.store.root(),cx),find_active:workspace.editor.as_ref().is_some_and(|ed|ed.read(cx).find.is_some()),listing, information:workspace.native_document_information(),can_reorder:workspace.mobile_can_reorder(cx),reorder:workspace.mobile_reorder_request(cx),cloud_history:crate::cloud_sync::history_available(workspace.store.root(),cx),routes,kind:kind.into(),title,labels,items,
         has_code: workspace.editor.as_ref().is_some_and(|ed| ed.read(cx).has_code_blocks()),
+        table_open: kind == "note" && workspace.editor.as_ref().is_some_and(|ed| ed.read(cx).table_block_open()),
         board_open: kind == "note" && workspace.editor.as_ref().is_some_and(|ed| ed.read(cx).board_open()),
         standalone_board_open: kind == "note" && workspace.editor.as_ref().is_some_and(|ed| {
             let editor = ed.read(cx);
             editor.board_open() && !editor.board_block_open()
         }),
         table_active: workspace.editor.as_ref().is_some_and(|ed| ed.read(cx).mobile_table_target().is_some()),
+        image_croppable: workspace.editor.as_ref().is_some_and(|ed|ed.read(cx).can_crop_mobile_image()),
+        existing_link: workspace.editor.as_ref().is_some_and(|ed|ed.read(cx).mobile_existing_link().is_some()),
+        context_object, enclosing_container: workspace.editor.as_ref().and_then(|ed|ed.read(cx).mobile_enclosing_container()), object_shortcut_state,
+        image_target: workspace.editor.as_ref().and_then(|ed| ed.read(cx).mobile_image_target()).map(|id| id.0.to_string()),
         block_actions: block_target.is_some(), block_selected: block_target.is_some_and(|(_,selected)|selected),
+        block_range: if kind == "note" && crate::cloud_sync::shared::can_edit_in(workspace.store.root(),cx) {
+            workspace.editor.as_ref().and_then(|ed| ed.read(cx).mobile_block_range())
+        } else { None },
         current: workspace.current.clone(), busy: workspace.library_switching || workspace.store.file_task_busy() || workspace.file_history.busy || workspace.sharing_busy(), cloud_active: has_cloud(), cloud_start_pending: crate::ipad_session::resuming(), shared_session: workspace.is_shared(), can_create: !workspace.is_shared() || workspace.can_create_in_shared_folder(workspace.creation_parent().as_deref(),cx),
         document_shared: kind == "note" && (workspace.is_shared() || workspace.current.as_ref().is_some_and(|id|
             workspace.entries.iter().any(|entry| &entry.id == id && workspace.published_document_share(entry, cx)))),
@@ -720,16 +757,25 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
 /// after all back actions so queued snapshots from the old route stay stale.
 #[unsafe(no_mangle)]
 pub extern "C" fn fei_ios_publish_navigation_after_pop() -> u64 {
+    refresh_navigation(true);
+    NAVIGATION.with(|published| published.borrow().revision)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fei_ios_refresh_workspace_browser() {
+    refresh_navigation(false);
+}
+
+fn refresh_navigation(force: bool) {
     APPLICATION.with(|slot| {
         if let Some(app) = slot.borrow().as_ref() {
             app.update(|cx| {
                 for handle in cx.windows().into_iter().filter_map(|window| window.downcast::<crate::app::Workspace>()) {
-                    let _ = handle.update(cx, |workspace, _, cx| publish_navigation_state(workspace, cx, true));
+                    let _ = handle.update(cx, |workspace, _, cx| publish_navigation_state(workspace, cx, force));
                 }
             });
         }
     });
-    NAVIGATION.with(|published| published.borrow().revision)
 }
 
 #[derive(serde::Deserialize)]
@@ -745,6 +791,28 @@ pub extern "C" fn fei_ios_document_scroll_at(x: f32, y: f32) -> bool {
                     .unwrap_or(false)
             })
         }))
+    })
+}
+
+/// Writes a frame-synchronous probe for isolated window-continuity UI tests.
+#[cfg(feature = "mobile-qa")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fei_ios_qa_viewport(out: *mut u8, capacity: usize) -> usize {
+    if out.is_null() { return 0; }
+    APPLICATION.with(|slot| {
+        let slot = slot.borrow();
+        let Some(app) = slot.as_ref() else { return 0; };
+        app.update(|cx| {
+            let Some(root) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) else { return 0; };
+            root.update(cx, |workspace, _, cx| {
+                let Some(editor) = workspace.editor.as_ref().map(|ed| ed.read(cx)) else { return 0; };
+                let probe = editor.mobile_board_viewport_probe(cx).unwrap_or_else(|| editor.mobile_document_viewport_probe());
+                let Ok(bytes) = serde_json::to_vec(&probe) else { return 0; };
+                if bytes.len() > capacity { return 0; }
+                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()); }
+                bytes.len()
+            }).unwrap_or(0)
+        })
     })
 }
 
@@ -994,6 +1062,20 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                                 editor.update(cx,|ed,cx| ed.mobile_outline_action(serial,name,cx));
                             }
                         }
+                        "mobile-choose-slash" if workspace.view == crate::app::View::Doc && workspace.history.is_none()
+                            && !workspace.library_switching && workspace.confirm.is_none() && id == workspace.current
+                            && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => {
+                            if let (Some(token),Some(editor)) = (command.value.as_deref(),workspace.editor.as_ref()) {
+                                editor.update(cx,|ed,cx| ed.mobile_choose_slash(token,window,cx));
+                            }
+                        }
+                        "inline-format-action" if workspace.view == crate::app::View::Doc && workspace.history.is_none()
+                            && !workspace.library_switching && workspace.confirm.is_none() && id == workspace.current
+                            && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => {
+                            if let (Some(name),Some(editor)) = (command.value.as_deref(),workspace.editor.as_ref()) {
+                                editor.update(cx,|ed,cx| ed.apply_inline_format(name,window,cx));
+                            }
+                        }
                         "format-menu" => {
                             if let Some(editor) = &workspace.editor { editor.update(cx,|ed,cx| ed.present_format_controls(command.value.as_deref(),cx)); }
                         }
@@ -1002,14 +1084,50 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                                 editor.update(cx,|ed,cx| ed.mobile_format_action(serial,name,window,cx));
                             }
                         }
+                        "block-cancel" => {
+                            if let (Some(serial),Some(editor)) = (command.selection_serial,workspace.editor.as_ref()) {
+                                editor.update(cx,|ed,cx| ed.cancel_mobile_block_controls(serial,cx));
+                            }
+                        }
                         "block-action" => {
                             if workspace.view == crate::app::View::Doc && workspace.history.is_none() && !workspace.library_switching
                                 && let (Some(serial),Some(name),Some(editor)) = (command.selection_serial,command.value.as_deref(),workspace.editor.as_ref()) {
                                 editor.update(cx,|ed,cx| ed.mobile_block_action(serial,name,window,cx));
                             }
                         }
+                        "object-shortcut" if command.id == workspace.current && workspace.view == crate::app::View::Doc && workspace.history.is_none()
+                            && !workspace.library_switching && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => {
+                            if let Some(editor) = &workspace.editor { editor.update(cx,|ed,cx|ed.mobile_object_shortcut(command.value.as_deref(),window,cx)); }
+                        }
+                        "countdown-preset" if command.id == workspace.current && workspace.view == crate::app::View::Doc && workspace.history.is_none()
+                            && !workspace.library_switching && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => {
+                            if let Some((minutes,target)) = command.value.as_deref().and_then(|v|v.split_once('|'))
+                                && let Some(minutes) = minutes.parse::<u32>().ok().filter(|m|[5,15,30].contains(m))
+                                && let Some(editor) = &workspace.editor {
+                                editor.update(cx,|ed,cx|ed.mobile_timer_preset(target,minutes,window,cx));
+                            }
+                        }
+                        "context-object" if command.id == workspace.current && workspace.view == crate::app::View::Doc && workspace.history.is_none() && !workspace.library_switching
+                            && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => {
+                            if let Some(editor) = &workspace.editor { editor.update(cx,|ed,cx| ed.open_context_object(command.value.as_deref(),window,cx)); }
+                        }
+                        "image-menu" | "image-crop" if workspace.view == crate::app::View::Doc && workspace.history.is_none()
+                            && !workspace.library_switching && command.id == workspace.current
+                            && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => {
+                            let target = command.value.as_deref().and_then(|v| v.parse::<u64>().ok());
+                            if let Some(editor) = &workspace.editor { editor.update(cx,|ed,cx| {
+                                if let Some(id) = ed.mobile_image_target().filter(|id| Some(id.0) == target) {
+                                    if command.action == "image-crop" { ed.open_mobile_crop(id,window,cx); } else { ed.open_native_image(id,window,cx); }
+                                }
+                            }); }
+                        }
                         "table-menu" => {
                             if let Some(editor) = &workspace.editor { editor.update(cx,|ed,cx| ed.present_table_controls(cx)); }
+                        }
+                        "table-close" => {
+                            if let (Some(serial),Some(editor)) = (command.selection_serial,workspace.editor.as_ref()) {
+                                editor.update(cx,|ed,_| ed.close_table_controls(serial));
+                            }
                         }
                         "table-action" => {
                             if let (Some(serial),Some(name),Some(editor)) = (command.selection_serial,command.value.as_deref(),workspace.editor.as_ref()) {
@@ -1333,6 +1451,12 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                         }
                         "toolbar-command" => {
                             if workspace.library_switching || workspace.view != crate::app::View::Doc || id != workspace.current || command.scope.as_deref() != Some(editor_scope(workspace).as_str()) { return; }
+                            if let Some(editor) = workspace.editor.as_ref().filter(|ed| ed.read(cx).table_block_open()) {
+                                if command.value.as_deref() == Some("database-close") {
+                                    editor.update(cx, |ed, cx| ed.close_open_table(window,cx));
+                                }
+                                return;
+                            }
                             if let Some(editor) = workspace.editor.as_ref().filter(|ed| ed.read(cx).board_open()) {
                                 if command.value.as_deref() == Some("board-close") { editor.update(cx, |ed, cx| ed.close_mobile_board(window,cx)); }
                                 return;
@@ -1341,7 +1465,7 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                                 && workspace.editor.as_ref().is_none_or(|ed| ed.read(cx).read_only) { return; }
                             match command.value.as_deref() {
                                 Some("done") => {
-                                    if let Some(editor) = &workspace.editor { editor.update(cx,|ed,cx|{ ed.cancel_background_composition(cx); ed.core.clear_block_sel(); ed.hover = None; ed.dismiss_mobile_format(cx); }); }
+                                    if let Some(editor) = &workspace.editor { editor.update(cx,|ed,cx|{ ed.cancel_background_composition(cx); ed.finish_mobile_block_picking(cx); ed.core.clear_block_sel(); ed.hover = None; ed.dismiss_mobile_format(cx); }); }
                                     workspace.flush(cx);
                                     ffi::gpui_ios_hide_keyboard(ffi::gpui_ios_get_window());
                                 }
@@ -1356,9 +1480,22 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                                     }
                                 }
                                 Some("keyboard") if crate::cloud_sync::shared::can_edit_in(workspace.store.root(),cx) => {
-                                    if let Some(editor) = &workspace.editor { if !editor.read(cx).read_only { crate::gpui_compat::focus(window,&editor.read(cx).focus_handle(cx),cx); gpui_mobile::show_keyboard(); } }
+                                    if let Some(editor) = &workspace.editor {
+                                        editor.update(cx,|ed,cx| {
+                                            if !ed.read_only {
+                                                ed.finish_mobile_block_picking(cx);
+                                                ed.core.clear_block_sel();
+                                                crate::gpui_compat::focus(window,&ed.focus_handle(cx),cx);
+                                                gpui_mobile::show_keyboard();
+                                                cx.notify();
+                                            }
+                                        });
+                                    }
                                 }
                                 Some("undo" | "redo" | "bullet" | "todo" | "table") => { if let Some(value) = &command.value { dispatch_editor(workspace,value,window,cx); } }
+                                Some(key @ ("insert-table-row" | "insert-table-column" | "open-linked-page" | "edit-link" | "insert-photo" | "insert-file" | "insert-link" | "insert-checklist" | "insert-code")) => {
+                                    if let Some(editor) = &workspace.editor { editor.update(cx,|ed,cx|ed.mobile_quick_insert(key,window,cx)); }
+                                }
                                 Some("table-tools") => {
                                     if let Some(editor) = &workspace.editor { editor.update(cx,|ed,cx| ed.present_table_controls(cx)); }
                                 }
@@ -1366,6 +1503,29 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                                     if let Some(editor) = &workspace.editor {
                                         crate::gpui_compat::focus(window,&editor.read(cx).focus_handle(cx),cx);
                                         editor.update(cx,|ed,cx| ed.toggle_mobile_slash_menu(cx));
+                                    }
+                                }
+                                Some("select-word") if workspace.history.is_none() => {
+                                    if let Some(editor) = &workspace.editor { editor.update(cx,|ed,cx| ed.select_word_at_caret(window,cx)); }
+                                }
+                                Some("select-blocks" | "select-current-block" | "block-range-up" | "block-range-down" | "finish-block-range") if workspace.history.is_none() => {
+                                    if let Some(editor) = &workspace.editor {
+                                        editor.update(cx, |ed,cx| match command.value.as_deref() {
+                                            Some("select-current-block") => {
+                                                if let Some((id,_)) = ed.mobile_block_target() {
+                                                    ed.begin_mobile_block_picking(Some(id),cx);
+                                                    ffi::gpui_ios_hide_keyboard(ffi::gpui_ios_get_window());
+                                                }
+                                            }
+                                            Some("select-blocks") => {
+                                                ed.begin_mobile_block_picking(None,cx);
+                                                ffi::gpui_ios_hide_keyboard(ffi::gpui_ios_get_window());
+                                            }
+                                            Some("block-range-up") => ed.move_picked_mobile_blocks(false,window,cx),
+                                            Some("block-range-down") => ed.move_picked_mobile_blocks(true,window,cx),
+                                            Some("finish-block-range") => ed.finish_mobile_block_picking(cx),
+                                            _ => {}
+                                        });
                                     }
                                 }
                                 Some("block-actions") if workspace.history.is_none() => {

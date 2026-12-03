@@ -57,15 +57,15 @@ impl Mods {
 
 /// The painted canvas: the scene (`render::Painter`), then the overlay.
 pub fn canvas_element(me: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
-    let (bounds, painter, entity) = (me.bounds.clone(), me.painter.clone(), cx.entity().downgrade());
-    let overlay = super::overlay::build(me);
-    let fit = entity.clone();
+    let (painter, entity) = (me.painter.clone(), cx.entity().downgrade());
+    let layout = entity.clone();
     canvas(
-        // the canvas is the whole view: fit once its size is known, before
-        // the first paint
         move |b, _window, cx| {
-            bounds.set(b);
-            if let Some(e) = fit.upgrade() { e.update(cx, |v, cx| v.layout_viewport(cx)); }
+            if let Some(e) = layout.upgrade()
+                && e.update(cx, |v, cx| v.layout_canvas(b, cx))
+            {
+                _window.request_animation_frame();
+            }
             #[cfg(target_os = "ios")]
             return _window.insert_hitbox(b, HitboxBehavior::Normal);
         },
@@ -82,7 +82,7 @@ pub fn canvas_element(me: &BoardView, cx: &mut Context<BoardView>) -> impl IntoE
                 });
             }
             // borrow the scene for the paint (no clone per frame)
-            let (scene, files, faded, view, bg, pending) = e.update(cx, |v, _| {
+            let (scene, files, faded, view, bg, pending, overlay) = e.update(cx, |v, _| {
                 let bg = super::render::color(super::color::color_or_black(&v.app.view_background_color), 1.);
                 let mut faded = v.faded.clone();
                 if let Some(t) = &v.text { faded.insert(t.session.element_id.clone(), 0.); }
@@ -90,7 +90,8 @@ pub fn canvas_element(me: &BoardView, cx: &mut Context<BoardView>) -> impl IntoE
                 let pending = v.flowchart.pending_nodes.clone().filter(|n| !n.is_empty());
                 for n in pending.iter().flatten() { faded.insert(n.id.clone(), (super::consts::ELEMENT_READY_TO_ERASE_OPACITY / 100.) as f32); }
                 painter.borrow_mut().cropping = v.app.cropping_element_id.clone();
-                (std::mem::take(&mut v.scene), std::mem::take(&mut v.files), faded, v.view(), bg, pending)
+                let overlay = super::overlay::build(v);
+                (std::mem::take(&mut v.scene), std::mem::take(&mut v.files), faded, v.view(), bg, pending, overlay)
             });
             match pending {
                 Some(nodes) => {

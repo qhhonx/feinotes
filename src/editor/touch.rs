@@ -1,13 +1,14 @@
 //! Touch selection around the shared Core and the system edit menu.
 use super::{core::{Pos, Selection}, view::Editor};
-use crate::editor_theme::Theme;
+use crate::{editor_theme::Theme, model::BlockId};
+use super::table::{CellSel, CellSelKind};
 use gpui::*;
 use std::cell::{Cell, RefCell};
 
 /// A rendered horizontal scroller in GPUI editor coordinates.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub(super) enum HorizontalScroll { Table = 0, Code = 1 }
+pub(crate) enum HorizontalScroll { Table = 0, Code = 1, Database = 2 }
 
 struct HorizontalViewport {
     bounds: Bounds<Pixels>,
@@ -18,17 +19,21 @@ struct HorizontalViewport {
 }
 
 thread_local! {
+    static TABLE_CONTROLS: RefCell<Vec<(TableControl, Bounds<Pixels>)>> = const { RefCell::new(Vec::new()) };
     static HORIZONTAL_VIEWPORTS: RefCell<Vec<HorizontalViewport>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn clear_scroll_hitboxes() {
     HORIZONTAL_VIEWPORTS.with_borrow_mut(Vec::clear);
     DOCUMENT_SCROLL_HITBOX.set(None);
+    MEDIA_GRIPS.set(None);
+    TABLE_CONTROLS.with_borrow_mut(Vec::clear);
 }
 
 thread_local! {
     static NATIVE_SCROLL: Cell<bool> = const { Cell::new(false) };
     static SCROLL_METRICS: Cell<Option<[f32; 2]>> = const { Cell::new(None) };
+    static MEDIA_GRIPS: Cell<Option<[Bounds<Pixels>; 4]>> = const { Cell::new(None) };
     static ACTIVE_DRAG: Cell<bool> = const { Cell::new(false) };
     static DOCUMENT_SCROLL_HITBOX: RefCell<Option<Hitbox>> = const { RefCell::new(None) };
 }
@@ -45,6 +50,8 @@ pub(super) fn clear_native_scroll_layout() {
     SCROLL_METRICS.set(None);
     ACTIVE_DRAG.set(false);
     DOCUMENT_SCROLL_HITBOX.set(None);
+    MEDIA_GRIPS.set(None);
+    TABLE_CONTROLS.with_borrow_mut(Vec::clear);
 }
 
 #[unsafe(no_mangle)]
@@ -59,7 +66,7 @@ unsafe extern "C" fn fei_ios_native_scroll_metrics(out: *mut [f32; 2]) -> bool {
 extern "C" fn fei_ios_native_scroll_reserved() -> bool { ACTIVE_DRAG.get() }
 
 pub(crate) fn document_scroll_at(position: Point<Pixels>, window: &Window) -> bool {
-    NATIVE_SCROLL.get() && DOCUMENT_SCROLL_HITBOX.with_borrow(|hitbox| {
+    NATIVE_SCROLL.get() && !direct_control_at(position) && DOCUMENT_SCROLL_HITBOX.with_borrow(|hitbox| {
         hitbox.as_ref().is_some_and(|hitbox| hitbox.should_handle_scroll_at(position, window))
     })
 }
@@ -100,21 +107,57 @@ impl Editor {
 
 pub(super) fn record_horizontal_viewport(_kind: HorizontalScroll, bounds: Bounds<Pixels>, scroll: &ScrollHandle, window: &Window) {
     if scroll.max_offset().x <= px(0.5) { return; }
-    let bounds = bounds.intersect(&scroll.bounds()).intersect(&window.content_mask().bounds);
+    record_pan_region(_kind, bounds.intersect(&scroll.bounds()), scroll.offset().x, window);
+}
+
+pub(crate) fn record_pan_region(_kind: HorizontalScroll, bounds: Bounds<Pixels>, _offset: Pixels, window: &Window) {
+    let bounds = bounds.intersect(&window.content_mask().bounds);
     if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
         HORIZONTAL_VIEWPORTS.with_borrow_mut(|viewports| viewports.push(HorizontalViewport {
             bounds,
             #[cfg(feature = "mobile-qa")]
             kind: _kind,
             #[cfg(feature = "mobile-qa")]
-            offset: scroll.offset().x,
+            offset: _offset,
         }));
     }
 }
 
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub(super) enum TablePart { Whole, Bar(bool, usize), Width(usize), Insert(bool), Delete(bool) }
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub(super) struct TableControl(pub BlockId, pub TablePart);
+
+pub(super) fn table_control(control: TableControl) -> impl IntoElement {
+    canvas(|_, _, _| (), move |b, _, window, _| {
+        let b = b.intersect(&window.content_mask().bounds);
+        if b.size.width > px(0.) && b.size.height > px(0.) {
+            TABLE_CONTROLS.with_borrow_mut(|items| items.push((control, b)));
+        }
+    }).absolute().inset_0()
+}
+
+fn table_at(p: Point<Pixels>) -> Option<TableControl> {
+    TABLE_CONTROLS.with_borrow(|items| items.iter().rev().find(|(_, b)| b.contains(&p)).map(|(target, _)| *target))
+}
+
+fn direct_control_at(p: Point<Pixels>) -> bool {
+    table_at(p).is_some() || MEDIA_GRIPS.get().is_some_and(|grips| grips.iter().any(|b| b.size.width > px(0.) && b.size.height > px(0.) && b.contains(&p)))
+}
+
+#[cfg(feature = "mobile-qa")]
+pub(super) fn table_controls_probe() -> Vec<serde_json::Value> {
+    TABLE_CONTROLS.with_borrow(|items| items.iter().map(|(TableControl(id, part), b)| serde_json::json!({
+        "id":id.0,"part":format!("{part:?}"),"rect":[f32::from(b.left()),f32::from(b.top()),f32::from(b.size.width),f32::from(b.size.height)]
+    })).collect())
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn fei_ios_horizontal_scroll_at(x: f32, y: f32) -> bool {
-    HORIZONTAL_VIEWPORTS.with_borrow(|viewports| viewports.iter().any(|v| v.bounds.contains(&point(px(x), px(y)))))
+    let p = point(px(x), px(y));
+    direct_control_at(p)
+        || HORIZONTAL_VIEWPORTS.with_borrow(|viewports| viewports.iter().any(|v| v.bounds.contains(&p)))
 }
 
 #[cfg(feature = "mobile-qa")]
@@ -131,7 +174,7 @@ unsafe extern "C" fn fei_ios_qa_horizontal_scroll(kind: u8, out: *mut [f32; 5]) 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Default)]
-pub(super) struct TouchState { block_drag: bool, drag: Option<Drag>, menu: Option<MenuStamp>, point: Point<Pixels> }
+pub(super) struct TouchState { media_resize: bool, table: Option<(TableControl, u64)>, block_drag: bool, drag: Option<Drag>, menu: Option<MenuStamp>, point: Point<Pixels> }
 struct MenuStamp { serial: u64, generation: u64, selection: Selection, blocks: Option<super::core::BlockSel>, cells: Option<super::table_ops::CellSel> }
 #[derive(Clone,Copy)]
 enum Drag {
@@ -141,12 +184,33 @@ enum Drag {
 static SERIAL: AtomicU64 = AtomicU64::new(1);
 
 impl Editor {
+    pub(crate) fn select_word_at_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composing() || self.core.in_block_mode() || !self.core.sel.is_collapsed() { return; }
+        let pos = self.core.sel.head;
+        let Some(text) = self.core.text_of(pos.block) else { return };
+        if text.text.is_empty() { return; }
+        let word = super::core::word_at(&text.text,pos.offset);
+        let Some((point,_)) = self.point_of(pos) else { return };
+        crate::gpui_compat::focus(window,&self.focus,cx);
+        self.set_caret(Pos::new(pos.block,word.start),false);
+        self.core.sel.head = Pos::new(pos.block,word.end);
+        self.present_touch_menu(point,cx);
+        cx.notify();
+    }
+
     pub(super) fn reset_touch_selection(&mut self) {
+        self.reset_touch_gestures();
+        self.invalidate_table_controls();
+    }
+
+    pub(super) fn reset_touch_gestures(&mut self) {
         self.touch.drag = None;
+        if std::mem::take(&mut self.touch.media_resize) { self.cancel_image_resize(); self.cancel_file_resize(); }
+        if self.touch.table.take().is_some() { self.tables.drag = None; self.tables.scrolled = None; self.toolbar_hidden = false; }
+        ACTIVE_DRAG.set(false);
         if std::mem::take(&mut self.touch.block_drag) { self.block_drag = None; self.toolbar_hidden = false; }
         self.dragging = false;
         self.dismiss_touch_menu();
-        self.invalidate_table_controls();
     }
 
     pub(super) fn dismiss_touch_menu(&mut self) {
@@ -187,6 +251,20 @@ impl Editor {
         match event.phase {
             TouchPhase::Started => {
                 if window.default_prevented() || !bounds.contains(&event.start_position) { return; }
+                #[cfg(target_os="ios")]
+                if !self.read_only && !self.composing() {
+                    let point=event.start_position;
+                    let container=self.block_bounds.borrow().iter().filter_map(|(id,b)| {
+                        let kind=self.core.kind_of(*id)?;
+                        if !matches!(kind,crate::model::BlockKind::Grid|crate::model::BlockKind::Callout{..}|crate::model::BlockKind::Quote|crate::model::BlockKind::Divider|crate::model::BlockKind::DataTable(_)|crate::model::BlockKind::SubPageList) || !b.contains(&point) {return None}
+                        let edge=(point.x-b.left()).min(b.right()-point.x).min(point.y-b.top()).min(b.bottom()-point.y);
+                        (edge<=px(10.) || matches!(kind,crate::model::BlockKind::Divider)).then_some((*id,b.size.height))
+                    }).min_by(|a,b|f32::from(a.1).total_cmp(&f32::from(b.1))).map(|p|p.0);
+                    if let Some(id)=container {
+                        self.present_block_controls(id,cx);
+                        window.prevent_default(); cx.stop_propagation(); return
+                    }
+                }
                 if let Some(id) = self.touch_block_handle_at(event.start_position,window,cx) {
                     self.dismiss_touch_menu();
                     self.press_handle(id,event.start_position);
@@ -276,7 +354,112 @@ impl Editor {
         [(true,start),(false,end)].into_iter().filter_map(|(first,pos)| self.point_of(pos).map(|(p,h)| (first,p,h))).collect()
     }
 
+    pub(super) fn can_touch_table(&self, id: BlockId, cx: &App) -> bool {
+        !self.read_only && self.menu.is_none() && self.slash.is_none() && !self.mobile_block_picking
+            && self.mobile_table_target().is_some_and(|t| t.0 == id)
+            && crate::cloud_sync::shared::can_edit_in(&self.library_root, cx)
+    }
+
+    pub(super) fn table_touch_action(&mut self, target: TableControl, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_touch_table(target.0, cx) { return; }
+        let cols = match target.1 { TablePart::Insert(cols) | TablePart::Delete(cols) => cols, _ => return };
+        let kind = if cols { CellSelKind::Cols } else { CellSelKind::Rows };
+        if !self.core.cell_sel.is_some_and(|s| s.table == target.0 && s.kind == kind) { return; }
+        let Some((_, range)) = self.core.cell_range() else { return };
+        use super::table_actions::TableAction;
+        let command = if matches!(target.1, TablePart::Insert(_)) {
+            TableAction::Insert { table: target.0, cols, at: if cols { range.right + 1 } else { range.bottom + 1 } }
+        } else { TableAction::DeleteSelected };
+        self.table_action(command, window, cx);
+    }
+
     fn touch_handle_drag(&mut self, event: &TouchDragEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.phase == TouchPhase::Started && !window.default_prevented()
+            && let Some(target) = table_at(event.start_position)
+            && self.can_touch_table(target.0, cx)
+        {
+            self.dismiss_touch_menu();
+            self.touch.table = Some((target, self.core.generation));
+            match target.1 {
+                TablePart::Bar(cols, index) => self.bar_down(target.0, cols, index, event.start_position, false, window, cx),
+                TablePart::Width(col) => {
+                    if let Some(w0) = self.core.table(target.0).and_then(|t| t.col_widths.get(col)).copied() {
+                        self.tables.drag = Some(super::table::Drag::Resize { table: target.0, col, x0: event.start_position.x.into(), w0, live: w0 });
+                    }
+                }
+                TablePart::Whole => {
+                    self.core.select_cells(CellSel { table: target.0, anchor: (0, 0), head: (0, 0), kind: CellSelKind::Table });
+                    cx.notify();
+                }
+                TablePart::Insert(_) | TablePart::Delete(_) => {}
+            }
+            ACTIVE_DRAG.set(true);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        if let Some((target, generation)) = self.touch.table {
+            let valid = generation == self.core.generation && self.can_touch_table(target.0, cx);
+            if event.phase == TouchPhase::Cancelled || !valid {
+                self.tables.drag = None;
+                self.tables.scrolled = None;
+                self.toolbar_hidden = false;
+                self.touch.table = None;
+                ACTIVE_DRAG.set(false);
+                cx.notify();
+            } else if matches!(event.phase, TouchPhase::Moved | TouchPhase::Ended) {
+                if self.tables.drag.is_some() { self.table_drag_move(event.position, true, window, cx); }
+                if event.phase == TouchPhase::Ended {
+                    self.touch.table = None;
+                    ACTIVE_DRAG.set(false);
+                    self.end_table_drag(window, cx);
+                    // Structural selection owns the completed gesture. On landscape
+                    // iPad the text keyboard can otherwise cover its adjacent actions.
+                    if matches!(target.1, TablePart::Bar(..) | TablePart::Whole) && self.core.cell_sel.is_some() {
+                        gpui_mobile::hide_keyboard();
+                    }
+                    if table_at(event.position) == Some(target) && (event.position-event.start_position).magnitude() <= 10. {
+                        self.table_touch_action(target, window, cx);
+                    }
+                }
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if event.phase == TouchPhase::Started && !window.default_prevented()
+            && let Some((id, grips)) = self.touch_media_grips(window, cx)
+            && let Some(i) = grips.iter().position(|b| b.size.width > px(0.) && b.size.height > px(0.) && b.contains(&event.start_position))
+        {
+            self.start_touch_media_resize(id, i, event.start_position, window, cx);
+            self.touch.media_resize = self.resizing_image();
+            if self.touch.media_resize {
+                ACTIVE_DRAG.set(true);
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if self.touch.media_resize {
+            match event.phase {
+                TouchPhase::Moved => self.resize_to(event.position, false, cx),
+                TouchPhase::Ended => {
+                    self.resize_to(event.position, false, cx);
+                    self.touch.media_resize = false;
+                    ACTIVE_DRAG.set(false);
+                    self.end_resize(window, cx);
+                }
+                TouchPhase::Cancelled => {
+                    self.touch.media_resize = false;
+                    ACTIVE_DRAG.set(false);
+                    self.cancel_image_resize();
+                    self.cancel_file_resize();
+                    cx.notify();
+                }
+                TouchPhase::Started => {}
+            }
+            cx.stop_propagation();
+            return;
+        }
         match event.phase {
             TouchPhase::Started if !window.default_prevented() => {
                 let candidate = self.touch_handles().into_iter().map(|(first,p,h)| {
@@ -321,8 +504,10 @@ pub(super) fn paint(entity: &Entity<Editor>, bounds: Bounds<Pixels>, window: &mu
         let offset = -ed.list.scroll_px_offset_for_scrollbar().y;
         let maximum = ed.list.max_offset_for_scrollbar().y;
         SCROLL_METRICS.set((viewport.size.height > px(0.)).then_some([offset.into(), maximum.into()]));
-        ACTIVE_DRAG.set(ed.touch.drag.is_some() || ed.touch.block_drag || ed.dragging);
+        ACTIVE_DRAG.set(ed.touch.media_resize || ed.touch.table.is_some() || ed.touch.drag.is_some() || ed.touch.block_drag || ed.dragging);
+        MEDIA_GRIPS.set(ed.touch_media_grips(window, cx).map(|(_, grips)| grips));
     }
+    if entity.read(cx).mobile_block_picking { return; }
     if window.last_input_was_touch() && entity.read(cx).focus.is_focused(window) {
         let viewport = entity.read(cx).list.viewport_bounds();
         for (first,p,h) in entity.read(cx).touch_handles() {

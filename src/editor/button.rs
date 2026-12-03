@@ -134,6 +134,7 @@ fn action_icon(a: ButtonAction) -> &'static str {
 
 pub(super) struct Panel {
     at: Pos,
+    insertion: Option<super::core::ObjectInsertTarget>,
     orig: InlineButton,
     /// The values being edited, drawn in place of the button.
     preview: InlineButton,
@@ -204,7 +205,7 @@ impl Editor {
 
     /// The edited button of `block` and its preview (drawn lifted).
     pub(super) fn button_preview(&self, block: BlockId) -> Option<(usize, InlineButton)> {
-        let p = self.btn.panel.as_ref().filter(|p| p.at.block == block)?;
+        let p = self.btn.panel.as_ref().filter(|p| p.insertion.is_none() && p.at.block == block)?;
         matches!(self.menu, Some(Menu::Button { block: b, offset }) if b == block && offset == p.at.offset).then(|| (p.at.offset, p.preview.clone()))
     }
 
@@ -234,6 +235,9 @@ impl Editor {
         if self.button_under(p) != Some(at) {
             return;
         }
+        #[cfg(target_os = "ios")]
+        if (self.core.file_at(at).is_some() || self.core.button_at(at).is_some() || self.core.reminder_at(at).is_some())
+            && self.select_mobile_inline_object(at,cx) { return; }
         if let Some(f) = self.core.file_at(at) {
             return self.open_file(&f, cx);
         }
@@ -316,6 +320,16 @@ impl Editor {
         }
     }
 
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    pub(super) fn inline_file_card(&self) -> Option<Pos> { self.btn.card.filter(|p| self.core.file_at(*p).is_some()) }
+
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    pub(super) fn restore_inline_file_card(&mut self, pos: Pos) {
+        self.btn.pending = None;
+        self.btn.target = Some(pos);
+        self.btn.card = Some(pos);
+    }
+
     /// `.button-popover`: 编辑, centred 4px above the button.
     fn button_card(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let at_ = self.btn.card?;
@@ -323,6 +337,7 @@ impl Editor {
             return None;
         }
         if let Some(f) = self.core.file_at(at_) {
+            if cfg!(target_os = "ios") { return None; }
             return self.file_card(at_, &f, cx);
         }
         if let Some(r) = self.core.reminder_at(at_) {
@@ -361,6 +376,17 @@ impl Editor {
 
     pub(super) fn open_button_panel(&mut self, p: Pos, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(b) = self.core.button_at(p) else { return };
+        self.begin_button_panel(p,b,None,_window,cx);
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(super) fn draft_new_button(&mut self, target: super::core::ObjectInsertTarget, action: ButtonAction, window: &mut Window, cx: &mut Context<Self>) {
+        let mut button = InlineButton::new(action);
+        button.text = crate::settings::label(action.label());
+        self.begin_button_panel(self.core.sel.head,button,Some(target),window,cx);
+    }
+
+    fn begin_button_panel(&mut self, p: Pos, b: InlineButton, insertion: Option<super::core::ObjectInsertTarget>, _window: &mut Window, cx: &mut Context<Self>) {
         self.hide_button_card(cx);
         self.hide_link_card(cx);
         self.btn.text.update(cx, |f, cx| {
@@ -368,8 +394,8 @@ impl Editor {
             f.select_all_text(cx);
         });
         self.btn.url.update(cx, |f, cx| f.set_text(&b.src, cx));
-        self.btn.panel = Some(Panel { at: p, orig: b.clone(), preview: b, text_err: None, link_err: false, drop: false });
-        self.core.clear_block_sel();
+        self.btn.panel = Some(Panel { at: p, insertion, orig: b.clone(), preview: b, text_err: None, link_err: false, drop: false });
+        if insertion.is_none() { self.core.clear_block_sel(); }
         self.slash = None;
         self.dragging = false;
         self.menu = Some(Menu::Button { block: p.block, offset: p.offset });
@@ -390,7 +416,7 @@ impl Editor {
         if matches!(self.menu, Some(Menu::Button { .. })) {
             self.menu = None;
         }
-        self.core.sel = Selection::caret(Pos::new(p.at.block, p.at.offset + EQUATION.len()));
+        if p.insertion.is_none() { self.core.sel = Selection::caret(Pos::new(p.at.block, p.at.offset + EQUATION.len())); }
         crate::gpui_compat::focus(window, &self.focus, cx);
         self.restart_blink(window, cx);
         cx.notify();
@@ -411,8 +437,11 @@ impl Editor {
         b.src = if b.action == ButtonAction::OpenLink { normalize(&link) } else { String::new() };
         let at_ = p.at;
         let changed = b != p.orig;
+        let insertion = p.insertion;
         self.close_button_panel(window, cx);
-        if changed {
+        if let Some(target) = insertion {
+            if self.core.commit_button_insert(target, &b).is_some() { self.changed(window,cx); }
+        } else if changed {
             self.core.set_button(at_, &b);
             self.changed(window, cx);
         }

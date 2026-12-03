@@ -61,6 +61,47 @@ pub enum BoardEvent {
     Toast(String),
 }
 
+/// Keep the visible selection at its relative position, or retain the scene
+/// point at the center if the selection was outside the visible canvas.
+fn resize_viewport(view: Viewport, old: Canvas, new: Canvas, selection: Option<[f64; 2]>) -> Viewport {
+    let anchor = selection.map(|point| viewport::scene_coords_to_viewport_coords(point, view, old))
+        .map(|[x, y]| [(x - old.offset_left) / old.width, (y - old.offset_top) / old.height])
+        .filter(|fractions| fractions.iter().all(|p| (0.0..=1.0).contains(p)))
+        .unwrap_or([0.5, 0.5]);
+    Viewport {
+        scroll_x: view.scroll_x + anchor[0] * (new.width - old.width) / view.zoom,
+        scroll_y: view.scroll_y + anchor[1] * (new.height - old.height) / view.zoom,
+        ..view
+    }
+}
+
+#[cfg(test)]
+mod viewport_tests {
+    use super::{resize_viewport, viewport, Canvas, Viewport};
+
+    #[test]
+    fn resize_retains_view_center_or_visible_selection_without_changing_zoom() {
+        let old = Canvas { offset_left: 280., offset_top: 65., width: 830., height: 660. };
+        let new = Canvas { offset_left: 0., offset_top: 45., width: 390., height: 415. };
+        let view = Viewport { scroll_x: 37., scroll_y: -61., zoom: 1.75 };
+        for (selection, expected) in [
+            (None, [0.5, 0.5]),
+            (Some([400., 270.]), [437. * 1.75 / 830., 209. * 1.75 / 660.]),
+            (Some([-400., 500.]), [0.5, 0.5]),
+        ] {
+            let resized = resize_viewport(view, old, new, selection);
+            assert_eq!(resized.zoom, view.zoom);
+            let at = |c: Canvas| [c.offset_left + c.width * expected[0], c.offset_top + c.height * expected[1]];
+            let before = viewport::viewport_coords_to_scene_coords(at(old), view, old);
+            let after = viewport::viewport_coords_to_scene_coords(at(new), resized, new);
+            assert!(before.into_iter().zip(after).all(|(a, b)| (a - b).abs() < 1e-10));
+            let restored = resize_viewport(resized, new, old, selection);
+            assert!((restored.scroll_x - view.scroll_x).abs() < 1e-10);
+            assert!((restored.scroll_y - view.scroll_y).abs() < 1e-10);
+        }
+    }
+}
+
 /// Room the chrome takes from the canvas edges when fitting (screen px):
 /// upstream `viewport.getOffsets()` measures the `data-viewport-ui` toolbar
 /// (its bottom: ours at 8 + 44, upstream 16 + 44) and adds 24 on every side.
@@ -367,6 +408,34 @@ impl BoardView {
         Canvas { offset_left: f32::from(b.origin.x) as f64, offset_top: f32::from(b.origin.y) as f64, width: f32::from(b.size.width) as f64, height: f32::from(b.size.height) as f64 }
     }
 
+    pub(crate) fn layout_canvas(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) -> bool {
+        if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) { return false; }
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        if self.handoff_viewport.is_some() {
+            let previous = self.viewport();
+            let resized = bounds != self.bounds.get();
+            self.bounds.set(bounds);
+            self.layout_viewport(cx);
+            return resized || self.viewport() != previous;
+        }
+        if bounds == self.bounds.get() { return false; }
+        let previous = self.canvas();
+        self.bounds.set(bounds);
+        if !self.fitted {
+            self.fitted = true;
+            self.zoom_to_fit(cx);
+            return true;
+        }
+        let next = self.canvas();
+        if previous.width == next.width && previous.height == next.height { return true; }
+        let selection = if self.app.selected_element_ids.is_empty() { None } else {
+            let [l, t, r, b] = bounds::get_common_bounds(self.selected_elements(), &self.scene);
+            Some([(l + r) / 2., (t + b) / 2.])
+        };
+        self.set_viewport(resize_viewport(self.viewport(), previous, next, selection), cx);
+        true
+    }
+
     /// What the painter draws with: `screen = canvas origin + (scene + scroll) * zoom`.
     pub(crate) fn view(&self) -> render::View {
         let (v, b) = (self.viewport(), self.bounds.get());
@@ -391,7 +460,8 @@ impl BoardView {
         }
     }
 
-    pub(crate) fn layout_viewport(&mut self, cx: &mut Context<Self>) {
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    fn layout_viewport(&mut self, cx: &mut Context<Self>) {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if let Some((center, zoom)) = self.handoff_viewport {
             let canvas = self.canvas();

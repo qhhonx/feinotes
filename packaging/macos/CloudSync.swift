@@ -46,7 +46,6 @@ private final class SyncResumeMonitor: @unchecked Sendable {
     private let workspaceNotifications: NotificationCenter
     private let wakeObserver: any NSObjectProtocol
     private let accountObserver: any NSObjectProtocol
-    private let container = CKContainer(identifier: containerID)
     // Read and written only on the path monitor's serial queue.
     private var wasReachable: Bool?
 
@@ -84,7 +83,7 @@ private final class SyncResumeMonitor: @unchecked Sendable {
     }
 
     #if FEI_CLOUD_QA
-    func simulateAccountChange() { NotificationCenter.default.post(name: .CKAccountChanged, object: container) }
+    func simulateAccountChange() { NotificationCenter.default.post(name: .CKAccountChanged, object: try? feiCloudContainer()) }
 
     func simulateNetworkResume() {
         queue.async {
@@ -358,7 +357,7 @@ private func exchange(_ request: Exchange, revision: UInt64, completion: SyncCom
     guard request.room == nil || (!request.legacy && request.uploadFaultForQA == nil && request.expireCursorForQA != true),
           request.activityOnly != true || (request.room != nil && request.edits.isEmpty) else { throw SyncError.invalid }
     let syncZone = try request.room?.zone() ?? CKRecordZone.ID(zoneName: zoneName)
-    let container = CKContainer(identifier: containerID)
+    let container = try feiCloudContainer()
     let editorAccount = try await shareAccount(container, expected: request.account)
     try await CloudAccess.shared.require(account: request.account, channel: request.channel)
     try checkCloudAccountRevision(revision)
@@ -670,7 +669,7 @@ actor PresenceMembers {
 }
 
 private func presence(_ request: PresenceRequest, revision: UInt64) async throws -> PresencePage {
-    let container = CKContainer(identifier: containerID)
+    let container = try feiCloudContainer()
     #if !FEI_CLOUD_QA
     guard request.channel == nil else { throw SyncError.invalid }
     #endif

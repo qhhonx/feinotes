@@ -14,7 +14,7 @@ use super::keymap as k;
 use super::menus::{TURN_ITEMS, TurnItem};
 use super::overlays::{MENU_W, at, row, separator_h};
 use super::table::{CellSel, CellSelKind};
-use super::view::{BlockAct, CtxKind, CtxSub, Editor, Menu};
+use super::view::{CtxKind, CtxSub, Editor, Menu};
 use crate::model::BlockKind;
 use crate::design::menu::{PAD as MENU_PAD_Y, ROW_H as MENU_ROW_H, SEP_H};
 use crate::design::{MenuItem, Popover};
@@ -140,6 +140,7 @@ impl Editor {
 
         match kind {
             CtxKind::Selection => {
+                let blocks = self.core.block_sel_ids();
                 p = p
                     .push(fire_row(cx, "ctx-cut", "scissors", crate::settings::text("剪切"), k::Cut))
                     .push(fire_row(cx, "ctx-copy", "copy", crate::settings::text("复制"), k::Copy))
@@ -148,6 +149,11 @@ impl Editor {
                     .rule()
                     .push(fire_row(cx, "ctx-md", "export", crate::settings::text("复制为 Markdown"), k::CopyMarkdown))
                     .push(fire_row(cx, "ctx-all", "batch", crate::settings::text("全选"), k::SelectAll))
+                    .when(!blocks.is_empty(), |p| p
+                        .push(fire_row(cx, "ctx-up", "caret-up", crate::settings::text("上移块"), k::MoveBlockUp)
+                            .disabled(self.core.adjacent_move_target(&blocks, false).is_none()))
+                        .push(fire_row(cx, "ctx-down", "caret-down", crate::settings::text("下移块"), k::MoveBlockDown)
+                            .disabled(self.core.adjacent_move_target(&blocks, true).is_none())))
                     .rule()
                     .push(fire_row(cx, "ctx-link", "link", crate::settings::text("插入链接"), k::Link))
                     .push(fire_row(cx, "ctx-code", "code", crate::settings::text("行内代码"), k::InlineCode))
@@ -239,6 +245,12 @@ impl Editor {
                 }));
                 p = p
                     .rule()
+                    .push(act_row(cx, "ctx-select-table", "table", crate::settings::tr("选择整个表格","Select entire table"), move |e, window, cx| {
+                        e.core.select_cells(CellSel { table: block, anchor: (row, col), head: (row, col), kind: CellSelKind::Table });
+                        e.restart_blink(window, cx);
+                        cx.notify();
+                    }))
+                    .rule()
                     .push(danger_act(cx, "ctx-del-row", "trash-2", crate::settings::text("删除行"), move |e, window, cx| {
                         let s = CellSel { table: block, anchor: (row, 0), head: (row, 0), kind: CellSelKind::Rows };
                         e.core.select_cells(s);
@@ -252,7 +264,8 @@ impl Editor {
                         e.changed(window, cx);
                     }))
                     .push(danger_act(cx, "ctx-del-table", "trash-2", crate::settings::text("删除表格"), move |e, window, cx| {
-                        e.block_menu_action(block, BlockAct::Delete, window, cx);
+                        e.core.select_cells(CellSel { table: block, anchor: (row, col), head: (row, col), kind: CellSelKind::Table });
+                        e.table_action(super::table_actions::TableAction::DeleteSelected, window, cx);
                     }));
             }
         }

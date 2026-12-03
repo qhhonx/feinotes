@@ -339,7 +339,11 @@ impl Editor {
         };
         out.extend(menu_el);
         // After the handle menu: 在下方添加's panel sits on top of it.
-        out.extend(self.slash_menu(window, cx));
+        // A typed mobile slash uses the single native editing row. Desktop and
+        // the independent block-add menu retain their contextual presentation.
+        if !cfg!(target_os = "ios") || self.slash.is_none() {
+            out.extend(self.slash_menu(window, cx));
+        }
         out.extend(self.mention_panel(window, cx));
         out.extend(self.callout_bar(cx));
         if let Some(t) = self.toolbar(window, cx) {
@@ -347,6 +351,7 @@ impl Editor {
         }
         out.extend(self.table_toolbar(window, cx));
         out.extend(self.image_toolbar(window, cx));
+        #[cfg(not(target_os = "ios"))]
         out.extend(self.file_toolbar(window, cx));
         out.extend(self.link_card(window, cx));
         out.extend(self.button_layers(window, cx));
@@ -421,7 +426,10 @@ impl Editor {
                 if ed.touch_block_handle_at(ev.position,window,cx) != Some(id) { return; }
                 window.prevent_default(); cx.stop_propagation();
                 if window.last_input_was_touch() { ed.present_block_controls(id,cx); }
-                else { ed.press_handle(id,ev.position); cx.notify(); }
+                else if !ev.modifiers.shift || !ed.extend_block_range_to(id,window,cx) {
+                    ed.press_handle(id,ev.position);
+                    cx.notify();
+                }
             }))
             .on_mouse_up(MouseButton::Left,cx.listener(move |ed,_:&MouseUpEvent,window,cx| {
                 if !window.last_input_was_touch() && ed.block_drag.as_ref().is_some_and(|d| !d.started) {
@@ -456,6 +464,9 @@ impl Editor {
                 MouseButton::Left,
                 cx.listener(move |e, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
+                    if ev.modifiers.shift && e.extend_block_range_to(id, window, cx) {
+                        return;
+                    }
                     if !add {
                         e.press_handle(id, ev.position);
                     }
@@ -1707,7 +1718,11 @@ impl Editor {
             .child(mark_btn("ttb-code", "code", crate::settings::text("代码"), crate::shortcuts::hint("editor::InlineCode", "⌘ + Control + C"), Some(crate::settings::text("`代码`")), Mark::Code, |m| m.code))
             .when(!md, |d| d.child(self.color_split("ttb-color", matches!(dropdown, Some(Menu::Color)), cx)));
         if whole {
-            let label = if s.kind == CellSelKind::Cols { crate::settings::text("删除列") } else { crate::settings::text("删除行") };
+            let label = match s.kind {
+                CellSelKind::Cols => crate::settings::text("删除列"),
+                CellSelKind::Table => crate::settings::text("删除表格"),
+                _ => crate::settings::text("删除行"),
+            };
             bar = bar.child(sep()).child(
                 Button::ghost("ttb-del")
                     .sized(ButtonSize::Sm)

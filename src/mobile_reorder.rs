@@ -101,7 +101,7 @@ impl Workspace {
     }
     pub(crate) fn mobile_can_sort(&self, cx: &App) -> bool {
         if self.library_switching || self.mobile_batch.is_some() || !self.query(cx).is_empty() || self.confirm.is_some() { return false; }
-        let browser = !unsafe { crate::ipad::fei_ios_is_phone() };
+        let browser = unsafe { crate::ipad::fei_ios_supports_workspace_browser() };
         let personal = !self.is_shared() || self.mobile_personal_browser(cx);
         let folder = self.folder_current.is_some() && self.current_room(cx).is_some_and(|room| room.scope.folder)
             && crate::cloud_sync::shared::can_edit_in(self.store.root(), cx);

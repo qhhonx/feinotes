@@ -20,24 +20,71 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 }
 
+#if FEI_MOBILE_QA
+// Opt-in, passive observation of UIKit delivery. Never inserts text or dispatches a key.
+private final class FeiKeyObservationWindow: UIWindow {
+    private final class Trace: UIView {
+        var counts: [String:Int] = [:]
+        override var accessibilityValue: String? {
+            get {
+                var snapshot = counts
+                snapshot["documentKeysEligible"] = EditorHost.active?.acceptsDocumentKeyCommands == true ? 1 : 0
+                snapshot["slashKeysEligible"] = EditorHost.active?.acceptsSlashKeys == true ? 1 : 0
+                snapshot["markedText"] = EditorHost.active?.editorHasMarkedText == true ? 1 : 0
+                snapshot["hasGCKeyboard"] = GCKeyboard.coalesced == nil ? 0 : 1
+                return (try? JSONSerialization.data(withJSONObject:snapshot,options:[.sortedKeys]))
+                    .flatMap { String(data:$0,encoding:.utf8) }
+            }
+            set {}
+        }
+    }
+    private let trace = Trace(frame:CGRect(x:1,y:1,width:1,height:1))
+
+    func installObservation() {
+        trace.isAccessibilityElement = true
+        trace.isUserInteractionEnabled = false
+        trace.accessibilityIdentifier = "fei.qa.key-traffic"
+        addSubview(trace)
+    }
+    private func record(_ label: String) {
+        trace.counts[label, default:0] += 1
+    }
+    func command(_ usage: UInt32) { record("command-\(usage)") }
+    override func sendEvent(_ event: UIEvent) {
+        if let presses = event as? UIPressesEvent {
+            for press in presses.allPresses where press.phase == .began {
+                record("pressesBegan")
+                if let key = press.key {
+                    let usage = key.keyCode.rawValue
+                    if [0x28,0x29,0x2A,0x4C,0x50,0x4F,0x51,0x52].contains(usage) {
+                        record("usage-\(usage)")
+                    }
+                } else { record("noKey") }
+            }
+        } else if event.allTouches?.contains(where: { $0.phase == .began }) == true { record("touchesBegan") }
+        super.sendEvent(event)
+    }
+}
+#endif
+
 final class EditorScene: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
+        #if FEI_MOBILE_QA
+        let window: UIWindow = ProcessInfo.processInfo.environment["FEI_QA_KEY_DELIVERY"] == "1"
+            ? FeiKeyObservationWindow(windowScene:scene) : UIWindow(windowScene:scene)
+        #else
         let window = UIWindow(windowScene: scene)
+        #endif
         let host = EditorHost()
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            window.rootViewController = FeiPadWorkspaceController(host: host)
-        } else {
-            host.configureNavigationTitleMode()
-            let navigation = FeiDocumentNavigationBar.navigationController(root: host)
-            navigation.navigationBar.prefersLargeTitles = true
-            window.rootViewController = navigation
-        }
+        let usesPhoneNavigation = UIDevice.current.userInterfaceIdiom != .pad || feiIOSIsPhone()
+        window.rootViewController = FeiPadWorkspaceController(host: host,usesPhoneNavigation: usesPhoneNavigation)
         self.window = window
         window.makeKeyAndVisible()
         #if FEI_MOBILE_QA
+        (window as? FeiKeyObservationWindow)?.installObservation()
         if let value = ProcessInfo.processInfo.environment["FEI_MOBILE_QA_INVITATION_URL"],let url = URL(string: value) { EditorHost.receiveInvitation(url) }
         #endif
         if let url = options.urlContexts.first?.url { EditorHost.receiveInvitation(url) }
@@ -151,7 +198,9 @@ final class EditorHost: FeiRouteController {
             coordinator.send("receive-invitation",value: url.absoluteString)
         }
     }
-    weak var padWorkspace: FeiPadWorkspaceController?
+    weak var columnWorkspace: FeiPadWorkspaceController?
+    var padWorkspace: FeiPadWorkspaceController? { columnWorkspace?.usesPhoneNavigation == false ? columnWorkspace : nil }
+    private(set) var editorToolsPresentation: FeiEditorToolsPresentation = .compact
     var navigationCoordinator: FeiNavigationCoordinator?
     var findCoordinator: FeiFindCoordinator?
     private var frameConstraints: [NSLayoutConstraint] = []
@@ -159,7 +208,124 @@ final class EditorHost: FeiRouteController {
     #if FEI_MOBILE_QA
     private let liveQAProbe = UIView(frame:CGRect(x:0,y:0,width:1,height:1))
     #endif
-    private let editorToolbarContainer = UIView()
+    private final class EditingBarContainer: UIView {
+        weak var bar: FeiEditorToolbar?
+        override func point(inside point:CGPoint,with event:UIEvent?) -> Bool {
+            super.point(inside:point,with:event) && (bar?.acceptsDockTouch(point,from:self) ?? true)
+        }
+    }
+    private let editorToolbarContainer = EditingBarContainer()
+    private let contextTools = UIStackView()
+    private var contextHeight: NSLayoutConstraint?
+    private var contextKeys: [String] = []
+    private var contextLabels: [String] = []
+    static var handoffPanelPage: String?
+    static var handoffPanelReturn = false
+    var handoffPanelKind: UInt8 {
+        if let controls = editingPanel?.viewControllers.first as? FeiEditorControls { return controls.handoffKind }
+        if editingPanel?.viewControllers.first is FeiObjectForm { return 5 }
+        if editingPanel?.viewControllers.first is FeiLinkForm { return 7 }
+        return editorToolbar.inlineFormatMode == nil ? 0 : 1
+    }
+    func resumeFormatShortcuts() { editorToolbar.resumeFormatShortcuts() }
+
+    private(set) var editingPanel: UINavigationController?
+    private var editingPanelScope: String?
+    private var panelHeightConstraint: NSLayoutConstraint?
+
+    func refreshEditingPanelHeight() {
+        guard let controls = editingPanel?.topViewController as? FeiEditorControls,
+              let measured = controls.alignedHeight else { return }
+        setPanelHeight(CGFloat(measured))
+    }
+
+    func updateObjectPanelHeight(_ controller: FeiObjectEditingPanel, height: CGFloat) {
+        guard editingPanel?.topViewController === controller else { return }
+        setPanelHeight(height)
+    }
+
+    private func setPanelHeight(_ height: CGFloat) {
+        guard height.isFinite, height > 0, let constraint = panelHeightConstraint,
+              abs(constraint.constant - height) >= 1 else { return }
+        constraint.constant = height.rounded(.up)
+    }
+
+    func attachEditingPanel(_ panel: UINavigationController) -> Bool {
+        guard let frame = editorView,let route = frame.controller.parent as? FeiRouteController,
+              route.navigationController?.topViewController === route,let state = toolbarState,
+              state.kind == "note",!state.objectWorkspaceOpen,!state.conflict_review else { return false }
+        let replacing = editingPanel != nil
+        removeEditingPanel()
+        editingPanel = panel
+        editingPanelScope = state.editor_scope
+        suspendDocumentKeyboard()
+        route.addChild(panel)
+        panel.view.translatesAutoresizingMaskIntoConstraints = false
+        panel.view.accessibilityIdentifier = "fei.editor.panel"
+        route.view.addSubview(panel.view)
+        configureEditorLayout(in: route,frameView: frame)
+        panel.didMove(toParent: route)
+        route.view.layoutIfNeeded()
+        if !replacing && !UIAccessibility.isReduceMotionEnabled {
+            panel.view.transform = CGAffineTransform(translationX:0,y:panel.view.bounds.height)
+            UIView.animate(withDuration:keyboardTransitionDuration,delay:0,options:[keyboardTransitionCurve,.beginFromCurrentState,.allowUserInteraction]) {
+                panel.view.transform = .identity
+            }
+        }
+        navigationCoordinator?.refreshInputControls()
+        #if FEI_MOBILE_QA
+        if UIDevice.current.userInterfaceIdiom == .pad, ProcessInfo.processInfo.environment["FEI_QA_M3_PROBE"] == "1" {
+            let keyboardDuration = keyboardTransitionDuration
+            let keyboardCurve = keyboardTransitionCurve.rawValue
+            let kind = panel.viewControllers.first.map { String(describing:type(of:$0)) } ?? "Empty"
+            DispatchQueue.main.asyncAfter(deadline:.now()+2) { [weak window = route.view.window] in
+                guard let window else { return }
+                var active: [String] = []
+                func inspect(_ layer:CALayer) {
+                    for key in layer.animationKeys() ?? [] {
+                        guard let animation = layer.animation(forKey:key) else { continue }
+                        let owner = layer.delegate.map { String(describing:type(of:$0)) } ?? String(describing:type(of:layer))
+                        active.append("\(owner).\(key) duration=\(animation.duration) repeat=\(animation.repeatCount) speed=\(animation.speed) layerSpeed=\(layer.speed)")
+                    }
+                    layer.sublayers?.forEach(inspect)
+                }
+                for surface in window.windowScene?.windows ?? [window] { inspect(surface.layer) }
+                let unique = Set(active).sorted()
+                NSLog("FEI_QA_PANEL_ANIM %@ duration=%g curve=%lu layerCount=%ld",kind,keyboardDuration,keyboardCurve,active.count)
+                for item in unique { NSLog("FEI_QA_PANEL_ANIM %@ layer=%@",kind,item) }
+            }
+        }
+        #endif
+        return true
+    }
+    func dismissEditingPanel(_ panel: UINavigationController, completion: @escaping () -> Void) {
+        guard editingPanel === panel else { return }
+        guard !UIAccessibility.isReduceMotionEnabled, panel.view.window != nil else {
+            removeEditingPanel(panel)
+            completion()
+            return
+        }
+        panel.view.isUserInteractionEnabled = false
+        UIView.animate(withDuration:keyboardTransitionDuration,delay:0,options:[keyboardTransitionCurve,.beginFromCurrentState]) {
+            panel.view.transform = CGAffineTransform(translationX:0,y:panel.view.bounds.height)
+        } completion: { [weak self] _ in
+            guard let self, self.editingPanel === panel else { return }
+            self.removeEditingPanel(panel)
+            completion()
+        }
+    }
+    func removeEditingPanel(_ panel: UINavigationController? = nil) {
+        guard let current = editingPanel,panel == nil || current === panel else { return }
+        editingPanel = nil
+        editingPanelScope = nil
+        current.willMove(toParent: nil)
+        current.view.removeFromSuperview()
+        current.removeFromParent()
+        navigationCoordinator?.refreshInputControls()
+        if let frame = editorView,let route = frame.controller.parent as? FeiRouteController {
+            configureEditorLayout(in: route,frameView: frame)
+        }
+    }
     private var editorToolbarHeight: NSLayoutConstraint?
     private var editorComponentRowHeight: NSLayoutConstraint?
     private var editorToolbarVisible = false
@@ -167,10 +333,13 @@ final class EditorHost: FeiRouteController {
     private var inputWasFocused = false
     private var inputPresenceScope: String?
     private var keyboardEndFrame = CGRect.null
+    private var keyboardTransitionDuration: TimeInterval = 0.25
+    private var keyboardTransitionCurve: UIView.AnimationOptions = .curveEaseInOut
     private var lastSystemDark: Bool?
     private let layoutProbeEnabled = ProcessInfo.processInfo.environment["FEI_NOTES_LAYOUT_PROBE"] == "1"
     private var findImmersive = false
     private var toolbarAtTop = false
+    private var panelSpace: UILayoutGuide?
     private var editorOverlapsChrome = false
     private var editorExtendsTop = false
     private var lastEditorInsets = UIEdgeInsets.zero
@@ -206,13 +375,23 @@ final class EditorHost: FeiRouteController {
     override func viewDidLoad() {
         super.viewDidLoad()
         NotificationCenter.default.addObserver(self,selector: #selector(editorKeyboardMoved(_:)),name: UIResponder.keyboardDidChangeFrameNotification,object: nil)
+        NotificationCenter.default.addObserver(self,selector: #selector(editorKeyboardShowing(_:)),name: UIResponder.keyboardWillShowNotification,object: nil)
         NotificationCenter.default.addObserver(self,selector: #selector(editorKeyboardHidden),name: UIResponder.keyboardDidHideNotification,object: nil)
         Self.active = self
         navigationCoordinator = FeiNavigationCoordinator(host: self)
         NotificationCenter.default.addObserver(self,selector: #selector(contentSizeChanged),name: UIContentSizeCategory.didChangeNotification,object: nil)
         view.backgroundColor = .systemBackground
 
-        let library = URL.applicationSupportDirectory.appending(path: "FeiNotesEditorProbe")
+        let library: URL
+        #if FEI_MOBILE_QA && targetEnvironment(simulator)
+        if let replay = ProcessInfo.processInfo.environment["FEI_QA_EDITING_SESSION"].flatMap(UUID.init(uuidString:)) {
+            library = FileManager.default.temporaryDirectory.appendingPathComponent("editing-" + replay.uuidString,isDirectory:true).appendingPathComponent("FeiNotesEditorProbe",isDirectory:true)
+        } else {
+            library = URL.applicationSupportDirectory.appending(path: "FeiNotesEditorProbe")
+        }
+        #else
+        library = URL.applicationSupportDirectory.appending(path: "FeiNotesEditorProbe")
+        #endif
         let environment = ProcessInfo.processInfo.environment
         let defaults = UserDefaults.standard
         #if FEI_UPSTREAM_PREVIEW
@@ -272,6 +451,8 @@ final class EditorHost: FeiRouteController {
             showStatus("飞记编辑器启动失败")
             return
         }
+        #if FEI_MOBILE_QA
+        #endif
         let controller = Unmanaged<UIViewController>.fromOpaque(pointer).takeUnretainedValue()
         let frameView = EditorFrameView(window: window, controller: controller)
         editorView = frameView
@@ -299,10 +480,17 @@ final class EditorHost: FeiRouteController {
         controller.removeFromParent()
         parent.addChild(controller)
         parent.view.addSubview(frameView)
+        editorToolbarContainer.bar = editorToolbar
         editorToolbarContainer.removeFromSuperview()
         editorToolbarContainer.translatesAutoresizingMaskIntoConstraints = false
         editorToolbarContainer.clipsToBounds = false
         if editorToolbar.superview == nil {
+            contextTools.translatesAutoresizingMaskIntoConstraints = false
+            contextTools.distribution = .fillEqually
+            contextTools.backgroundColor = .secondarySystemBackground
+            editorToolbarContainer.addSubview(contextTools)
+            let contextualHeight = contextTools.heightAnchor.constraint(equalToConstant: 0)
+            contextHeight = contextualHeight
             let components = editorToolbar.componentBar
             editorToolbarContainer.addSubview(components)
             editorToolbarContainer.addSubview(editorToolbar)
@@ -310,7 +498,10 @@ final class EditorHost: FeiRouteController {
             editorComponentRowHeight = componentHeight
             editorToolbar.onComponentRowChanged = { [weak self] in self?.layoutEditorToolbar() }
             NSLayoutConstraint.activate([
-                components.topAnchor.constraint(equalTo: editorToolbarContainer.topAnchor),
+                contextTools.topAnchor.constraint(equalTo: editorToolbarContainer.topAnchor),
+                contextTools.leadingAnchor.constraint(equalTo: editorToolbarContainer.leadingAnchor),
+                contextTools.trailingAnchor.constraint(equalTo: editorToolbarContainer.trailingAnchor), contextualHeight,
+                components.topAnchor.constraint(equalTo: contextTools.bottomAnchor),
                 components.leadingAnchor.constraint(equalTo: editorToolbarContainer.leadingAnchor),
                 components.trailingAnchor.constraint(equalTo: editorToolbarContainer.trailingAnchor),
                 componentHeight,
@@ -332,8 +523,9 @@ final class EditorHost: FeiRouteController {
 
     private func configureEditorLayout(in parent: FeiRouteController,frameView: UIView) {
         NSLayoutConstraint.deactivate(frameConstraints)
-        parent.view.keyboardLayoutGuide.followsUndockedKeyboard = false
-        toolbarAtTop = usesTopTools(in: parent)
+        panelHeightConstraint = nil
+        parent.view.keyboardLayoutGuide.followsUndockedKeyboard = toolbarState?.kind == "note"
+        toolbarAtTop = editorToolsPresentation == .navigation
         let height = editorToolbarContainer.heightAnchor.constraint(equalToConstant: 0)
         editorToolbarHeight = height
         editorOverlapsChrome = shouldOverlapChrome
@@ -348,7 +540,31 @@ final class EditorHost: FeiRouteController {
             frameView.trailingAnchor.constraint(equalTo: parent.view.safeAreaLayoutGuide.trailingAnchor)]
         let bottom = editorOverlapsChrome || toolbarAtTop ? parent.view.keyboardLayoutGuide.topAnchor : editorToolbarContainer.topAnchor
         let docked = editorToolbarContainer.bottomAnchor.constraint(equalTo: parent.view.keyboardLayoutGuide.topAnchor)
-        frameConstraints.append(frameView.bottomAnchor.constraint(equalTo: bottom))
+        if let panel = editingPanel,panel.parent === parent {
+            // Bound the inspector by the space above the current input device.
+            let available = UILayoutGuide()
+            if let old = panelSpace { old.owningView?.removeLayoutGuide(old) }
+            panelSpace = available
+            parent.view.addLayoutGuide(available)
+            let pane = panel.view!
+            let limit = (panel.viewControllers.first as? FeiObjectEditingPanel)?.editingHeight
+                ?? CGFloat((panel.viewControllers.first as? FeiEditorControls)?.alignedHeight ?? 289)
+            let ideal = pane.heightAnchor.constraint(equalToConstant:limit)
+            ideal.priority = .defaultHigh
+            panelHeightConstraint = ideal
+            frameConstraints += [
+                available.topAnchor.constraint(equalTo: top),
+                available.bottomAnchor.constraint(equalTo: parent.view.keyboardLayoutGuide.topAnchor),
+                pane.bottomAnchor.constraint(equalTo: available.bottomAnchor),
+                pane.leadingAnchor.constraint(equalTo: frameView.leadingAnchor),
+                pane.trailingAnchor.constraint(equalTo: frameView.trailingAnchor),
+                pane.heightAnchor.constraint(lessThanOrEqualTo:available.heightAnchor,multiplier:0.60),ideal,
+                frameView.bottomAnchor.constraint(equalTo: pane.topAnchor)
+            ]
+        } else {
+            if let old = panelSpace { old.owningView?.removeLayoutGuide(old); panelSpace = nil }
+            frameConstraints.append(frameView.bottomAnchor.constraint(equalTo: bottom))
+        }
         if extendsBehindHomeIndicator {
             docked.priority = .defaultHigh
             frameConstraints.append(editorToolbarContainer.bottomAnchor.constraint(lessThanOrEqualTo: parent.view.safeAreaLayoutGuide.bottomAnchor))
@@ -362,17 +578,26 @@ final class EditorHost: FeiRouteController {
         let parent = route ?? editorView?.controller.parent as? FeiRouteController
         let isEditor = parent.map { !$0.hasNativeContent && ($0.routeKey.hasPrefix("note:") ||
             $0.routeKey.hasPrefix("draft:") || $0.routeKey.hasPrefix("history-preview")) } ?? false
-        let visible = route == nil ? editorToolbarVisible : toolbarState?.find_active != true && toolbarState?.board_open != true
-        let show = isEditor && visible && !toolbarAtTop
+        let visible = route == nil ? editorToolbarVisible : toolbarState?.find_active != true && toolbarState?.objectWorkspaceOpen != true
+        let contextVisible = false
+        contextTools.isHidden = !contextVisible
+        let contextSize: CGFloat = contextVisible ? 44 : 0
+        contextHeight?.constant = contextSize
+        let show = isEditor && visible && (!toolbarAtTop || contextVisible) && editingPanel == nil
+        editorToolbar.isHidden = toolbarAtTop
         editorToolbarContainer.isHidden = !show
         let row = show && !toolbarAtTop && editorToolbar.hasComponentRow
         editorToolbar.componentBar.isHidden = !row
         editorComponentRowHeight?.constant = row ? FeiEditorToolbar.preferredHeight : 0
-        editorToolbarHeight?.constant = show ? FeiEditorToolbar.preferredHeight * (row ? 2 : 1) : 0
+        editorToolbarHeight?.constant = show ? contextSize + (toolbarAtTop ? 0 : FeiEditorToolbar.preferredHeight * (row ? 2 : 1)) : 0
     }
-    private func usesTopTools(in parent: FeiRouteController) -> Bool {
-        guard let state = toolbarState, state.kind == "note", padWorkspace?.usesTopEditorTools == true else { return false }
-        return parent.view.bounds.width >= 600
+    private func toolsPresentation(in parent: FeiRouteController) -> FeiEditorToolsPresentation {
+        if toolbarState?.kind == "note" {
+            return .compact
+        }
+        let content = parent.view.safeAreaLayoutGuide.layoutFrame
+        guard columnWorkspace?.allowsWideEditorTools == true,content.width >= 500,content.height >= 400 else { return .compact }
+        return .docked
     }
     private var shouldOverlapChrome: Bool {
         toolbarState?.editorOverlapsChrome == true && !findImmersive
@@ -395,7 +620,7 @@ final class EditorHost: FeiRouteController {
     }
     func handoffEditorReady(scope: String) -> Bool {
         guard let state = toolbarState, state.kind == "note", state.editor_scope == scope,
-              state.can_edit, state.write_allowed, !state.busy, !state.find_active, !state.board_open,
+              state.can_edit, state.write_allowed, !state.busy, !state.find_active, !state.objectWorkspaceOpen,
               let frame = editorView, !frame.isHidden, frame.bounds.height > 0,
               let window = frame.window, window.isKeyWindow, window.windowScene?.activationState == .foregroundActive,
               let route = frame.controller.parent as? FeiRouteController, let navigation = route.navigationController,
@@ -405,14 +630,29 @@ final class EditorHost: FeiRouteController {
     }
     func refreshEditorLayout() {
         guard let frameView = editorView,let parent = frameView.controller.parent as? FeiRouteController else { return }
-        let expanded = usesTopTools(in: parent)
-        if expanded != toolbarAtTop || shouldOverlapChrome != editorOverlapsChrome || shouldExtendTop != editorExtendsTop {
+        let presentation = toolsPresentation(in: parent)
+        let controlsChanged = editorToolsPresentation != presentation
+        editorToolsPresentation = presentation
+        if (presentation == .navigation) != toolbarAtTop || shouldOverlapChrome != editorOverlapsChrome || shouldExtendTop != editorExtendsTop {
             configureEditorLayout(in: parent,frameView: frameView)
+        }
+        if controlsChanged,let state = toolbarState {
+            editorToolbar.update(state,coordinator: navigationCoordinator,typing: editorHasKeyboardFocus,presentation: presentation)
+            layoutEditorToolbar()
         }
     }
 
+    var panelCanUndo: Bool { toolbarState?.can_undo == true }
     func updateEditorToolbar(_ state: FeiNavigationState) {
+        if state.image_target != nil, !state.table_active,
+           let controls = editingPanel?.viewControllers.first as? FeiEditorControls, controls.handoffKind == 4 {
+            removeEditingPanel()
+        }
+        if editingPanel != nil && (editingPanelScope != state.editor_scope || state.kind != "note" || state.find_active || state.objectWorkspaceOpen || state.conflict_review || toolbarState?.can_edit != state.can_edit) {
+            removeEditingPanel()
+        }
         toolbarState = state
+        (editingPanel?.viewControllers.first as? FeiObjectForm)?.updateUndoAvailability()
         editorToolbarContainer.isUserInteractionEnabled = !state.conflict_review
         refreshEditorLayout()
         #if FEI_MOBILE_QA
@@ -427,7 +667,7 @@ final class EditorHost: FeiRouteController {
                 if liveQAProbe.superview !== editorView { liveQAProbe.removeFromSuperview();editorView?.addSubview(liveQAProbe) }
             } else {
                 editorView?.isAccessibilityElement=true
-                if editorView?.horizontalScrollProbe == nil {
+                if editorView?.horizontalScrollProbe == nil && editorView?.viewportProbeEnabled != true {
                     editorView?.accessibilityValue = ProcessInfo.processInfo.environment["FEI_QA_SHARED_BROWSER_REFRESH"] == "1"
                         ? qa.body : state.board_open ? qa.board : qa.scroll
                 }
@@ -435,9 +675,9 @@ final class EditorHost: FeiRouteController {
             editorToolbar.accessibilityValue = "draft=\(qa.draft) gen=\(qa.generation) title=\(qa.title) body=\(qa.body) selection=\(qa.selection.anchor.block):\(qa.selection.anchor.offset)-\(qa.selection.head.block):\(qa.selection.head.offset) scroll=\(qa.scroll)"
         }
         #endif
-        editorToolbarVisible = (state.kind == "note" || state.kind == "history-preview") && !state.find_active && !state.board_open && (editorView?.controller.parent as? FeiRouteController)?.hasNativeContent != true
+        editorToolbarVisible = (state.kind == "note" || state.kind == "history-preview") && !state.find_active && !state.objectWorkspaceOpen && (editorView?.controller.parent as? FeiRouteController)?.hasNativeContent != true
         editorView?.backgroundColor = editorView?.superview?.backgroundColor
-        editorToolbar.update(state,coordinator: navigationCoordinator,typing: editorHasKeyboardFocus,topTools: toolbarAtTop)
+        editorToolbar.update(state,coordinator: navigationCoordinator,typing: editorHasKeyboardFocus,presentation: editorToolsPresentation)
         layoutEditorToolbar()
         editorToolbarContainer.superview?.setNeedsLayout()
         refreshEditorInput()
@@ -449,6 +689,7 @@ final class EditorHost: FeiRouteController {
     }
     func refreshEditorToolbarKeyboard() {
         editorToolbar.updateKeyboardVisibility()
+        editorToolbar.placeFloatingBar()
         if layoutProbeEnabled,let parent = editorToolbarContainer.superview,let editorView {
             func rect(_ frame: CGRect) -> [CGFloat] { [frame.minX,frame.minY,frame.width,frame.height] }
             let metrics = ["keyboard":rect(parent.keyboardLayoutGuide.layoutFrame),"toolbar":rect(editorToolbarContainer.convert(editorToolbarContainer.bounds,to: parent)),"editor":rect(editorView.convert(editorView.bounds,to: parent)),"safeArea":rect(parent.safeAreaLayoutGuide.layoutFrame)]
@@ -458,6 +699,7 @@ final class EditorHost: FeiRouteController {
     }
 
     private func refreshEditorInput() {
+        if editingPanel != nil && editorOwnsFirstResponder { suspendDocumentKeyboard() }
         let focused = editorHasKeyboardFocus
         let scope = editorOwnsFirstResponder ? toolbarState?.editor_scope : nil
         let focusChanged = focused != inputWasFocused
@@ -469,7 +711,7 @@ final class EditorHost: FeiRouteController {
         }
         guard focusChanged else { return }
         if focused { padWorkspace?.beginEditorInput() }
-        if let state = toolbarState { editorToolbar.update(state,coordinator: navigationCoordinator,typing: focused,topTools: toolbarAtTop) }
+        if let state = toolbarState { editorToolbar.update(state,coordinator: navigationCoordinator,typing: focused,presentation: editorToolsPresentation) }
         layoutEditorToolbar()
         navigationCoordinator?.refreshInputControls()
     }
@@ -484,7 +726,6 @@ final class EditorHost: FeiRouteController {
         editorView.addSubview(browserTapGuard)
     }
     @objc private func editorBrowserTap() { let action = browserTapAction; setBrowserTapGuard(nil); action?() }
-    var navigationEditorTools: [UIBarButtonItem] { toolbarAtTop && toolbarState?.kind == "note" && toolbarState?.find_active != true ? editorToolbar.navigationItems : [] }
     func commentSourceRect(_ point: CGPoint, in presenter: UIView) -> CGRect? {
         guard let frame = editorView, !frame.isHidden, frame.window === presenter.window else { return nil }
         let renderView = frame.controller.view ?? frame
@@ -493,18 +734,50 @@ final class EditorHost: FeiRouteController {
         return CGRect(x: target.x - 2, y: target.y - 8, width: 4, height: 16)
     }
 
-    func prepareEditorInput() { view.layoutIfNeeded(); drawFrame(); gpui_ios_show_keyboard(gpui_ios_get_window()) }
-    func settleEditorComposition() {
+    var inlineNavigationFormatMode: FeiNavigationState.InlineFormat.Mode? {
+        toolbarAtTop ? editorToolbar.inlineFormatMode : nil
+    }
+    var navigationEditorTools: [UIBarButtonItem] { editingPanel == nil && toolbarAtTop && toolbarState?.kind == "note" && toolbarState?.find_active != true ? editorToolbar.navigationItems : [] }
+    private func suspendDocumentKeyboard() {
+        guard let editorView else { return }
+        editorView.endEditing(true)
+        gpui_ios_hide_keyboard(gpui_ios_get_window())
+    }
+    func prepareEditorInput() { guard editingPanel == nil else { return }; view.layoutIfNeeded(); drawFrame(); gpui_ios_show_keyboard(gpui_ios_get_window()) }
+    private func focusedEditorTextInput() -> (any UITextInput)? {
         func input(_ view: UIView) -> (any UITextInput)? {
             if view.isFirstResponder,let input = view as? any UITextInput { return input }
             return view.subviews.lazy.compactMap(input).first
         }
-        guard let editorView,let input = input(editorView),input.markedTextRange != nil else { return }
+        return editorView.flatMap(input)
+    }
+    #if FEI_MOBILE_QA
+    private var didInjectTableComposition = false
+    func injectTableCompositionForReplay() {
+        guard !didInjectTableComposition,let text = ProcessInfo.processInfo.environment["FEI_QA_M3_TABLE_MARKED"],
+              !text.isEmpty,let input = focusedEditorTextInput(),input.markedTextRange == nil else { return }
+        didInjectTableComposition = true
+        input.setMarkedText(text,selectedRange: NSRange(location: text.utf16.count,length: 0))
+    }
+    #endif
+    var editorHasMarkedText: Bool { focusedEditorTextInput()?.markedTextRange != nil }
+    func settleEditorComposition() {
+        guard let input = focusedEditorTextInput(),input.markedTextRange != nil else { return }
         // Settle UIKit's buffer before entering Rust's scoped toolbar command.
         input.unmarkText()
     }
     @objc private func editorKeyboardMoved(_ notification: Notification) {
+        if let duration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber, duration.doubleValue > 0 {
+            keyboardTransitionDuration = duration.doubleValue
+        }
+        if let curve = notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber {
+            keyboardTransitionCurve = UIView.AnimationOptions(rawValue:curve.uintValue << 16)
+        }
         keyboardEndFrame = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue ?? .null
+    }
+    @objc private func editorKeyboardShowing(_ notification: Notification) {
+        guard editingPanel != nil, editorOwnsFirstResponder else { return }
+        suspendDocumentKeyboard()
     }
     @objc private func editorKeyboardHidden() { keyboardEndFrame = .null }
 
@@ -522,6 +795,15 @@ final class EditorHost: FeiRouteController {
         let docked = parent.map { $0.keyboardLayoutGuide.layoutFrame.minY < $0.safeAreaLayoutGuide.layoutFrame.maxY-1 } ?? false
         return softKeyboard || docked
     }
+
+    var acceptsDocumentKeyCommands: Bool {
+        guard let state = toolbarState, state.kind == "note", state.can_edit, state.write_allowed,
+              !state.busy, !state.composing_text, !state.objectWorkspaceOpen, !state.find_active,
+              editingPanel == nil else { return false }
+        return editorOwnsFirstResponder
+    }
+
+    var acceptsSlashKeys: Bool { acceptsDocumentKeyCommands && toolbarState?.slash_row != nil && !editorHasMarkedText }
 
     var editorHasKeyboardFocus: Bool {
         editorOwnsFirstResponder && (editorHasSoftwareKeyboard || GCKeyboard.coalesced != nil)
@@ -812,6 +1094,73 @@ private final class EditorFrameView: UIView {
         addSubview(documentScroll)
     }
 
+    // UIKit resolves modified shortcuts before its text view inserts characters.
+    // Forward these document bindings into the same GPUI keymap used on Mac.
+    private lazy var documentKeyCommands: [UIKeyCommand] = {
+        let command = UIKeyModifierFlags.command
+        let option: UIKeyModifierFlags = [.command,.alternate]
+        let shift: UIKeyModifierFlags = [.command,.shift]
+        var bindings: [(String,UIKeyModifierFlags)] = [
+            ("b",command),("i",command),("u",command),("k",command),("z",command),("y",command),
+            ("z",shift),("x",shift),("c",[.command,.control]),("h",option),("w",option),
+            ("t",option),("c",option),("s",option),("a",option),("l",shift),("e",shift),("r",shift),
+            ("7",shift),("8",shift),(".",shift),("v",shift),("c",shift)
+        ]
+        bindings += (0...9).map { (String($0),option) }
+        return bindings.map { input,flags in
+            let key = UIKeyCommand(input: input,modifierFlags: flags,action: #selector(documentShortcut(_:)))
+            key.wantsPriorityOverSystemBehavior = true
+            return key
+        }
+    }()
+
+    // UIKit can consume an unmodified hardware key in the text view before GPUI sees it.
+    // Delegate candidate navigation and query editing to the editor while the slash row owns them.
+    private static let slashUsages: [String:UInt32] = {
+        var keys: [String:UInt32] = [UIKeyCommand.inputEscape: 0x29, UIKeyCommand.inputUpArrow: 0x52,
+            UIKeyCommand.inputDownArrow: 0x51, "\r": 0x28, "\u{8}": 0x2A, "\u{7F}": 0x2A]
+        keys[UIKeyCommand.inputDelete] = 0x2A
+        return keys
+    }()
+    private lazy var slashKeyCommands: [UIKeyCommand] = Self.slashUsages.keys.map { input in
+        let key = UIKeyCommand(input: input, modifierFlags: [], action: #selector(slashShortcut(_:)))
+        key.wantsPriorityOverSystemBehavior = true
+        return key
+    }
+    override var keyCommands: [UIKeyCommand]? {
+        guard let host = EditorHost.active, host.acceptsDocumentKeyCommands else { return super.keyCommands }
+        return (super.keyCommands ?? []) + documentKeyCommands + (host.acceptsSlashKeys ? slashKeyCommands : [])
+    }
+
+    @objc private func slashShortcut(_ sender: UIKeyCommand) {
+        #if FEI_MOBILE_QA
+        if let input = sender.input, let usage = Self.slashUsages[input] { (window as? FeiKeyObservationWindow)?.command(usage) }
+        #endif
+        guard EditorHost.active?.acceptsSlashKeys == true,
+              let input = sender.input, let usage = Self.slashUsages[input] else { return }
+        gpui_ios_handle_key_event(gpuiWindow,usage,0,true)
+        gpui_ios_handle_key_event(gpuiWindow,usage,0,false)
+    }
+
+    @objc private func documentShortcut(_ sender: UIKeyCommand) {
+        guard EditorHost.active?.acceptsDocumentKeyCommands == true,
+              let ascii = sender.input?.utf8.first else { return }
+        let usage: UInt32
+        switch ascii {
+        case 97...122: usage = UInt32(ascii - 97) + 0x04
+        case 49...57: usage = UInt32(ascii - 49) + 0x1E
+        case 48: usage = 0x27
+        case 46: usage = 0x37
+        default: return
+        }
+        #if FEI_MOBILE_QA
+        (window as? FeiKeyObservationWindow)?.command(usage)
+        #endif
+        let flags = UInt32(sender.modifierFlags.rawValue)
+        gpui_ios_handle_key_event(gpuiWindow,usage,flags,true)
+        gpui_ios_handle_key_event(gpuiWindow,usage,flags,false)
+    }
+
     func setScrollRoute(_ route: String?) { documentScroll.setRoute(route) }
 
     var isScrolling: Bool { documentScroll.scrollInProgress }
@@ -840,6 +1189,8 @@ private final class EditorFrameView: UIView {
     }
 
     #if FEI_MOBILE_QA
+    let viewportProbeEnabled = ProcessInfo.processInfo.environment["FEI_QA_WINDOW_CONTINUITY"] == "1"
+    private var viewportProbeBuffer = [UInt8](repeating: 0,count: 65536)
     let horizontalScrollProbe: UInt8? = {
         switch ProcessInfo.processInfo.environment["FEI_QA_HORIZONTAL_SCROLL"] {
         case "table": return 0
@@ -884,7 +1235,15 @@ private final class EditorFrameView: UIView {
         #endif
         documentScroll.synchronizeLayout()
         #if FEI_MOBILE_QA
-        if let horizontalScrollProbe, !isHidden {
+        // UIKit can lay out synchronously while a Rust command is still applying.
+        // Inspect the finished editor only from a display-link tick.
+        if displayInterval != nil, viewportProbeEnabled, !isHidden {
+            let count = viewportProbeBuffer.withUnsafeMutableBufferPointer { buffer in
+                Int(fei_ios_qa_viewport(buffer.baseAddress, UInt(buffer.count)))
+            }
+            let value = String(decoding: viewportProbeBuffer.prefix(count),as: UTF8.self)
+            if accessibilityValue != value { accessibilityValue = value }
+        } else if displayInterval != nil, let horizontalScrollProbe, !isHidden {
             var values = [Float](repeating: 0,count: 5)
             let value = values.withUnsafeMutableBufferPointer { buffer in
                 fei_ios_qa_horizontal_scroll(horizontalScrollProbe, buffer.baseAddress)
@@ -897,8 +1256,8 @@ private final class EditorFrameView: UIView {
     }
 }
 
-// Give the editor the original touch stream whenever a drag starts in a horizontally
-// scrollable editor block. UIKit keeps its usual pop behavior elsewhere.
+// Give the editor the original touch stream for horizontal scrollers and image
+// resize grips. UIKit keeps its usual pop behavior elsewhere.
 private final class FeiHorizontalScrollGuard: UIGestureRecognizer, UIGestureRecognizerDelegate {
     private weak var editor: EditorFrameView?
 
@@ -948,3 +1307,36 @@ func feiIOSLibrarySelectionChanged(_ cloud: Bool, _ channel: UnsafePointer<CChar
     defaults.set(String(cString: channel), forKey: "FeiNotesCloudChannel")
     defaults.set(cloud ? "cloud" : "local", forKey: "FeiNotesLibraryMode")
 }
+
+
+@_cdecl("fei_ios_edit_panel_kind")
+@MainActor func feiIOSEditPanelKind() -> UInt8 { EditorHost.active?.handoffPanelKind ?? 0 }
+
+@_cdecl("fei_ios_resume_format_shortcuts")
+@MainActor func feiIOSResumeFormatShortcuts() { EditorHost.active?.resumeFormatShortcuts() }
+
+
+@_cdecl("fei_ios_handoff_panel_return")
+@MainActor func feiIOSHandoffPanelReturn(_ enabled: Bool, _ page: UnsafePointer<CChar>?) {
+    EditorHost.handoffPanelReturn = enabled
+    EditorHost.handoffPanelPage = page.map { String(cString: $0) }
+}
+
+@_cdecl("fei_ios_panel_page")
+@MainActor func feiIOSPanelPage(_ bytes: UnsafeMutablePointer<UInt8>?, _ capacity: UInt) -> UInt {
+    let panel = EditorHost.active?.editingPanel?.topViewController
+    let page = (panel as? FeiEditorControls)?.handoffPage ?? (panel as? FeiObjectForm)?.handoffPage
+    guard let bytes,let key = page,key.utf8.count <= Int(capacity) else { return 0 }
+    for (index,byte) in key.utf8.enumerated() { bytes[index] = byte }
+    return UInt(key.utf8.count)
+}
+
+@_cdecl("fei_ios_panel_returns_input")
+@MainActor func feiIOSPanelReturnsInput() -> Bool {
+    let panel = EditorHost.active?.editingPanel?.viewControllers.first
+    if let controls = panel as? FeiEditorControls { return controls.returnsInput }
+    return (panel as? FeiObjectForm)?.inputReturn != nil
+}
+
+@_cdecl("fei_ios_pasteboard_revision")
+@MainActor func feiIOSPasteboardRevision() -> Int64 { Int64(UIPasteboard.general.changeCount) }

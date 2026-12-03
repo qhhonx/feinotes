@@ -1,4 +1,4 @@
-//! The iPad browser remains independent of the live document view.
+//! The workspace browser remains independent of the live document view.
 use crate::{app::{Workspace,View}, settings::{self,tr,display_title}};
 use gpui::*;
 use std::{cell::RefCell,collections::HashMap};
@@ -10,7 +10,7 @@ pub(crate) fn scope(w: &Workspace,cx: &App) -> String { format!("{:?}|{:?}|{:?}|
 fn entries(w: &Workspace,cx: &App) -> Vec<crate::store::Entry> { w.mobile_visible_entries(cx) }
 
 pub(crate) fn project(w: &Workspace,cx: &App) -> Option<serde_json::Value> {
-    if unsafe { crate::ipad::fei_ios_is_phone() } { return None; }
+    if !unsafe { crate::ipad::fei_ios_supports_workspace_browser() } { return None; }
     let personal = !w.is_shared() || w.mobile_personal_browser(cx);
     let shared = personal && w.home.tab==crate::home::HomeTab::Shared;
     let mut path = if shared { w.mobile_collection_path(cx) } else { vec![] };
@@ -77,7 +77,7 @@ fn select_scope(w: &mut Workspace,target: String,window: &mut Window,cx: &mut Co
 }
 
 pub(crate) fn command(w:&mut Workspace,action:&str,value:Option<&str>,id:Option<&str>,expected:Option<&str>,window:&mut Window,cx:&mut Context<Workspace>) {
-    if unsafe { crate::ipad::fei_ios_is_phone() } || w.library_switching || w.store.file_task_busy() || w.file_history.busy
+    if !unsafe { crate::ipad::fei_ios_supports_workspace_browser() } || w.library_switching || w.store.file_task_busy() || w.file_history.busy
         || w.confirm.is_some() || expected!=Some(scope(w,cx).as_str()) { return; }
     match action {
         "browse-scope" if value == Some("shared-origin") => {

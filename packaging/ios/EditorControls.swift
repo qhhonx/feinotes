@@ -1,4 +1,5 @@
 import UIKit
+import SwiftUI
 
 @MainActor
 final class FeiEditorControls: UITableViewController, UIAdaptivePresentationControllerDelegate {
@@ -6,10 +7,12 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
         struct Section: Decodable {
             struct Action: Decodable {
                 let key: String; let title: String; let enabled: Bool; let checked: Bool; let destructive: Bool
+                let mixed: Bool?
                 let submenu: String?
                 let swatch: [CGFloat]?
                 let depth: Int?
                 let dismiss: Bool?
+                let restore_input: Bool?
                 let detail: String?
             }
             let key: String?
@@ -18,8 +21,10 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
             let actions: [Action]
         }
         let serial: UInt64
+        let column_width: Double?
         let title: String
         let done: String
+        let resume: String?
         let context: String
         let namespace: String?
         let command: String?
@@ -27,15 +32,50 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
         let initial: String?
         let sections: [Section]
         let toolbar: [Section.Action]?
+        let compact: Bool?
+        let restore_input_on_close: Bool?
     }
     private static weak var active: FeiEditorControls?
     private static var generation: UInt64 = 0
     private var request: Request
     private var waiting = false
-    private let section: String?
+    private var section: String?
+    private var palettePage: String?
+    private var isEditingPanel: Bool { ["format","insert","table","block","layout","objects","attachments"].contains(namespace) }
     private var namespace: String { request.namespace ?? "table" }
-    private var sections: [Request.Section] { request.sections.filter { section == nil ? $0.hidden != true : $0.key == section } }
+    private var sections: [Request.Section] { request.sections.filter { $0.hidden != true } }
 
+    private var measuredContentHeight: CGFloat?
+    var alignedHeight: Int? {
+        guard isEditingPanel else { return nil }
+        let bottom = viewIfLoaded?.safeAreaInsets.bottom ?? 0
+        return Int(ceil((measuredContentHeight ?? (namespace == "format" ? 208 : 235)) + bottom))
+    }
+    private func recordHeight(_ value: CGFloat) {
+        guard value.isFinite, value > 44, measuredContentHeight != value else { return }
+        measuredContentHeight = value
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let nav = self.navigationController, nav === EditorHost.active?.editingPanel else { return }
+            EditorHost.active?.refreshEditingPanelHeight()
+        }
+    }
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        if let nav = navigationController, nav === EditorHost.active?.editingPanel {
+            EditorHost.active?.refreshEditingPanelHeight()
+        }
+    }
+    var handoffPage: String? { palettePage ?? section }
+    var returnsInput: Bool { restoreEditorInput != nil && request.restore_input_on_close != false }
+    var handoffKind: UInt8 {
+        switch namespace {
+        case "format": return 2
+        case "layout": return 3
+        case "block": return request.close_command == "block-cancel" ? 6 : 3
+        case "table": return 4
+        default: return 0
+        }
+    }
     private var restoreEditorInput: (() -> Void)?
     init(_ request: Request, section: String? = nil, restoreInput: (() -> Void)? = nil) { self.request = request; self.section = section; restoreEditorInput = restoreInput; super.init(style: .insetGrouped) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -51,39 +91,122 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
     private func update(_ next: Request) {
         request = next
         waiting = false
-        title = section == nil ? next.title : sections.first?.title ?? next.title
-        navigationItem.prompt = next.context
-        navigationItem.rightBarButtonItem = UIBarButtonItem(title: next.done,style: .done,target: self,action: #selector(done))
-        navigationItem.rightBarButtonItem?.accessibilityIdentifier = "fei.\(namespace).done"
-        updateToolbar()
-        if isViewLoaded { tableView.reloadData() }
+        if let section, !next.supportsPanelPage(section) { self.section = nil }
+        navigationController?.setToolbarHidden(true, animated: false)
+        navigationController?.setNavigationBarHidden(isEditingPanel, animated: false)
+        if isEditingPanel {
+            renderReviewPanel()
+        } else {
+            title = next.title
+            navigationItem.prompt = next.context.isEmpty ? nil : next.context
+            navigationItem.rightBarButtonItem = UIBarButtonItem(title: next.done, style: .done, target: self, action: #selector(done))
+            navigationItem.rightBarButtonItem?.accessibilityIdentifier = "fei.\(namespace).done"
+            tableView.reloadData()
+        }
     }
 
-    private func updateToolbar() {
-        var items: [UIBarButtonItem] = []
-        for (index,action) in (request.toolbar ?? []).enumerated() {
-            if index > 0 { items.append(UIBarButtonItem(systemItem: .flexibleSpace)) }
-            let item = UIBarButtonItem(title: action.title,style: .plain,target: self,action: #selector(toolbarAction(_:)))
-            item.tag = index; item.isEnabled = action.enabled && !waiting
-            item.accessibilityIdentifier = "fei.\(namespace).\(action.key)"
-            if action.destructive { item.tintColor = .systemRed }
-            items.append(item)
+    private var alignedHost: UIHostingController<AnyView>?
+
+    private func renderReviewPanel() {
+        let content: AnyView
+        let serial = request.serial
+        let cellFormat = namespace == "table" && section == "styles"
+        if (section == nil && ["format","insert"].contains(namespace)) || cellFormat {
+            let panel = AlignedReviewPanel(request: request, back:cellFormat ? { [weak self] in self?.setPage(nil) } : nil, perform: { [weak self] in self?.perform($0, serial: serial) },
+                undo: {
+                    if cellFormat { EditorHost.active?.navigationCoordinator?.undoPanelEdit() }
+                    else { EditorHost.active?.navigationCoordinator?.undoFromFormatPanel() }
+                },
+                resume: { [weak self] in
+                    guard let self else { return }
+                    if cellFormat,let action = request.rootSections.flatMap(\.actions).first(where:{ $0.key == "edit-cell" }) {
+                        self.perform(action,serial:serial)
+                    } else { self.resumeTyping() }
+                }, close: { [weak self] in self?.done() },
+                paletteChanged: { [weak self] in self?.palettePage = $0 }, measured:{ [weak self] in self?.recordHeight($0) })
+            content = AnyView(panel)
+        } else {
+            content = AnyView(StructuralEditingPanel(request: request, page: section,
+                perform: { [weak self] in self?.perform($0, serial: serial) }, back: { [weak self] in
+                    guard let self else { return }
+                    setPage(section.flatMap(request.parentPage))
+                }, close: { [weak self] in self?.done() }, paletteChanged: { [weak self] in self?.palettePage = $0 }, measured:{ [weak self] in self?.recordHeight($0) },
+                widthChanged: { [weak self] value,commit in
+                    guard let self,self.request.serial == serial,!waiting,
+                          self.request.column_width != nil else { return }
+                    let command: [String:Any] = ["action":"table-action","selection_serial":serial,
+                        "value":(commit ? "width-set:" : "width-live:")+String(value)]
+                    if let data = try? JSONSerialization.data(withJSONObject:command),let json = String(data:data,encoding:.utf8) {
+                        json.withCString { fei_ios_command($0) }
+                    }
+                }, showPage: { [weak self] in self?.setPage($0) }))
         }
-        toolbarItems = items
-        navigationController?.setToolbarHidden(request.toolbar == nil,animated: false)
+        if let host = alignedHost {
+            host.rootView = content
+        } else {
+            let host = UIHostingController(rootView: content)
+            addChild(host)
+            host.safeAreaRegions = []
+            host.view.backgroundColor = .clear
+            tableView.tableHeaderView = host.view
+            host.didMove(toParent:self)
+            alignedHost = host
+        }
+        tableView.contentInsetAdjustmentBehavior = .never
+        tableView.backgroundColor = .systemBackground
+        tableView.insetsContentViewsToSafeArea = false
+        tableView.isScrollEnabled = false
+        sizeAlignedHeader()
     }
-    @objc private func toolbarAction(_ sender: UIBarButtonItem) {
-        guard let actions = request.toolbar,actions.indices.contains(sender.tag) else { return }
-        perform(actions[sender.tag])
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        navigationController?.setNavigationBarHidden(isEditingPanel,animated:false)
+    }
+
+    private func sizeAlignedHeader() {
+        guard let host=alignedHost,tableView.bounds.width > 0 else { return }
+        let size = CGSize(width:tableView.bounds.width,height:max(0,tableView.bounds.height-tableView.safeAreaInsets.bottom))
+        guard host.view.frame.size != size else { return }
+        host.view.frame = CGRect(origin:.zero,size:size)
+        tableView.tableHeaderView=host.view
+    }
+
+    private func setPage(_ next: String?) {
+        section = next
+        palettePage = nil
+        renderReviewPanel()
+        tableView.setContentOffset(.zero, animated: false)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if alignedHost != nil { sizeAlignedHeader() }
+    }
+
+    private func closeControls(completion: @escaping () -> Void) {
+        if let nav = navigationController,EditorHost.active?.editingPanel === nav {
+            EditorHost.active?.dismissEditingPanel(nav,completion:completion)
+        } else { dismiss(animated: true,completion: completion) }
+    }
+    @objc private func resumeTyping() {
+        let resume = restoreEditorInput ?? EditorHost.active?.navigationCoordinator?.captureEditorInputReturn(force: true)
+        Self.generation &+= 1
+        Self.active = nil
+        closeControls { self.notifyClose(); resume?() }
     }
 
     @objc private func done() {
         Self.generation &+= 1
         Self.active = nil
-        dismiss(animated: true) { self.notifyClose(); self.restoreInput() }
+        closeControls { self.notifyClose(); self.restoreInput() }
     }
 
-    private func restoreInput() { let restore = restoreEditorInput; restoreEditorInput = nil; restore?() }
+    private func restoreInput(requested: Bool = false) {
+        let restore = restoreEditorInput
+        restoreEditorInput = nil
+        if requested || request.restore_input_on_close != false { restore?() }
+    }
     private func notifyClose() {
         guard let command = request.close_command,let data = try? JSONSerialization.data(withJSONObject: ["action":command,"selection_serial":request.serial]),let json = String(data: data,encoding: .utf8) else { return }
         json.withCString { fei_ios_command($0) }
@@ -93,27 +216,53 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
         notifyClose(); restoreInput()
     }
 
+    private static func configureDetents(_ navigation: UINavigationController, compact: Bool, animated: Bool) {
+        guard let sheet = navigation.sheetPresentationController else { return }
+        let update = {
+            sheet.detents = compact ? [.medium(),.large()] : [.large()]
+            sheet.selectedDetentIdentifier = compact ? .medium : .large
+        }
+        if animated { sheet.animateChanges(update) } else { update() }
+    }
+
     static func enqueue(_ request: Request) {
+        let returnInput = EditorHost.handoffPanelReturn
+        let initial = (EditorHost.handoffPanelPage ?? request.initial).flatMap { key in
+            request.supportsPanelPage(key) ? key : nil
+        }
         generation &+= 1
         let current = generation
         DispatchQueue.main.async {
             guard generation == current else { return }
-            if let active,let navigation = active.navigationController,navigation.presentingViewController != nil {
-                for controller in navigation.viewControllers.compactMap({ $0 as? FeiEditorControls }) { controller.update(request) }
+            if let active,active.namespace == (request.namespace ?? "table"),let navigation = active.navigationController,navigation.presentingViewController != nil || navigation === EditorHost.active?.editingPanel {
+                if (active.request.compact == true) != (request.compact == true) {
+                    configureDetents(navigation,compact: request.compact == true,animated: true)
+                }
+                if let initial { active.section = initial }
+                active.update(request)
                 return
             }
             guard let host = EditorHost.active?.navigationController?.topViewController else { return }
-            let restore = ["format","insert","block"].contains(request.namespace ?? "") ? EditorHost.active?.navigationCoordinator?.captureEditorInputReturn() : nil
+            let prior = EditorHost.active?.editingPanel?.topViewController as? FeiEditorControls
+            let restore = ["format","insert","block","table","objects"].contains(request.namespace ?? "table")
+                ? EditorHost.active?.navigationCoordinator?.captureEditorInputReturn(force: returnInput || prior?.returnsInput == true) : nil
             host.view.endEditing(true)
             let present = {
                 guard generation == current else { return }
-                let controller = FeiEditorControls(request,restoreInput: restore)
+                let controller = FeiEditorControls(request,section: initial,restoreInput: restore)
                 active = controller
                 let navigation = UINavigationController(rootViewController: controller)
                 navigation.overrideUserInterfaceStyle = EditorHost.active?.navigationCoordinator?.interfaceAppearance ?? .unspecified
                 navigation.navigationBar.accessibilityIdentifier = "fei.\(request.namespace ?? "table").navigation"
-                if let section = request.initial { navigation.setViewControllers([controller,FeiEditorControls(request,section: section,restoreInput: restore)],animated: false) }
-                navigation.sheetPresentationController?.detents = [.large()]
+                if controller.isEditingPanel {
+                    if EditorHost.active?.attachEditingPanel(navigation) != true {
+                        active = nil
+                        controller.notifyClose()
+                        controller.restoreInput()
+                    }
+                    return
+                }
+                configureDetents(navigation,compact: request.compact == true,animated: false)
                 navigation.sheetPresentationController?.prefersGrabberVisible = true
                 navigation.presentationController?.delegate = controller
                 host.present(navigation,animated: true) { navigation.presentationController?.delegate = controller }
@@ -125,11 +274,13 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
 
     static func invalidate() {
         generation &+= 1
-        active?.dismiss(animated: true)
+        if let nav = active?.navigationController, nav === EditorHost.active?.editingPanel {
+            EditorHost.active?.removeEditingPanel(nav)
+        } else { active?.closeControls {} }
         active = nil
     }
 
-    override func numberOfSections(in tableView: UITableView) -> Int { sections.count }
+    override func numberOfSections(in tableView: UITableView) -> Int { isEditingPanel ? 0 : sections.count }
     override func tableView(_ tableView: UITableView,numberOfRowsInSection section: Int) -> Int { sections[section].actions.count }
     override func tableView(_ tableView: UITableView,titleForHeaderInSection section: Int) -> String? { sections[section].title }
     override func tableView(_ tableView: UITableView,cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -158,24 +309,33 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
     override func tableView(_ tableView: UITableView,didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath,animated: true)
         let action = sections[indexPath.section].actions[indexPath.row]
-        perform(action)
+        perform(action, serial: request.serial)
     }
-    private func perform(_ action: Request.Section.Action) {
-        guard action.enabled,!waiting else { return }
+    private func perform(_ action: Request.Section.Action, serial: UInt64) {
+        guard request.serial == serial, action.enabled, !waiting else { return }
         if let section = action.submenu {
-            navigationController?.pushViewController(FeiEditorControls(request,section: section,restoreInput: restoreEditorInput),animated: !UIAccessibility.isReduceMotionEnabled)
+            guard request.panelSection(section) != nil else { return }
+            setPage(section)
             return
         }
         waiting = true
-        updateToolbar()
-        tableView.reloadData()
         let command: [String: Any] = ["action":request.command ?? "table-action","value":action.key,"selection_serial":request.serial]
         guard let data = try? JSONSerialization.data(withJSONObject: command),let json = String(data: data,encoding: .utf8) else { return }
         let perform = { json.withCString { fei_ios_command($0) } }
-        if action.dismiss == true {
+        let takesOverPanel = (action.key == "link" && ["format","insert"].contains(namespace))
+            || (namespace == "block" && ["table","add-below"].contains(action.key))
+            || (namespace == "objects" && !action.key.hasPrefix("board:"))
+        if takesOverPanel, EditorHost.active?.editingPanel === navigationController {
+            // Preserve the original input return until the destination takes over the dock.
+            perform()
+        } else if action.dismiss == true || (namespace == "block" && action.key == "comment-block") {
+            // Block comments hand off to their composer without a follow-up block request.
             Self.generation &+= 1
             Self.active = nil
-            dismiss(animated: true,completion: perform)
+            closeControls {
+                perform()
+                if action.restore_input == true { self.restoreInput(requested: true) }
+            }
         } else { perform() }
     }
 }

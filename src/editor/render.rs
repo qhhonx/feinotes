@@ -70,6 +70,18 @@ pub(super) enum Reveal {
     Find(Pos),
     /// A block, put 24px below the top.
     Block(BlockId),
+    /// Place the original card at its previous offset below the visible top.
+    BoardReturn(BlockId, Pixels),
+    /// Reflow retains the text that sat at the top of the window.
+    Reading(Pos, Pixels),
+}
+
+pub(super) struct ViewportAnchor {
+    flow: (f32, f32, f32),
+    size: Size<Pixels>,
+    reading: Option<(Pos, Pixels, usize)>,
+    editing: Option<Pos>,
+    reveal_frames: u8,
 }
 
 /// `box-shadow: 0 0 0 1px` around a radius-8 bordered box. (A GPUI shadow
@@ -1670,13 +1682,117 @@ impl Editor {
         }
     }
 
+    pub(super) fn usable_viewport(&self) -> Bounds<Pixels> {
+        let raw = self.list.viewport_bounds();
+        let (top, bottom) = editor_chrome_insets();
+        Bounds::new(point(raw.left(), raw.top() + px(top)), size(raw.size.width, (raw.size.height - px(top + bottom)).max(px(1.))))
+    }
+
+    fn caret_rect(&self, p: Pos) -> Option<Bounds<Pixels>> {
+        self.cache.borrow().get(&p.block).map(|l| {
+            let at = if self.caret_row_end == Some((p.block, p.offset)) {
+                l.position_at_row_end(p.offset)
+            } else {
+                l.position_for(p.offset)
+            };
+            Bounds::new(at, size(px(2.), l.line_height))
+        })
+    }
+
+    fn editing_rect(&self) -> Option<Bounds<Pixels>> {
+        if let Some(selection) = self.core.block_sel {
+            return self.block_bounds.borrow().get(&selection.head).copied();
+        }
+        let head = self.core.sel.head;
+        self.caret_rect(head).or_else(|| self.img.boxes.borrow().get(&head.block).copied())
+    }
+
+    fn reading_anchor(&self, top: Pixels) -> Option<(Pos, Pixels, usize)> {
+        let layouts = self.cache.borrow();
+        let (&id, text) = layouts.iter()
+            .filter(|(_, text)| text.bounds.top() <= top && text.bounds.bottom() > top)
+            .min_by_key(|(id, text)| (text.bounds.left(), id.0))?;
+        let row = text.rows.iter().find(|row| text.bounds.top() + row.y + row.h > top)?;
+        Some((Pos::new(id, row.range.start), text.bounds.top() + row.y + row.base_dy - top, row.range.end))
+    }
+
+    fn preserve_viewport_on_resize(&mut self, view: Bounds<Pixels>, window: &Window) {
+        let flow = (self.layout.content, theme::body_size(), theme::body_line());
+        let target = self.core.block_sel.map_or(self.core.sel.head, |b| Pos::new(b.head, 0));
+        let visible = !self.read_only && self.editing_rect().is_some_and(|rect| {
+            rect.top() >= view.top() && rect.top() + rect.size.height.min(view.size.height) <= view.bottom()
+        });
+        let mut editing = (visible && self.focus.is_focused(window)).then_some(target);
+        let mut reading = self.reading_anchor(view.top());
+        let mut reveal_frames = 0;
+        if let Some(previous) = &self.viewport_anchor {
+            let reflowed = previous.flow != flow || previous.size.width != view.size.width;
+            if !self.read_only && previous.editing == Some(target)
+                && matches!(self.reveal, None | Some((Reveal::Caret, _)))
+            {
+                // The list, keyboard guide and line wrapping can settle on
+                // different frames. Retain the target through those layouts.
+                reveal_frames = if reflowed || previous.size.height != view.size.height {
+                    4
+                } else {
+                    previous.reveal_frames.saturating_sub(1)
+                };
+                if reveal_frames > 0 {
+                    editing = Some(target);
+                    if !visible && self.reveal.is_none() { self.reveal = Some((Reveal::Caret, 0)); }
+                }
+            } else if self.reveal.is_none() && reflowed && previous.editing.is_none()
+                && let Some((pos, y, _)) = previous.reading
+            {
+                reading = previous.reading;
+                self.reveal = Some((Reveal::Reading(pos, y), 0));
+            }
+        }
+        self.viewport_anchor = Some(ViewportAnchor { flow, size: view.size, reading, editing, reveal_frames });
+    }
+
+    #[cfg(all(target_os = "ios", feature = "mobile-qa"))]
+    pub(crate) fn mobile_document_viewport_probe(&self) -> serde_json::Value {
+        let view = self.usable_viewport();
+        let selection = self.core.sel;
+        let caret = self.editing_rect().map(|b| [f32::from(b.top() - view.top()), f32::from(b.size.height)]);
+        let reading = self.reading_anchor(view.top()).map(|(p, y, end)| (p, f32::from(y), end));
+        let blocks = self.block_bounds.borrow();
+        let mut board = None;
+        let mut visible_blocks = Vec::new();
+        self.core.doc.for_each_block(|b| {
+            let Some(rect) = blocks.get(&b.id) else { return };
+            let bounds = [rect.left(), rect.top(), rect.size.width, rect.size.height].map(f32::from);
+            if matches!(b.kind, BlockKind::Board(_)) { board = Some(bounds); }
+            if rect.bottom() > view.top() && rect.top() < view.bottom() && visible_blocks.len() < 32 {
+                let bold: Vec<_> = b.text.spans().filter_map(|(range,marks)| marks.bold.then_some([range.start,range.end])).collect();
+                let runs: Vec<_> = b.text.spans().map(|(r,m)| serde_json::json!({"start":r.start,"end":r.end,"bold":m.bold,"italic":m.italic,"underline":m.underline,"strike":m.strike,"code":m.code,"color":m.text_color.as_ref().map(|c|&c.0),"highlight":m.bg_color.as_ref().map(|c|&c.0),"link":m.link})).collect();
+                let layout = self.cache.borrow();
+                let atoms: Vec<_> = b.text.spans().filter_map(|(range,marks)| {
+                    let kind = match &marks.inline.as_ref()?.kind {
+                        InlineKind::Button(_) => "button", InlineKind::Reminder(_) => "reminder",
+                        InlineKind::Equation(_) => "equation", InlineKind::File(_) => "file-preview", _ => return None,
+                    };
+                    let pos = super::core::Pos::new(b.id,range.start);
+                    let rect = self.button_rect(pos).or_else(|| layout.get(&b.id)?.rects_for(range).into_iter().next())?;
+                    let bounds = [rect.left(),rect.top(),rect.size.width,rect.size.height].map(f32::from);
+                    Some(serde_json::json!({"kind":kind,"rect":bounds}))
+                }).collect();
+                visible_blocks.push(serde_json::json!({"kind":format!("{:?}",b.kind),"text":b.text.text.chars().take(80).collect::<String>(),"rect":bounds,"bold":bold,"runs":runs,"atoms":atoms}));
+            }
+        });
+        serde_json::json!({
+            "reading":reading,"selection":selection,"caret":caret,"board":board,"blocks":visible_blocks,"databaseOpen":self.table_open(),
+            "body":self.core.doc.plain_text().chars().take(12000).collect::<String>(),"marked":self.marked.is_some(),"editing":!self.read_only,
+            "viewport":[f32::from(view.top()),f32::from(view.size.width),f32::from(view.size.height)]
+        })
+    }
+
     /// Applies the pending scroll request against this frame's layout. A
     /// target outside the rendered items is first brought on screen by its
     /// item and refined on the next frame.
     fn apply_reveal(&mut self, window: &mut Window) {
-        let raw = self.list.viewport_bounds();
-        let (top, bottom) = editor_chrome_insets();
-        let view = Bounds::new(point(raw.left(), raw.top() + px(top)), size(raw.size.width, (raw.size.height - px(top + bottom)).max(px(1.))));
+        let view = self.usable_viewport();
         #[cfg(target_os = "ios")]
         if let Some(find) = &mut self.find && find.native_viewport != Some(view.size) {
             find.native_viewport = Some(view.size);
@@ -1684,28 +1800,25 @@ impl Editor {
                 self.reveal = Some((Reveal::Find(Pos::new(*id,range.start)),0));
             }
         }
+        #[cfg(target_os = "ios")]
+        let resized = self.viewport_anchor.as_ref().is_some_and(|previous|previous.size != view.size);
+        self.preserve_viewport_on_resize(view, window);
+        #[cfg(target_os = "ios")]
+        if resized && !self.read_only {
+            let selected = self.core.block_sel.map_or(self.core.sel.head.block,|s|s.head);
+            let object = self.inspected_block().or_else(|| self.core.kind_of(selected)
+                .filter(|k|matches!(k,BlockKind::Countdown(_) | BlockKind::Image {..} | BlockKind::File(_))).map(|_|selected));
+            if let Some(id) = object {
+                let fits = self.block_bounds.borrow().get(&id).is_some_and(|r| r.top() >= view.top()
+                    && r.top()+r.size.height.min(view.size.height) <= view.bottom()+px(1.));
+                if !fits { self.reveal = Some((Reveal::Block(id),0)); }
+            }
+        }
         let Some((req, tries)) = self.reveal.take() else { return };
-        let caret_rect = |p: Pos| {
-            self.cache.borrow().get(&p.block).map(|l| {
-                let at = if self.caret_row_end == Some((p.block, p.offset)) {
-                    l.position_at_row_end(p.offset)
-                } else {
-                    l.position_for(p.offset)
-                };
-                Bounds::new(at, size(px(2.), l.line_height))
-            })
-        };
         let (block, target) = match req {
-            Reveal::Caret => match self.core.block_sel {
-                Some(b) => (b.head, self.block_bounds.borrow().get(&b.head).copied()),
-                // A selected image has no text layout: keep its box in view.
-                None => {
-                    let h = self.core.sel.head;
-                    (h.block, caret_rect(h).or_else(|| self.img.boxes.borrow().get(&h.block).copied()))
-                }
-            },
-            Reveal::Find(p) => (p.block, caret_rect(p)),
-            Reveal::Block(id) => (id, self.block_bounds.borrow().get(&id).copied()),
+            Reveal::Caret => (self.core.block_sel.map_or(self.core.sel.head.block, |b| b.head), self.editing_rect()),
+            Reveal::Find(p) | Reveal::Reading(p, _) => (p.block, self.caret_rect(p)),
+            Reveal::Block(id) | Reveal::BoardReturn(id, _) => (id, self.block_bounds.borrow().get(&id).copied()),
         };
         let Some(t) = target else {
             if tries < 3
@@ -1718,7 +1831,7 @@ impl Editor {
             }
             return;
         };
-        let margin = px(40.);
+        let margin = px(40.).min(((view.size.height - t.size.height) / 2.).max(px(0.)));
         let d = match req {
             Reveal::Caret if t.top() < view.top() + margin => t.top() - (view.top() + margin),
             Reveal::Caret if t.bottom() > view.bottom() - margin => {
@@ -1731,6 +1844,12 @@ impl Editor {
             Reveal::Find(_) if t.top() >= view.top() + px(250.) && t.bottom() <= view.bottom() - margin => px(0.),
             Reveal::Find(_) => t.top() - (view.top() + view.size.height / 2.),
             Reveal::Block(_) => t.top() - view.top() - px(24.),
+            Reveal::BoardReturn(_, y) => {
+                let visible = px(44.).min(view.size.height);
+                let y = y.clamp(visible.min(t.size.height) - t.size.height, view.size.height - visible);
+                t.top() - view.top() - y
+            }
+            Reveal::Reading(_, y) => t.top() - view.top() - y,
         };
         if d != px(0.) {
             self.list.scroll_by(d);
@@ -1748,7 +1867,7 @@ impl Editor {
             if x != offset.x { scroll.set_offset(point(x, offset.y)); window.request_animation_frame(); }
         }
         // Unwrapped code scrolls sideways to keep the caret (or find hit) in view.
-        if !matches!(req, Reveal::Block(_))
+        if matches!(req, Reveal::Caret | Reveal::Find(_))
             && let Some((scroll, _)) = self.code_hscroll.borrow().get(&block)
         {
             let (b, off, max) = (scroll.bounds(), scroll.offset(), crate::gpui_compat::max_scroll_x(scroll));
@@ -1860,7 +1979,22 @@ impl Editor {
                     window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
                 }
                 #[cfg(target_os = "ios")]
-                super::touch::paint(&entity,bounds,window,cx);
+                {
+                    super::touch::paint(&entity,bounds,window,cx);
+                    if entity.read(cx).mobile_block_picking && !read_only {
+                        let editor = entity.clone();
+                        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Capture || event.button != MouseButton::Left || !bounds.contains(&event.position) { return; }
+                            editor.update(cx, |ed,cx| {
+                                if ed.mobile_block_picking && ed.list.viewport_bounds().contains(&event.position) {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                    ed.pick_mobile_block(event.position,window,cx);
+                                }
+                            });
+                        });
+                    }
+                }
                 // Links point (`cursor: pointer`).
                 for h in &link_hitboxes {
                     window.set_cursor_style(CursorStyle::PointingHand, h);
@@ -2173,6 +2307,8 @@ impl Editor {
 
     /// "N 字" chip at the bottom right while text is selected (§2).
     fn word_counter(&self) -> Option<AnyElement> {
+        #[cfg(target_os = "ios")]
+        if self.mobile_block_picking { return None; }
         let n = if let Some(sel) = self.core.block_sel {
             // Walking a long document for the selected blocks costs ~10ms
             // (1M chars): once per selection and edit, not every frame.

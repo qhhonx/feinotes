@@ -15,9 +15,9 @@ unsafe extern "C" {
 
 impl Workspace {
     pub(crate) fn mobile_can_select(&self,cx:&App) -> bool {
-        let ipad = !unsafe { crate::ipad::fei_ios_is_phone() };
-        !self.library_switching && (!self.is_shared() || ipad && self.mobile_personal_browser(cx))
-            && (matches!(self.view,View::Home | View::Folder) || ipad && self.view==View::Doc)
+        let browser = unsafe { crate::ipad::fei_ios_supports_workspace_browser() };
+        !self.library_switching && (!self.is_shared() || browser && self.mobile_personal_browser(cx))
+            && (matches!(self.view,View::Home | View::Folder) || browser && self.view==View::Doc)
     }
 
     pub(crate) fn open_mobile_batch(&mut self, cx: &mut Context<Self>) {

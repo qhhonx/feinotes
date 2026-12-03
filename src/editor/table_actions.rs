@@ -19,6 +19,8 @@ pub(super) enum TableAction {
 impl Editor {
     pub(super) fn table_action(&mut self, action: TableAction, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only { return; }
+        #[cfg(target_os = "ios")]
+        if !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
         let preserve = matches!(&action,TableAction::Background(_) | TableAction::Vertical(_));
         self.menu = None;
         match action {

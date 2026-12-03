@@ -323,7 +323,7 @@ fn board_step(c: &mut Core, rng: &mut Rng) -> String {
 /// Block mode takes only block commands (the view ignores text ones).
 fn block_mode_step(c: &mut Core, rng: &mut Rng) -> String {
     let ids = c.block_sel_ids();
-    match rng.below(8) {
+    match rng.below(9) {
         0 | 1 => {
             c.delete_selected_blocks();
             format!("block mode: delete {ids:?}")
@@ -346,6 +346,11 @@ fn block_mode_step(c: &mut Core, rng: &mut Rng) -> String {
         5 => {
             c.undo();
             "block mode: undo".into()
+        }
+        8 => {
+            let down = rng.chance(50);
+            c.move_adjacent_blocks(&ids, down);
+            format!("block mode: move adjacent {ids:?} (down {down})")
         }
         _ => {
             // Paste and Enter leave block mode at the end of the selection.
@@ -371,7 +376,7 @@ fn table_step(c: &mut Core, rng: &mut Rng) -> String {
     let t = c.table(table).unwrap();
     let (nr, nc) = (t.rows.len(), t.ncols());
     let slot = |rng: &mut Rng| (rng.below(nr), rng.below(nc));
-    let kind = *rng.pick(&[CellSelKind::Range, CellSelKind::Rows, CellSelKind::Cols]);
+    let kind = *rng.pick(&[CellSelKind::Range, CellSelKind::Rows, CellSelKind::Cols, CellSelKind::Table]);
     let mut s = CellSel { table, anchor: slot(rng), head: slot(rng), kind };
     // Or one cell, as Shift+↑/↓ past its first / last text block selects it.
     if rng.chance(25) {
@@ -421,7 +426,17 @@ fn table_step(c: &mut Core, rng: &mut Rng) -> String {
 /// Inline objects: insert one at the caret, or edit the one under it.
 fn object_step(c: &mut Core, rng: &mut Rng) -> String {
     let p = c.sel.head;
-    match rng.below(6) {
+    match rng.below(8) {
+        6 => {
+            let target = super::core::ObjectInsertTarget::Selection;
+            c.commit_button_insert(target,&InlineButton::new(ButtonAction::DuplicatePage));
+            "commit_button_draft".into()
+        }
+        7 => {
+            let target = super::core::ObjectInsertTarget::Selection;
+            c.commit_countdown_insert(target,Countdown {duration:300.,dhms:[0,0,5,0],..Default::default()});
+            "commit_countdown_draft".into()
+        }
         0 => {
             c.insert_equation(rng.pick(&["x^2", "a<b", ""]));
             "insert_equation".into()

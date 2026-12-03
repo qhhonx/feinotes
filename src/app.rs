@@ -2956,7 +2956,8 @@ fn apply_cloud_notes(root: &std::path::Path, notes: &[crate::cloud_sync::NoteCha
                         selection = saved;
                         editor.autoscroll = true;
                     }
-                    editor.receive_document_at(&crate::editor::core::Core::new(change.document.clone()), selection, cx);
+                    editor.receive_document_state(&crate::editor::core::Core::new(change.document.clone()), selection,
+                        origin.is_some_and(|(id,_)| id == cx.entity_id()), cx);
                     if let Some(modified) = modified { editor.modified = modified; }
                 });
                 if !remote {

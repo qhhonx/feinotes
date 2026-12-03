@@ -215,7 +215,18 @@ impl Editor {
         let tabs = target == EmojiTarget::DocIcon;
         let viewport = window.viewport_size();
         let mobile = cfg!(target_os = "ios");
-        let PickerLayout { width,height,inset,boundary,columns,scroll_height } = picker_layout(viewport,tabs,mobile);
+        // Native navigation and the single editing toolbar can overlay the GPUI frame.
+        // Keep the picker in the visible editor and keep the triggering glyph in sight.
+        let (chrome_top,chrome_bottom) = if mobile { super::render::editor_chrome_insets() } else { (0.,0.) };
+        let viewport_bottom = f32::from(viewport.height) - chrome_bottom;
+        let below = (viewport_bottom - 8. - f32::from(a.bottom()) - OFFSET).max(0.);
+        let above = (f32::from(a.top()) - OFFSET - chrome_top - 8.).max(0.);
+        let usable = (viewport_bottom - chrome_top).max(1.);
+        let panel_space = if mobile && above.max(below) >= 160. {
+            (above.max(below) + 16.).min(usable)
+        } else { usable };
+        let PickerLayout { width,height,inset,boundary,columns,scroll_height } =
+            picker_layout(size(viewport.width,px(panel_space)),tabs,mobile);
         let q = self.emoji_query(cx);
         let searching = !q.is_empty();
         let secs = sections(&q,columns);
@@ -416,9 +427,11 @@ impl Editor {
         let (l, t, r, b) = (f32::from(a.left()), f32::from(a.top()), f32::from(a.right()), f32::from(a.bottom()));
         let over_below = (b + OFFSET + height - (vh - boundary)).max(0.);
         let over_right = (t + height - (vh - boundary)).max(0.);
-        let (x, y) = if over_below <= over_right { (l, b + OFFSET) } else { (r + OFFSET, t) };
+        let (x, y) = if mobile {
+            (l, if below >= height || below >= above { b + OFFSET } else { t - OFFSET - height })
+        } else if over_below <= over_right { (l, b + OFFSET) } else { (r + OFFSET, t) };
         let x = x.min(vw - boundary - width).max(boundary);
-        let y = y.min(vh - boundary - height).max(boundary);
+        let y = y.min(viewport_bottom - boundary - height).max(chrome_top + boundary);
         Some(at(self.rel(point(px(x), px(y))), Anchor::TopLeft, el))
     }
 }

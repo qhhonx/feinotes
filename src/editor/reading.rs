@@ -46,9 +46,12 @@ impl Editor {
             return;
         }
         #[cfg(target_os = "ios")]
-        self.reset_touch_selection();
+        {
+            self.reset_touch_selection();
+            self.mobile_block_picking = false;
+        }
         self.read_only = on;
-        if on { self.discard_open_board(); self.cancel_file_resize(); }
+        if on { self.discard_open_board(); self.cancel_file_resize(); self.cancel_image_resize(); self.cancel_crop(cx); }
         self.ro_doc = on.then(|| self.core.doc.clone());
         self.core.break_coalescing();
         self.menu = None;

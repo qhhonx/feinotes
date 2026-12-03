@@ -36,13 +36,63 @@ pub(super) fn palette(prefix: &str, names: &[Option<&str>], current: Option<&str
 
 fn paragraph_kind(name: &str) -> Option<BlockKind> {
     if let Some(level) = name.strip_prefix("heading").and_then(|v| v.parse::<u8>().ok()).filter(|level| (1..=9).contains(level)) { return Some(super::menus::heading(level)); }
-    Some(match name { "text"=>BlockKind::Text,"bullet"=>BlockKind::Bullet { dash: false },"ordered"=>BlockKind::Ordered { seq:None },"todo"=>BlockKind::Todo { done:false },
+    Some(match name { "text"=>BlockKind::Text,"dash"=>BlockKind::Bullet { dash: true },"callout"=>super::menus::callout(None),"bullet"=>BlockKind::Bullet { dash: false },"ordered"=>BlockKind::Ordered { seq:None },"todo"=>BlockKind::Todo { done:false },
         "code"=>super::menus::code_block("Plain Text"),"quote"=>BlockKind::Quote,_=>return None })
 }
 
+const INLINE_MARKS: [(&str, fn(&Marks) -> bool); 4] = [
+    ("bold",|m|m.bold),("italic",|m|m.italic),("underline",|m|m.underline),("strike",|m|m.strike),
+];
+
+fn inline_paragraph_key(kind: &BlockKind) -> Option<&'static str> {
+    Some(match kind {
+        BlockKind::Text => "text",
+        BlockKind::Heading { level: 1, .. } => "heading1",
+        BlockKind::Heading { level: 2, .. } => "heading2",
+        BlockKind::Heading { level: 3, .. } => "heading3",
+        _ => return None,
+    })
+}
+
 impl Editor {
+    fn inline_format_mode(&self) -> Option<&'static str> {
+        if self.read_only || self.mobile_block_picking || self.core.block_sel.is_some() || self.core.cell_sel.is_some() { return None; }
+        let kind = self.core.kind_of(self.core.sel.head.block).filter(|kind| kind.has_text())?;
+        if self.core.sel.is_collapsed() { return Some("paragraph"); }
+        (!matches!(kind,BlockKind::Code { .. })).then_some("text")
+    }
+
+    pub(crate) fn inline_format_state(&self) -> Option<Value> {
+        let mode = self.inline_format_mode()?;
+        let active = if mode == "text" {
+            INLINE_MARKS.into_iter().filter_map(|(key,get)| self.mark_active(get).then_some(key)).collect::<Vec<_>>()
+        } else {
+            self.core.kind_of(self.core.sel.head.block).and_then(inline_paragraph_key).into_iter().collect()
+        };
+        let mixed: Vec<_> = if mode == "text" { INLINE_MARKS.into_iter().filter_map(|(key,get)|self.mobile_mark_state(get).1.then_some(key)).collect() } else { Vec::new() };
+        Some(json!({"mode":mode,"active":active,"mixed":mixed}))
+    }
+
+    pub(crate) fn apply_inline_format(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composing() { return; }
+        match self.inline_format_mode() {
+            Some("text") if INLINE_MARKS.iter().any(|(key,_)| *key == name) => { self.apply_native_format(name,false,window,cx); }
+            Some("paragraph") if matches!(name,"text" | "heading1" | "heading2" | "heading3") => {
+                if self.core.kind_of(self.core.sel.head.block).and_then(inline_paragraph_key) != Some(name) {
+                    self.apply_native_format(name,false,window,cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn native_format_sections(&self, prefix: &str, nested: bool) -> Vec<Value> {
-        let style = |key,title,get: fn(&Marks)->bool| control(&format!("{prefix}{key}"),title,self.mark_active(get));
+        let style = |key,title,get: fn(&Marks)->bool| {
+            let (checked,mixed) = self.mobile_mark_state(get);
+            let mut row = control(&format!("{prefix}{key}"),title,checked);
+            row["mixed"] = json!(mixed);
+            row
+        };
         let (text,bg) = self.current_colors();
         let mut blocks = vec![control(&format!("{prefix}text"),tr("正文","Text"),self.core.selected_blocks().first().and_then(|id|self.core.kind_of(*id)).is_some_and(|k| matches!(k,BlockKind::Text)))];
         for level in 1..=9 {
@@ -50,8 +100,12 @@ impl Editor {
             let checked = self.core.selected_blocks().first().and_then(|id|self.core.kind_of(*id)).is_some_and(|k| matches!(k,BlockKind::Heading { level:l,.. } if *l == level));
             blocks.push(control(&format!("{prefix}heading{level}"),&title,checked));
         }
-        for (key,title) in [("bullet",tr("无序列表","Bullet list")),("ordered",tr("有序列表","Numbered list")),("todo",tr("待办列表","Checklist")),("code",tr("代码块","Code block")),("quote",tr("引用","Quote"))] {
-            let checked = self.core.selected_blocks().first().and_then(|id|self.core.kind_of(*id)).zip(paragraph_kind(key)).is_some_and(|(a,b)|std::mem::discriminant(a)==std::mem::discriminant(&b));
+        for (key,title) in [("bullet",tr("无序列表","Bullet list")),("dash",tr("短横线列表","Dash list")),("callout",tr("高亮块","Callout")),("ordered",tr("有序列表","Numbered list")),("todo",tr("待办列表","Checklist")),("code",tr("代码块","Code block")),("quote",tr("引用","Quote"))] {
+            if key == "callout" && self.markdown { continue; }
+            let checked = self.core.selected_blocks().first().and_then(|id|self.core.kind_of(*id)).zip(paragraph_kind(key)).is_some_and(|(a,b)|match (a,&b) {
+                (BlockKind::Bullet { dash:left },BlockKind::Bullet { dash:right }) => left == right,
+                (left,right) => std::mem::discriminant(left) == std::mem::discriminant(right),
+            });
             blocks.push(control(&format!("{prefix}{key}"),title,checked));
         }
         let fonts: Vec<_> = theme::FONT_COLORS.iter().map(|(name,_)|*name).collect();
@@ -68,13 +122,26 @@ impl Editor {
             group("text-colors",tr("字体颜色","Text color"),true,palette(&format!("{prefix}text-color:"),&fonts,text.as_ref().map(|v|v.0.as_str()),theme::text_color)),
             group("text-highlights",tr("文字背景色","Text highlight"),true,palette(&format!("{prefix}highlight:"),&theme::BG_COLORS,bg.as_ref().map(|v|theme::bg_canon(&v.0)),theme::bg_color)),
         ];
+        if !nested {
+            let mut writing = vec![control("copy-markdown",tr("复制为 Markdown","Copy as Markdown"),false),
+                control("paste-plain",tr("粘贴为纯文本","Paste as plain text"),false),
+                control("space-document",tr("整理本文中西文空格","Space CJK and Latin text in this document"),false)];
+            if !self.markdown { writing.push(control("last-color",tr("应用上次颜色","Apply last colors"),false)); }
+            sections.push(group("writing",tr("更多文字操作","More text actions"),true,writing));
+            sections[0]["actions"].as_array_mut().unwrap().push(submenu("writing-menu",tr("更多文字操作","More text actions"),"writing"));
+            for (key,title,enabled) in [("indent",tr("增加缩进","Indent"),self.core.selected_blocks().iter().any(|id|self.core.can_indent(*id))),
+                ("outdent",tr("减少缩进","Outdent"),self.core.selected_blocks().iter().any(|id|self.core.can_outdent(*id)))] {
+                let mut action = control(key,title,false); action["enabled"] = json!(enabled);
+                sections[1]["actions"].as_array_mut().unwrap().push(action);
+            }
+        }
         if !nested && self.core.sel.head.block != super::core::TITLE && !self.core.is_code(self.core.sel.head.block) {
             let mut link = control("link",tr("链接","Link"),false); link["dismiss"] = json!(true);
             sections[0]["actions"].as_array_mut().unwrap().push(link);
         }
         if self.markdown {
-            sections[0]["actions"].as_array_mut().unwrap().retain(|a|a.get("submenu").is_none());
-            if self.core.cell_sel.is_none() && self.core.cell_of(self.core.sel.head.block).is_none() { sections[1]["actions"].as_array_mut().unwrap().retain(|a|a.get("submenu").is_some()); }
+            sections[0]["actions"].as_array_mut().unwrap().retain(|a|!matches!(a.get("submenu").and_then(|v|v.as_str()),Some("text-colors"|"text-highlights")));
+            if self.core.cell_sel.is_none() && self.core.cell_of(self.core.sel.head.block).is_none() { sections[1]["actions"].as_array_mut().unwrap().retain(|a| !a["key"].as_str().is_some_and(|k| k.strip_prefix(prefix).is_some_and(|key| key.starts_with("align-")))); }
         }
         sections
     }
@@ -83,8 +150,17 @@ impl Editor {
         if self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return false; }
         let mark = match name { "bold"=>Some(Mark::Bold),"italic"=>Some(Mark::Italic),"underline"=>Some(Mark::Underline),"strike"=>Some(Mark::Strike),"inline-code"=>Some(Mark::Code),_=>None };
         self.menu = None;
+        if name == "indent" || name == "outdent" {
+            let indent = name == "indent";
+            if self.core.selected_blocks().iter().any(|id| if indent { self.core.can_indent(*id) } else { self.core.can_outdent(*id) }) {
+                if indent { self.core.indent(); } else { self.core.outdent(); }
+                self.changed(window,cx);
+            }
+            return true;
+        }
         if let Some(mark) = mark { self.toggle_mark(mark,window,cx); return true; }
         if let Some(align) = match name { "align-left"=>Some(Align::Left),"align-center"=>Some(Align::Center),"align-right"=>Some(Align::Right),_=>None } { if self.markdown && self.core.cell_sel.is_none() && self.core.cell_of(self.core.sel.head.block).is_none() { return false; } self.align(align,window,cx); return true; }
+        if name == "callout" && self.markdown { return false; }
         if let Some(kind) = paragraph_kind(name) { self.turn(kind,toggle,window,cx); return true; }
         for (prefix,names) in [("text-color:",theme::FONT_COLORS.iter().map(|(v,_)|*v).collect::<Vec<_>>()),("highlight:",theme::BG_COLORS.to_vec())] {
             if let Some(value) = name.strip_prefix(prefix) {
@@ -106,8 +182,11 @@ impl Editor {
         if self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
         self.table_menu = None;
         let stamp = SelectionStamp::capture(self,"format");
+        let target = if self.core.sel.anchor == self.core.sel.head {
+            tr("当前插入点","Insertion point").to_string()
+        } else { self.core.selected_text().lines().next().unwrap_or("").chars().take(40).collect() };
         let request = json!({"serial":stamp.serial,"namespace":"format","command":"format-action","title":tr("文字与段落","Text and paragraph"),
-            "done":tr("完成","Done"),"context":"","initial":initial.filter(|s|*s == "blocks" || !self.markdown && matches!(*s,"text-colors"|"text-highlights")),"sections":self.native_format_sections("",false)});
+            "done":tr("完成","Done"),"context":target,"resume":tr("继续输入","Continue typing"),"initial":initial.filter(|s|matches!(*s,"blocks"|"writing") || !self.markdown && matches!(*s,"text-colors"|"text-highlights")),"sections":self.native_format_sections("",false)});
         self.format_menu = Some(stamp);
         self.dismiss_touch_menu();
         show_format_request(&request);
@@ -117,7 +196,17 @@ impl Editor {
         let Some(stamp) = self.format_menu.take() else { return };
         if !stamp.matches(self,serial,"format") || self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { self.invalidate_table_controls(); return; }
         if name == "link" { self.link_from_selection(window,cx); return; }
-        if !self.apply_native_format(name,false,window,cx) { self.invalidate_table_controls(); return; }
+        match name {
+            "copy-markdown" => self.copy_markdown(cx),
+            "paste-plain" => { crate::gpui_compat::focus(window,&self.focus,cx); self.paste(true,window,cx); }
+            "space-document" => self.space_document_text(window,cx),
+            "last-color" if !self.markdown => {
+                let (text,background) = self.last_color.clone();
+                self.apply_color(Some(text),Some(background),window,cx);
+            }
+            _ if !self.apply_native_format(name,false,window,cx) => { self.invalidate_table_controls(); return; }
+            _ => {}
+        }
         self.present_format_controls(None,cx);
     }
 

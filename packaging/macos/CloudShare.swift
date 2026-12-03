@@ -452,7 +452,7 @@ private func manageShare(_ request: ShareRequest, revision: UInt64, trace: Share
     #if !FEI_CLOUD_QA
     guard request.accessChannel == nil else { throw ShareError.invalid }
     #endif
-    let container = CKContainer(identifier: containerID)
+    let container = try feiCloudContainer()
     try await shareAccount(container, expected: request.account)
     // Existing participants can still be inspected or removed after access ends.
     if !["members", "revoke", "closeLink", "delete", "leave", "inspectOwnedZone"].contains(request.action) {

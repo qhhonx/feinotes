@@ -103,6 +103,7 @@ enum Resize {
 struct ImageResize {
     id: BlockId,
     from_x: Pixels,
+    touch_y: Option<(Pixels, f32)>,
     start_w: f32,
     /// −1 for the left handles.
     dir: f32,
@@ -111,7 +112,8 @@ struct ImageResize {
     min: f32,
     max: f32,
     aspect: f32,
-    changed: bool,
+    generation: u64,
+    draft: Option<f32>,
     cursor: CursorStyle,
 }
 
@@ -130,6 +132,7 @@ struct CropDrag {
 
 struct CropEdit {
     id: BlockId,
+    generation: u64,
     /// Live box: left, top, right, bottom fractions of the whole image.
     rect: [f32; 4],
     drag: Option<CropDrag>,
@@ -882,8 +885,9 @@ impl R<'_> {
             Src::Local(p) => ui.dims(p),
             _ => None,
         };
-        let g = geometry(*width, *height, *crop, natural, container);
-        let cropping = !self.ghost && ui.crop.as_ref().is_some_and(|c| c.id == id);
+        let (width, height) = if self.ghost { (*width, *height) } else { ed.image_resize_size(id).unwrap_or((*width, *height)) };
+        let g = geometry(width, height, *crop, natural, container);
+        let cropping = !cfg!(target_os = "ios") && !self.ghost && ui.crop.as_ref().is_some_and(|c| c.id == id);
         let (bw, bh) = if cropping { crop_display(&g, container) } else { (g.w, g.h) };
         let active = !self.ghost && ed.image_active(id, self.focused);
         let hovered = !self.ghost && ui.hover == Some(id);
@@ -941,7 +945,12 @@ impl R<'_> {
         // `.img:after`: drawn inside the image — a 2pt accent ring when
         // selected, the quiet hairline under the pointer.
         let outline = (ok && !cropping && (active || hovered)).then(|| resize_outline(radius, active, ring));
-        let handles = (!cfg!(target_os = "ios") && ok && !self.ghost && !cropping && !ed.read_only && (active || hovered)).then(|| {
+        #[cfg(target_os = "ios")]
+        let handles_available = (ed.menu.is_none() || matches!(ed.menu,Some(super::view::Menu::NativeImage { block }) if block == id)) && ui.crop.is_none();
+        #[cfg(not(target_os = "ios"))]
+        let handles_available = true;
+        let handles = (ok && !self.ghost && !cropping && !ed.read_only && (active || hovered && !cfg!(target_os = "ios"))
+            && handles_available).then(|| {
             resize_handles(id, active, false, cx, move |e, (x, _), cursor, p, window, cx| e.start_resize(id, x < 0, cursor, p.x, window, cx))
         });
         let overlay = cropping.then(|| ui.crop.as_ref().map(|c| self.crop_overlay(c, bw, bh, cx))).flatten();
@@ -1139,7 +1148,14 @@ impl Editor {
         let BlockKind::Image { src, width, height, crop, .. } = self.core.kind_of(id)? else { return None };
         let container = self.img.containers.borrow().get(&id).copied().unwrap_or(self.content_width());
         let natural = self.img.local(src).and_then(|p| self.img.dims(&p));
-        Some((geometry(*width, *height, *crop, natural, container), container))
+        let (width, height) = self.image_resize_size(id).unwrap_or((*width, *height));
+        Some((geometry(width, height, *crop, natural, container), container))
+    }
+
+    fn image_resize_size(&self, id: BlockId) -> Option<(Option<f32>, Option<f32>)> {
+        let Some(Resize::Image(r)) = &self.img.resize else { return None };
+        let width = r.draft.filter(|_| r.id == id && r.generation == self.core.generation && !self.read_only)?;
+        Some((Some(width), Some(width * r.aspect)))
     }
 
     /// Row keys that change with the image UI: the empty description shown
@@ -1153,6 +1169,11 @@ impl Editor {
         }
         if let Some(c) = &self.img.crop {
             out.push((c.id, 0x9e37_79b9_u64.wrapping_mul(c.id.0 | 1) ^ 0xc0ff_ee));
+        }
+        if let Some(Resize::Image(r)) = &self.img.resize
+            && let Some(width) = r.draft
+        {
+            out.push((r.id, 0x721e_4be0_0000_0000 | u64::from(width.to_bits())));
         }
         if let Some(Resize::File(r)) = &self.img.resize
             && let Some(layout) = r.draft
@@ -1196,13 +1217,16 @@ impl Editor {
 
     // ---- resize
 
-    fn start_resize(&mut self, id: BlockId, left: bool, cursor: CursorStyle, x: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_resize(&mut self, id: BlockId, left: bool, cursor: CursorStyle, x: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only { return; }
+        #[cfg(target_os = "ios")]
+        if !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
         let Some((g, container)) = self.image_geo(id) else { return };
         let center = self.core.block(id).is_some_and(|b| b.align == Align::Center);
         self.begin_resize(id, Resize::Image(ImageResize {
-            id, from_x: x, start_w: g.w, dir: if left { -1. } else { 1. },
+            id, from_x: x, touch_y: None, start_w: g.w, dir: if left { -1. } else { 1. },
             mul: if center { 2. } else { 1. }, min: MIN, max: container.max(MIN),
-            aspect: g.h / g.w, changed: false, cursor,
+            aspect: g.h / g.w, generation: self.core.generation, draft: None, cursor,
         }), window, cx);
     }
 
@@ -1230,6 +1254,10 @@ impl Editor {
         }
     }
 
+    pub(super) fn cancel_image_resize(&mut self) {
+        if matches!(self.img.resize, Some(Resize::Image(_))) { self.img.resize = None; }
+    }
+
     pub(super) fn cancel_file_resize(&mut self) {
         if matches!(self.img.resize, Some(Resize::File(_))) { self.img.resize = None; }
     }
@@ -1246,7 +1274,9 @@ impl Editor {
         match &mut self.img.resize {
             Some(Resize::Image(r)) => {
                 let dx = f32::from(p.x - r.from_x).round();
-                let width = r.start_w + dx * r.dir * r.mul;
+                let dw = dx * r.dir * r.mul;
+                let dh = r.touch_y.map_or(0., |(from, sign)| f32::from(p.y - from) * sign / r.aspect);
+                let width = r.start_w + if dh.abs() > dw.abs() { dh } else { dw };
                 self.resize_image_width(width, cx);
             }
             Some(Resize::File(r)) => if r.drag(p, lock_aspect) { cx.notify(); },
@@ -1256,24 +1286,26 @@ impl Editor {
 
     fn resize_image_width(&mut self, width: f32, cx: &mut Context<Self>) {
         let Some(Resize::Image(r)) = &mut self.img.resize else { return };
-        let w = clampf(width, r.min, r.max);
-        let id = r.id;
-        let same = matches!(self.core.kind_of(id), Some(BlockKind::Image { width: Some(cw), .. }) if (*cw - w).abs() < 0.01);
-        if same || (!r.changed && (w - r.start_w).abs() < 0.01) { return; }
-        if !r.changed { self.core.checkpoint(EditKind::Other); r.changed = true; }
-        if let Some(BlockKind::Image { width, height, .. }) = self.core.block_mut(id).map(|b| &mut b.kind) {
-            *width = Some(w);
-            *height = Some(w * r.aspect);
-        }
-        cx.notify();
+        if r.generation != self.core.generation || self.read_only { return; }
+        let width = clampf(width, r.min, r.max);
+        let draft = ((width - r.start_w).abs() >= 0.01).then_some(width);
+        if r.draft != draft { r.draft = draft; cx.notify(); }
     }
 
     pub(super) fn end_resize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(resize) = self.img.resize.take() else { return };
         match resize {
-            Resize::Image(r) if r.changed => {
-                self.core.dirty = false;
-                cx.emit(EditorEvent::Changed);
+            Resize::Image(r) if r.generation == self.core.generation && !self.read_only => {
+                #[cfg(target_os = "ios")]
+                if !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { cx.notify(); return; }
+                if let Some(w) = r.draft && matches!(self.core.kind_of(r.id), Some(BlockKind::Image { .. })) {
+                    self.core.checkpoint(EditKind::Other);
+                    if let Some(BlockKind::Image { width, height, .. }) = self.core.block_mut(r.id).map(|b| &mut b.kind) {
+                        *width = Some(w);
+                        *height = Some(w * r.aspect);
+                    }
+                    self.changed_preserving_viewport(window,cx);
+                }
             }
             Resize::File(r) if r.generation == self.core.generation => {
                 if let Some(layout) = r.draft { self.set_file_preview_layout(r.id, layout, window, cx); }
@@ -1290,6 +1322,9 @@ impl Editor {
     }
 
     fn start_crop(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only { return; }
+        #[cfg(target_os = "ios")]
+        if !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
         if self.img.crop.as_ref().is_some_and(|c| c.id != id) {
             self.save_crop(false, window, cx);
         }
@@ -1297,7 +1332,7 @@ impl Editor {
         if g.w < MIN || g.h < MIN {
             return;
         }
-        self.img.crop = Some(CropEdit { id, rect: g.crop, drag: None });
+        self.img.crop = Some(CropEdit { id, generation: self.core.generation, rect: g.crop, drag: None });
         cx.notify();
     }
 
@@ -1305,6 +1340,14 @@ impl Editor {
     /// keeps the zoom the whole image had while cropping.
     pub(super) fn save_crop(&mut self, reselect: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(c) = self.img.crop.take() else { return };
+        #[cfg(target_os = "ios")]
+        let can_edit = crate::cloud_sync::shared::can_edit_in(&self.library_root,cx);
+        #[cfg(not(target_os = "ios"))]
+        let can_edit = true;
+        if c.generation != self.core.generation || self.read_only || !can_edit {
+            cx.notify();
+            return;
+        }
         let round = |v: f32| (v * 10000.).round() / 10000.;
         let rect = c.rect.map(|v| clampf(round(v), 0., 1.));
         let new = valid_crop(Some(rect));
@@ -1368,7 +1411,8 @@ impl Editor {
         let caret = !self.core.in_block_mode() && self.core.sel.is_collapsed() && self.core.sel.head.block == id;
         let owner = caret || self.core.block_sel_ids() == [id] || self.img.caption_focus == Some(id);
         if !owner {
-            self.save_crop(false, window, cx);
+            if cfg!(target_os = "ios") { self.cancel_crop(cx); }
+            else { self.save_crop(false, window, cx); }
         }
     }
 
@@ -2272,7 +2316,7 @@ impl Editor {
                     }
                     e.img.generation += 1;
                     #[cfg(target_os = "ios")]
-                    e.refresh_native_image_form(cx);
+                    e.refresh_native_media_form(cx);
                     cx.notify();
                 });
             })
@@ -2628,7 +2672,60 @@ fn localize_images_at(assets: &Path, root: Option<&Path>, blocks: &mut Vec<Block
 
 #[cfg(target_os = "ios")]
 impl Editor {
-    pub(super) fn open_native_image(&mut self, block: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+    #[cfg(feature = "mobile-qa")]
+    pub(super) fn mobile_image_probe(&self) -> Vec<serde_json::Value> {
+        self.img.boxes.borrow().iter().filter_map(|(id,b)| {
+            let BlockKind::Image { width, height, crop, .. } = self.core.kind_of(*id)? else { return None };
+            Some(serde_json::json!({"id":id.0,"rect":[f32::from(b.left()),f32::from(b.top()),f32::from(b.size.width),f32::from(b.size.height)],
+                "width":width,"height":height,"crop":crop,"selected":self.mobile_image_target() == Some(*id)}))
+        }).collect()
+    }
+
+    pub(super) fn touch_media_grips(&self, window: &Window, cx: &App) -> Option<(BlockId, [Bounds<Pixels>; 4])> {
+        if self.read_only || !matches!(self.menu,None | Some(super::view::Menu::NativeImage {..} | super::view::Menu::NativeFilePreview {..})) || self.img.crop.is_some()
+            || !crate::cloud_sync::shared::can_edit_in(&self.library_root, cx) { return None; }
+        let focused = self.focus.is_focused(window) || self.menu.is_some();
+        let (id, b) = if let Some(id) = self.active_image(focused) {
+            let BlockKind::Image { src, .. } = self.core.kind_of(id)? else { return None };
+            self.img.local(src)?;
+            (id, self.img.boxes.borrow().get(&id).copied()?)
+        } else {
+            let id = self.active_file(focused)?;
+            let frame = self.file_preview_frame(id)?;
+            if !frame.resizable() { return None; }
+            (id, self.file.boxes.borrow().get(&id).copied()?)
+        };
+        let viewport = self.list.viewport_bounds();
+        let radius = px(20.).min(b.size.width / 2.).min(b.size.height / 2.);
+        let grips = [(b.left(), b.top()), (b.right(), b.top()), (b.left(), b.bottom()), (b.right(), b.bottom())]
+            .map(|(x, y)| Bounds::new(point(x - radius, y - radius), size(radius * 2., radius * 2.)).intersect(&viewport));
+        Some((id, grips))
+    }
+
+    pub(super) fn start_touch_media_resize(&mut self, id: BlockId, corner: usize, from: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let axes = (if corner % 2 == 0 { -1 } else { 1 }, if corner < 2 { -1 } else { 1 });
+        if matches!(self.core.kind_of(id), Some(BlockKind::File(_))) {
+            self.start_touch_file_resize(id, axes, from, window, cx);
+        } else {
+            self.start_resize(id, axes.0 < 0, CursorStyle::ResizeLeftRight, from.x, window, cx);
+            if let Some(Resize::Image(r)) = &mut self.img.resize { r.touch_y = Some((from.y, f32::from(axes.1))); }
+        }
+    }
+
+    pub(crate) fn mobile_image_target(&self) -> Option<BlockId> { self.active_image(true) }
+
+    pub(crate) fn can_crop_mobile_image(&self) -> bool {
+        let Some(id) = self.mobile_image_target() else { return false };
+        let Some(BlockKind::Image { src,.. }) = self.core.kind_of(id) else { return false };
+        self.img.local(src).is_some_and(|path| self.img.dims(&path).is_some())
+            && self.image_geo(id).is_some_and(|(g,_)|g.w >= MIN && g.h >= MIN)
+    }
+    pub(crate) fn open_mobile_crop(&mut self, id: BlockId,window: &mut Window,cx: &mut Context<Self>) {
+        if !self.can_crop_mobile_image() || self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+        self.start_crop(id,window,cx);
+        self.open_native_image(id,window,cx);
+    }
+    pub(crate) fn open_native_image(&mut self, block: BlockId, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) || !matches!(self.core.kind_of(block),Some(BlockKind::Image { .. })) { return; }
         self.core.clear_block_sel();
         self.core.cell_sel = None;
@@ -2677,7 +2774,7 @@ impl Editor {
         if action != "object-edit" || !matches!(edit,Some(("width",_))) { self.end_resize(window,cx); }
         match action {
             "object-submit" | "object-close"=>{
-                if action == "object-submit" { self.save_crop(false,window,cx); } else { self.cancel_crop(cx); }
+                if action == "object-submit" { self.save_crop(true,window,cx); } else { self.cancel_crop(cx); }
                 self.caption_blurred(block,cx);
                 self.menu = None;
                 cx.notify();

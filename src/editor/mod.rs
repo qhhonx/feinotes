@@ -2,7 +2,7 @@ mod author_rail;
 mod bidi;
 mod board;
 #[cfg(target_os = "ios")]
-mod block_mobile;
+pub(crate) mod block_mobile;
 mod datatable;
 mod button;
 mod caption;

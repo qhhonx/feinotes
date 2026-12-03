@@ -16,16 +16,72 @@ pub(super) fn date_field(key: &str, title: &str, value: i64, whole: bool) -> Val
 }
 pub(super) fn dismiss_form() { unsafe { fei_ios_dismiss_object_form(); } }
 
+fn container_info(kind: &BlockKind) -> Option<(&'static str,&'static str)> {
+    Some(match kind {
+        BlockKind::Callout { .. } => ("callout", tr("高亮块","Callout")),
+        BlockKind::Grid => ("columns", tr("分栏","Columns")),
+        BlockKind::Quote => ("quote", tr("引用","Quote")),
+        BlockKind::Divider => ("divider", tr("分隔线","Divider")),
+        BlockKind::SubPageList => ("subpages", tr("子页面列表","Subpage list")),
+        BlockKind::DataTable(_) => ("database", tr("多维表格","Database")),
+        _ => return None
+    })
+}
+
 impl Editor {
+    pub(crate) fn mobile_enclosing_container(&self) -> Option<String> {
+        if self.read_only || self.core.cell_sel.is_some() { return None }
+        let mut id = self.core.block_sel.map_or(self.core.sel.head.block,|s|s.head);
+        loop {
+            if let Some((kind,_)) = container_info(self.core.kind_of(id)?) { return Some(format!("{kind}:{}:0",id.0)) }
+            id = self.core.parent_of(id)?.id;
+        }
+    }
+
+    /// Drafts leave the persisted body, selection, redo stack and typed slash untouched.
+    /// The existing selection stamp must still match when their command arrives.
+    pub(super) fn start_mobile_object_insert(&mut self, kind: super::menus::SlashKind, action: crate::model::ButtonAction, after: Option<BlockId>, window: &mut Window, cx: &mut Context<Self>) {
+        use super::core::{ObjectInsertTarget, Selection};
+        let caret = self.core.sel.head;
+        let target = if let Some(block) = after {
+            ObjectInsertTarget::After(block)
+        } else if let Some(slash) = self.slash.as_ref() {
+            ObjectInsertTarget::Replace(Selection { anchor: Pos::new(slash.block,slash.trigger), head: Pos::new(slash.block,caret.offset.max(slash.start)) })
+        } else {
+            match self.menu {
+                Some(Menu::Block { block, sub: Some(super::view::BlockSub::Add(_)) }) => ObjectInsertTarget::After(block),
+                Some(Menu::Add { block,.. }) => ObjectInsertTarget::At(Pos::new(block,0)),
+                _ => ObjectInsertTarget::Selection,
+            }
+        };
+        self.slash = None;
+        self.hover = None;
+        self.menu = None;
+        match kind {
+            super::menus::SlashKind::Button => self.draft_new_button(target,action,window,cx),
+            super::menus::SlashKind::Countdown => self.draft_new_countdown(target,window,cx),
+            _ => {}
+        }
+    }
+
     fn mobile_objects(&self, editable: bool) -> Vec<(String,String)> {
         let mut objects = Vec::new();
         let mut board_number = 0;
+        let mut image_number = 0;
         self.core.doc.for_each_block(|block| {
             if let BlockKind::Code { caption,lang,.. } = &block.kind { objects.push((format!("code:{}:0",block.id.0),format!("{}：{} ({lang})",tr("代码块","Code block"),caption.as_deref().unwrap_or(crate::settings::text(super::caption::CODE_CAPTION))))); }
             if !editable { return; }
-            if let BlockKind::Image { caption,.. } = &block.kind { objects.push((format!("image:{}:0",block.id.0),format!("{}：{}",tr("图片","Image"),caption.as_deref().unwrap_or("")))); }
-            if let BlockKind::File(file) = &block.kind && self.file_preview_frame(block.id).is_some() {
-                objects.push((format!("file-preview:{}:0",block.id.0),format!("{}：{}",tr("附件预览尺寸","Attachment preview size"),file.name)));
+            if let Some((kind,title))=container_info(&block.kind) {
+                objects.push((format!("{kind}:{}:0",block.id.0),title.to_owned()));
+            }
+            if let BlockKind::Image { caption,.. } = &block.kind {
+                image_number += 1;
+                let title = caption.as_ref().filter(|s|!s.trim().is_empty()).map_or_else(|| format!("{} {image_number}",tr("图片","Image")),
+                    |text|format!("{}：{text}",tr("图片","Image")));
+                objects.push((format!("image:{}:0",block.id.0),title));
+            }
+            if let BlockKind::File(file) = &block.kind {
+                objects.push((format!("file-preview:{}:0",block.id.0),format!("{}：{}",tr("附件","Attachment"),file.name)));
             }
             if matches!(block.kind,BlockKind::Countdown(_)) { objects.push((format!("countdown:{}:0",block.id.0),tr("倒计时","Countdown").into())); }
             if matches!(block.kind,BlockKind::Board(_)) {
@@ -35,6 +91,7 @@ impl Editor {
             for (range,marks) in block.text.spans() {
                 let Some(inline) = &marks.inline else { continue };
                 let (kind,title,detail) = match &inline.kind {
+                    InlineKind::File(file)=>("file-preview",tr("附件","Attachment"),file.name.clone()),
                     InlineKind::Equation(source)=>("equation",tr("公式","Equation"),source.clone()),
                     InlineKind::Button(button)=>("button",tr("按钮","Button"),button.text.clone()),
                     InlineKind::Reminder(reminder)=>("reminder",tr("日期提醒","Date reminder"),super::reminder::reminder_label(reminder," ")),
@@ -61,23 +118,136 @@ impl Editor {
         if let Ok(json) = std::ffi::CString::new(request.to_string()) { unsafe { fei_ios_present_format_controls(json.as_ptr()); } }
     }
 
+    /// First tap in editing mode inspects the inline object. A second tap can
+    /// activate it, using the same action as a tap while reading.
+    pub(super) fn select_mobile_inline_object(&mut self, at:Pos,cx:&mut Context<Self>) -> bool {
+        if self.read_only || self.marked.is_some() { return false; }
+        let selection = super::core::Selection { anchor:at,head:Pos::new(at.block,at.offset+super::core::EQUATION.len()) };
+        if self.core.sel == selection && self.core.block_sel.is_none() && self.core.cell_sel.is_none() { return false; }
+        self.core.clear_block_sel();
+        self.core.cell_sel = None;
+        self.core.sel = selection;
+        self.core.break_coalescing();
+        self.dismiss_touch_menu();
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn mobile_context_object(&self) -> Option<String> {
+        if self.read_only || self.core.cell_sel.is_some() { return None; }
+        let selection = self.core.sel;
+        let block = match self.core.block_sel {
+            Some(range) if range.head == range.anchor => range.head,
+            Some(_) => return None,
+            None => selection.head.block,
+        };
+        let block_key = |kind: &str| Some(format!("{kind}:{}:0",block.0));
+        match self.core.kind_of(block)? {
+            BlockKind::Code { .. } => block_key("code"),
+            BlockKind::File(_) => block_key("file-preview"),
+            BlockKind::Board(_) => block_key("board"),
+            BlockKind::Countdown(_) => block_key("countdown"),
+            _ if self.core.block_sel.is_none() && selection.anchor.block == block => {
+                let text = self.core.text_of(block)?;
+                let start = selection.head.offset.min(selection.anchor.offset);
+                let end = selection.head.offset.max(selection.anchor.offset);
+                let len = super::core::EQUATION.len();
+                let at = if text.text.get(start..)?.starts_with(super::core::EQUATION) && (start == end || end-start == len) { start }
+                    else if start == end && text.text.get(..start)?.ends_with(super::core::EQUATION) { start - len } else { return None };
+                let inline = text.spans().find(|(range,_)|range.contains(&at))?.1.inline.as_ref()?;
+                let kind = match inline.kind { InlineKind::File(_) => "file-preview", InlineKind::Equation(_) => "equation", InlineKind::Button(_) => "button",InlineKind::Reminder(_) => "reminder",_ => return None };
+                Some(format!("{kind}:{}:{at}",block.0))
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn mobile_object_shortcut_state(&self, key: &str) -> Option<Value> {
+        let mut parts = key.split(':');
+        let kind = parts.next()?;
+        let block = BlockId(parts.next()?.parse().ok()?);
+        match kind {
+            "countdown" => {
+                let BlockKind::Countdown(timer) = &self.core.block(block)?.kind else { return None };
+                let minutes = match timer.dhms {
+                    [0, 0, m, 0] if !timer.by_date => Some(m),
+                    _ => None,
+                };
+                Some(json!({"duration_minutes": minutes}))
+            }
+            "code" => {
+                let block = self.core.block(block)?;
+                let BlockKind::Code { wrap,.. } = &block.kind else { return None };
+                Some(json!({"code_wrap": wrap, "code_folded": block.folded}))
+            }
+            "file-preview" => {
+                use fdl_core::vfs::PathExt as _;
+                let offset = parts.next()?.parse().ok()?;
+                let (file,_) = self.mobile_file_at(Pos::new(block,offset))?;
+                let can_export = super::file::local_path(&self.library_root,&file).is_some_and(|p|p.fs_is_file());
+                Some(json!({"can_export": can_export}))
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn open_context_object(&mut self, target: Option<&str>,window: &mut Window,cx: &mut Context<Self>) {
+        if self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+        if let Some(key) = [self.mobile_context_object(),self.mobile_enclosing_container()].into_iter().flatten().find(|key|Some(key.as_str()) == target) { self.open_object_key(&key,window,cx); }
+    }
+
     pub(crate) fn mobile_object_open(&mut self, serial: u64, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(stamp) = self.format_menu.as_ref() else { return };
         if stamp.serial != serial { return; }
         if !stamp.matches(self,serial,"object-list") { self.invalidate_table_controls(); return; }
         if !self.mobile_objects(!self.read_only && crate::cloud_sync::shared::can_edit_in(&self.library_root,cx)).iter().any(|(key,_)|key == name) { return; }
+        self.open_object_key(name,window,cx);
+    }
+
+    pub(crate) fn mobile_object_shortcut(&mut self, token: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((action,key)) = token.and_then(|s|s.split_once('|')) else { return };
+        if self.mobile_context_object().as_deref() != Some(key) || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+        let Some(block) = key.split(':').nth(1).and_then(|s|s.parse().ok()).map(BlockId) else { return };
+        match (action,self.core.kind_of(block)) {
+            ("copy-code",Some(BlockKind::Code {..})) => { if self.copy_code(block,cx) { self.toast(tr("已复制","Copied"),cx); } }
+            ("wrap-code",Some(BlockKind::Code { .. })) if !self.composing() => self.toggle_code_wrap(block,window,cx),
+            ("fold-code",Some(BlockKind::Code { .. })) if !self.composing() => {
+                if let Some(folded) = self.core.block(block).map(|b|b.folded) { self.set_code_fold(block,!folded,window,cx); }
+            }
+            ("open-preview" | "export-file",_) => {
+                if let Some(offset) = key.split(':').nth(2).and_then(|v|v.parse().ok())
+                    && let Some((f,_)) = self.mobile_file_at(Pos::new(block,offset)) {
+                    if action == "export-file" { self.download_file(&f,cx); } else { self.open_file(&f,cx); }
+                }
+            }
+            ("edit-board",Some(BlockKind::Board(_))) => self.open_board(block,window,cx),
+            _ => {}
+        }
+    }
+
+    pub(super) fn inspected_block(&self) -> Option<BlockId> {
+        match &self.menu {
+            Some(Menu::NativeImage { block } | Menu::NativeFilePreview { block, .. } | Menu::NativeCode { block,.. } |
+                Menu::Button { block,.. } | Menu::Reminder { block,.. } | Menu::Equation { block,.. } | Menu::Link { block,.. }) => Some(*block),
+            _ => self.inspected_countdown(),
+        }
+    }
+
+    fn open_object_key(&mut self,name: &str,window: &mut Window,cx: &mut Context<Self>) {
         let mut parts = name.split(':');
         let (Some(kind),Some(block),Some(offset)) = (parts.next(),parts.next().and_then(|v|v.parse::<u64>().ok()).map(BlockId),parts.next().and_then(|v|v.parse::<usize>().ok())) else { return };
+        self.reveal = Some((super::render::Reveal::Block(block),0));
         self.format_menu = None;
         match kind {
             "code"=>self.open_native_code(block,false,cx),
             "image"=>self.open_native_image(block,window,cx),
-            "file-preview"=>self.open_native_file_preview(block,window,cx),
+            "file-preview"=>self.open_native_file_preview(Pos::new(block,offset),window,cx),
             "equation"=>self.open_equation_editor(Pos::new(block,offset),window,cx),
             "button"=>self.open_button_panel(Pos::new(block,offset),window,cx),
             "reminder"=>self.open_reminder(Pos::new(block,offset),cx),
             "countdown"=>self.open_countdown(block,window,cx),
             "board"=>self.open_board(block,window,cx),
+            "quote"|"divider"|"database"|"subpages"|"callout"|"columns"=>self.present_block_controls(block,cx),
             _=>{},
         }
     }
@@ -92,15 +262,15 @@ impl Editor {
         self.publish_native_object(serial,cx);
     }
 
-    pub(super) fn refresh_native_image_form(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.menu,Some(Menu::NativeImage { .. })) { return; }
+    pub(super) fn refresh_native_media_form(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.menu,Some(Menu::NativeImage { .. } | Menu::NativeFilePreview { .. })) { return; }
         if let Some(serial) = self.format_menu.as_ref().filter(|stamp|stamp.matches(self,stamp.serial,"object-form")).map(|stamp|stamp.serial) { self.publish_native_object(serial,cx); }
     }
 
     fn publish_native_object(&mut self, serial: u64, cx: &App) {
         let request = match self.menu {
             Some(Menu::NativeImage { block })=>self.native_image_request(block),
-            Some(Menu::NativeFilePreview { block })=>self.native_file_preview_request(block),
+            Some(Menu::NativeFilePreview { block,offset })=>self.native_file_preview_request(Pos::new(block,offset)),
             Some(Menu::NativeCode { block,language })=>self.native_code_request(block,language,cx),
             Some(Menu::Equation { block,offset })=>self.core.equation_source(Pos::new(block,offset)).map(|source|json!({"kind":"equation","title":tr("公式","Equation"),"live":true,"fields":[field("source","LaTeX","multiline",&source)]})),
             Some(Menu::Button { .. })=>self.native_button_request(cx),
@@ -131,7 +301,7 @@ impl Editor {
             _=>false,
         };
         if !stamp.matches(self,serial,"object-form") || (!reading_action && (self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx))) {
-            if matches!(self.menu,Some(Menu::NativeImage { .. })) { self.cancel_crop(cx); self.end_resize(window,cx); }
+            if matches!(self.menu,Some(Menu::NativeImage { .. })) { self.cancel_crop(cx); self.cancel_image_resize(); }
             if matches!(self.menu,Some(Menu::NativeFilePreview { .. })) { self.cancel_file_resize(); }
             self.menu = None;
             self.cd.dialog = None;
@@ -141,7 +311,7 @@ impl Editor {
         }
         match self.menu {
             Some(Menu::NativeImage { block })=>self.mobile_image_event(block,action,edit.as_ref().map(|e|(e.key.as_str(),e.value.as_str())),window,cx),
-            Some(Menu::NativeFilePreview { block })=>self.mobile_file_preview_event(block,action,edit.as_ref().map(|e|(e.key.as_str(),e.value.as_str())),window,cx),
+            Some(Menu::NativeFilePreview { block,offset })=>self.mobile_file_preview_event(Pos::new(block,offset),action,edit.as_ref().map(|e|(e.key.as_str(),e.value.as_str())),window,cx),
             Some(Menu::NativeCode { block,.. })=>self.mobile_code_event(block,action,edit.as_ref().map(|e|(e.key.as_str(),e.value.as_str())),window,cx),
             Some(Menu::Equation { .. })=>match action {
                 "object-edit"=>if let Some(edit) = edit.filter(|e|e.key == "source") { self.eq_field.update(cx,|field,cx|field.set_text(&edit.value,cx)); self.update_equation_source(&edit.value,window,cx); },

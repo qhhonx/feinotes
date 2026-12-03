@@ -60,6 +60,10 @@ targets:
       - Printing.swift
       - ThemeEditor.swift
       - TextActions.swift
+      - NativeElements
+      - AlignedReviewPanel.swift
+      - ObjectEditingPanel.swift
+      - StructuralEditingPanel.swift
       - EditorControls.swift
       - Comments.swift
       - LinkForm.swift
@@ -161,7 +165,11 @@ targets:
     type: bundle.ui-testing
     platform: iOS
     sources:
-      - UITests
+      - path: UITests
+        excludes: [PanelFixtures]
+      - path: UITests/PanelFixtures
+        type: folder
+        buildPhase: resources
     dependencies:
       - target: FeiNotesEditorProbe
     settings:

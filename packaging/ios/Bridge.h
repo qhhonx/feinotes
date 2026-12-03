@@ -8,6 +8,7 @@ void fei_ipad_shutdown(void);
 void *gpui_ios_get_window(void);
 void gpui_ios_show_keyboard(void *window);
 void gpui_ios_hide_keyboard(void *window);
+void gpui_ios_handle_key_event(void *window, uint32_t key_code, uint32_t modifiers, bool is_key_down);
 void *gpui_ios_view_controller(void *window);
 void gpui_ios_layout_view(void *window);
 bool gpui_ios_request_frame(void *window);
@@ -16,6 +17,7 @@ void gpui_ios_will_resign_active(void *app);
 
 void fei_ios_command(const char *json);
 uint64_t fei_ios_publish_navigation_after_pop(void);
+void fei_ios_refresh_workspace_browser(void);
 void fei_ios_set_editor_input(bool active, const char *scope);
 void fei_ios_presence_scene_active(bool active);
 
@@ -32,6 +34,7 @@ void fei_ios_pick_library(const char *title, FeiLibraryCompletion completion, co
 // Coordinates are in the GPUI editor view's logical points.
 bool fei_ios_horizontal_scroll_at(float x, float y);
 bool fei_ios_qa_horizontal_scroll(uint8_t kind, float out[5]);
+uintptr_t fei_ios_qa_viewport(uint8_t *out, uintptr_t capacity);
 
 // UIKit owns interactive vertical scroll on the iPhone document surface.
 void fei_ios_enable_native_scroll(bool enabled);

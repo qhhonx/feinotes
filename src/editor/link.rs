@@ -258,9 +258,10 @@ impl Editor {
             return self.toast(crate::settings::text("请输入有效的链接。"), cx);
         }
         self.core.sel = Selection { anchor: Pos::new(block, range.start), head: Pos::new(block, range.end) };
-        self.core.checkpoint(EditKind::Other);
         self.core.break_coalescing();
         let end = if text == orig_text {
+            // Text replacement records its own checkpoint. A URL-only change needs one here.
+            self.core.checkpoint(EditKind::Other);
             range.end
         } else {
             self.core.replace_in_block(block, range.clone(), &text);

@@ -3,6 +3,8 @@ import UIKit
 /// Home and document columns around the existing, single Rust workspace.
 @MainActor
 final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControllerDelegate, UIGestureRecognizerDelegate {
+    let usesPhoneNavigation: Bool
+    private(set) var supportsPhoneColumns = false
     private let editor: EditorHost
     private let browserRoot: FeiRouteController
     private var browser: FeiRouteController { browserNavigation.topViewController as? FeiRouteController ?? browserRoot }
@@ -14,13 +16,14 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
     private var focusSymbol: String?
     private var sidebarMode: DisplayMode?
     private var usesOverlay = false
+    private var sidebarPreference: Bool?
     private var browserButtonsScope: String?
     private lazy var focusItem: UIBarButtonItem = {
         let item = UIBarButtonItem(image: nil,primaryAction: UIAction { [weak self] _ in self?.toggleSidebar() })
-        item.accessibilityIdentifier = "fei.ipad.focus"; return item
+        item.accessibilityIdentifier = usesPhoneNavigation ? "fei.workspace.sidebar" : "fei.ipad.focus"; return item
     }()
     private func sidebarDismissButton() -> UIBarButtonItem {
-        let item = UIBarButtonItem(image: UIImage(systemName: "sidebar.left"),primaryAction: UIAction { [weak self] _ in self?.hide(.primary) })
+        let item = UIBarButtonItem(image: UIImage(systemName: "sidebar.left"),primaryAction: UIAction { [weak self] _ in self?.setSidebarVisible(false) })
         item.accessibilityIdentifier = "fei.ipad.dismiss-sidebar"
         item.accessibilityLabel = state?.labels["hide-browser"]
         return item
@@ -53,7 +56,8 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
     #endif
     private let empty = UILabel()
 
-    init(host: EditorHost) {
+    init(host: EditorHost,usesPhoneNavigation: Bool) {
+        self.usesPhoneNavigation = usesPhoneNavigation
         editor = host
         let root = FeiRouteController()
         root.isWorkspaceBrowser = true
@@ -63,7 +67,12 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
         browserNavigation = FeiDocumentNavigationBar.navigationController(root: root)
         editorNavigation = FeiDocumentNavigationBar.navigationController(root: host)
         super.init(style: .doubleColumn)
-        host.padWorkspace = self
+        host.columnWorkspace = self
+        if usesPhoneNavigation {
+            host.configureNavigationTitleMode()
+            traitOverrides.horizontalSizeClass = .compact
+            preferredDisplayMode = .secondaryOnly
+        }
         delegate = self
         primaryEdge = .leading
         preferredSplitBehavior = .tile
@@ -72,7 +81,7 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
         browserNavigation.navigationBar.prefersLargeTitles = true
         host.navigationItem.largeTitleDisplayMode = .never
         editorNavigation.navigationBar.prefersLargeTitles = true
-        presentsWithGesture = true
+        presentsWithGesture = !usesPhoneNavigation
         setViewController(browserNavigation,for: .primary)
         setViewController(editorNavigation,for: .secondary)
         NotificationCenter.default.addObserver(self,selector: #selector(contentSizeChanged),name: UIContentSizeCategory.didChangeNotification,object: nil)
@@ -81,9 +90,10 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.accessibilityIdentifier = "fei.ipad.workspace"
+        view.accessibilityIdentifier = usesPhoneNavigation ? "fei.workspace" : "fei.ipad.workspace"
         browser.view.accessibilityIdentifier = "fei.ipad.browser"
         view.addGestureRecognizer(sidebarBackGesture)
+        guard !usesPhoneNavigation else { updateFit(); return }
         editor.view.accessibilityIdentifier = "fei.ipad.detail"
         empty.font = .preferredFont(forTextStyle: .title2)
         empty.adjustsFontForContentSizeCategory = true
@@ -100,11 +110,11 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        if showsEmptyDetail && view.bounds.height > view.bounds.width { show(.primary) }
+        if !usesPhoneNavigation && showsEmptyDetail && view.bounds.height > view.bounds.width { show(.primary) }
     }
 
     var showsEmptyDetail: Bool { state.map { ["notes","folder"].contains($0.kind) } ?? true }
-    var usesTopEditorTools: Bool { !isCollapsed }
+    var allowsWideEditorTools: Bool { usesPhoneNavigation ? supportsPhoneColumns : true }
     var allowsCloudResume: Bool {
         browser.notesList?.allowsCloudResume != false && state?.browser?.shared != true && state?.browser?.favorites != true && state?.browser?.folder == nil
             && [browserNavigation,editorNavigation].allSatisfy { $0.transitionCoordinator == nil && $0.topViewController?.presentedViewController == nil }
@@ -115,7 +125,7 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
     var browserIsExpanded: Bool { !isCollapsed }
     var visibleBrowserController: FeiRouteController? { primaryVisible ? browser : nil }
     private var primaryVisible: Bool {
-        if isCollapsed { return browser.viewIfLoaded?.window != nil }
+        if isCollapsed { return !usesPhoneNavigation && browser.viewIfLoaded?.window != nil }
         let mode = sidebarMode ?? displayMode
         return mode == .oneBesideSecondary || mode == .oneOverSecondary
     }
@@ -132,6 +142,7 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
     func update(_ next: FeiNavigationState,coordinator: FeiNavigationCoordinator) {
         let previous = state
         state = next
+        if usesPhoneNavigation && next.browser == nil { return }
         loadViewIfNeeded()
         let theme = next.theme ?? .system
         let appearance: UIUserInterfaceStyle = next.appearance == "dark" ? .dark : next.appearance == "light" ? .light : .unspecified
@@ -228,9 +239,9 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
                 actions.append(existing)
             } else { actions.append(share) }
         }
-        if !isCollapsed && close.isEmpty && coordinator.showsComposeShortcut {
+        if !isCollapsed && close.isEmpty && coordinator.showsComposeShortcut(inBrowser: true) {
             composeItem.tintColor = (next.theme ?? .system).toolbarColor
-            coordinator.configureListCompose(composeItem)
+            coordinator.configureListCompose(composeItem,inBrowser: true)
             actions.append(composeItem)
         }
         let trailing = close+actions+(usesOverlay && !isCollapsed ? [dismiss ?? sidebarDismissButton()] : [])
@@ -239,6 +250,10 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
             browserNavigation.navigationBar.setNeedsLayout()
         }
         browser.notesList?.configureSearch(in: browser,expanded: !isCollapsed)
+        if usesPhoneNavigation {
+            if supportsPhoneColumns && previous?.browser == nil && sidebarPreference == true { setSidebarVisible(true) }
+            return
+        }
         empty.text = next.labels["select-note"]
         empty.isHidden = !showsEmptyDetail
         if !empty.isHidden { editor.view.bringSubviewToFront(empty) }
@@ -273,8 +288,22 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
 
     }
 
+    func configurePhoneSidebarButton(_ controller: UIViewController,state: FeiNavigationState) {
+        let item = controller.navigationItem
+        var leading = item.leftBarButtonItems ?? []
+        let hasSidebarButton = leading.contains { $0 === focusItem }
+        let canToggle = supportsPhoneColumns && !isCollapsed && state.browser != nil && (!state.board_open || state.standalone_board_open)
+            && ["note","notes","folder"].contains(state.kind)
+        if canToggle { updateSidebarButton(state) }
+        guard hasSidebarButton != canToggle else { return }
+        if canToggle { leading.append(focusItem) }
+        else { leading.removeAll { $0 === focusItem } }
+        item.leftItemsSupplementBackButton = canToggle
+        item.leftBarButtonItems = leading.isEmpty ? nil : leading
+    }
+
     private func updateSidebarButton(_ state: FeiNavigationState) {
-        let symbol = usesOverlay || isCollapsed ? "sidebar.left" : primaryVisible ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left"
+        let symbol = usesPhoneNavigation || usesOverlay || isCollapsed ? "sidebar.left" : primaryVisible ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left"
         if focusSymbol != symbol { focusSymbol = symbol; focusItem.image = UIImage(systemName: symbol) }
         focusItem.accessibilityLabel = state.labels[primaryVisible ? "hide-browser" : "show-browser"]
         focusItem.accessibilityValue = state.labels[primaryVisible ? "sidebar-open" : "sidebar-closed"]
@@ -289,6 +318,7 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
     private var backDirection: CGFloat { browserNavigation.view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1 }
 
     private func updateSidebarGestures() {
+        guard !usesPhoneNavigation else { return }
         let showingSidebar: Bool
         if #available(iOS 26.0,*) { showingSidebar = isShowing(.primary) }
         else { showingSidebar = primaryVisible }
@@ -335,8 +365,13 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
     }
 
     private func toggleSidebar() {
-        editor.settleEditorComposition()
-        if primaryVisible && !isCollapsed { hide(.primary) } else { show(.primary) }
+        if isCollapsed { show(.primary) }
+        else { setSidebarVisible(!primaryVisible) }
+    }
+    private func setSidebarVisible(_ visible: Bool) {
+        sidebarPreference = visible
+        if usesPhoneNavigation { preferredDisplayMode = visible ? .oneBesideSecondary : .secondaryOnly }
+        if visible { show(.primary) } else { hide(.primary) }
     }
     func beginEditorInput() {
         if !isCollapsed,displayMode == .oneOverSecondary { hide(.primary) }
@@ -353,9 +388,12 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
         guard isViewLoaded,view.bounds.width > 0 else { return }
         // Product tuning, not measurements of Apple's column widths.
         let scale = min(1.45,max(1,UIFont.preferredFont(forTextStyle: .body).pointSize/17))
-        let listMinimum = 280*scale, detailMinimum = 400*min(scale,1.2)
-        let width = view.bounds.inset(by: view.safeAreaInsets).width
-        let overlay = view.bounds.height > view.bounds.width || width < listMinimum+detailMinimum+1
+        let listMinimum = 280*scale
+        let detailMinimum = (usesPhoneNavigation ? 480 : 400)*min(scale,1.2)
+        let content = view.safeAreaLayoutGuide.layoutFrame
+        let width = content.width
+        let canFitColumns = width >= listMinimum+detailMinimum+1
+        let overlay = !usesPhoneNavigation && (view.bounds.height > view.bounds.width || !canFitColumns)
         if metricsScale != scale {
             metricsScale = scale
             minimumPrimaryColumnWidth = listMinimum
@@ -364,18 +402,45 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
         }
         let preferred = min(maximumPrimaryColumnWidth,max(listMinimum,overlay ? 340 : floor(width/3)))
         if preferredPrimaryColumnWidth != preferred { preferredPrimaryColumnWidth = preferred }
+        if usesPhoneNavigation {
+            updatePhoneFit(canFitColumns && content.height >= 560)
+            return
+        }
         usesOverlay = overlay
         let mode: DisplayMode = overlay ? .oneOverSecondary : .oneBesideSecondary
         if lastFit != mode {
             lastFit = mode
             preferredSplitBehavior = overlay ? .overlay : .tile
             preferredDisplayMode = mode
-            if overlay && !showsEmptyDetail { hide(.primary) } else { show(.primary) }
+            let visible = showsEmptyDetail || (sidebarPreference ?? !overlay)
+            if visible { show(.primary) } else { hide(.primary) }
             refreshColumns()
         }
     }
+    private func updatePhoneFit(_ fits: Bool) {
+        guard supportsPhoneColumns != fits else { return }
+        supportsPhoneColumns = fits
+        // The same navigation controller occupies the detail column on both sides of the breakpoint.
+        // Set the preferred mode before the trait so expansion cannot reveal a column implicitly.
+        let restoresSidebar = fits && sidebarPreference == true && state?.browser != nil
+        preferredDisplayMode = restoresSidebar ? .oneBesideSecondary : .secondaryOnly
+        traitOverrides.horizontalSizeClass = fits ? .regular : .compact
+        if restoresSidebar { show(.primary) }
+        else { hide(.primary) }
+        refreshColumns()
+        DispatchQueue.main.async { [weak self] in
+            guard self?.supportsPhoneColumns == fits else { return }
+            fei_ios_refresh_workspace_browser()
+        }
+    }
+
     func splitViewController(_ svc: UISplitViewController,topColumnForCollapsingToProposedTopColumn proposedTopColumn: Column) -> Column {
-        state.map { ["note","shared-opening","history","history-preview","settings","trash"].contains($0.kind) } == true ? .secondary : .primary
+        if usesPhoneNavigation { return .secondary }
+        return state.map { ["note","shared-opening","history","history-preview","settings","trash"].contains($0.kind) } == true ? .secondary : .primary
+    }
+    func splitViewController(_ svc: UISplitViewController,displayModeForExpandingToProposedDisplayMode proposedDisplayMode: DisplayMode) -> DisplayMode {
+        guard usesPhoneNavigation else { return proposedDisplayMode }
+        return supportsPhoneColumns && sidebarPreference == true && state?.browser != nil ? .oneBesideSecondary : .secondaryOnly
     }
     func splitViewController(_ svc: UISplitViewController,willChangeTo displayMode: DisplayMode) {
         sidebarMode = displayMode

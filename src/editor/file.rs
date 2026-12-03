@@ -103,6 +103,9 @@ pub(super) struct PreviewFrame {
 }
 
 impl PreviewFrame {
+    pub(super) fn resizable(&self) -> bool {
+        self.max_width > self.min_width || !self.audio && self.max_height(self.width) > self.min_height
+    }
     fn visual(container: f32, kind: Kind, (tw, th): (f32, f32), layout: FilePreviewLayout) -> Self {
         let max_width = ((if kind == Kind::Video { container } else { container.min(PREVIEW_MAX_W) }) - 2.).max(0.);
         let min_width = max_width.min(PREVIEW_MIN_W);
@@ -488,7 +491,11 @@ impl R<'_> {
         let ed = self.ed;
         let id = b.id;
         let container = if env.width > 0. { env.width } else { ed.content_width() };
-        let active = !self.ghost && ed.active_file(self.focused) == Some(id);
+        #[cfg(not(target_os = "ios"))]
+        let properties_open = false;
+        #[cfg(target_os = "ios")]
+        let properties_open = matches!(ed.menu,Some(Menu::NativeFilePreview { block, .. }) if block == id);
+        let active = !self.ghost && (ed.active_file(self.focused) == Some(id) || properties_open);
         let selected = active
             || self.selected.contains(&id)
             || !self.ghost && !ed.core.sel.is_collapsed() && !ed.core.in_block_mode() && ed.core.atomic_selected(id, &self.units);
@@ -543,8 +550,7 @@ impl R<'_> {
             if self.ghost || !(active || hovered) { return card.into_any_element(); }
             let generation = ed.core.generation;
             let original = f.preview;
-            let dots = (!cfg!(target_os = "ios") && !ed.read_only
-                && (frame.max_width > frame.min_width || frame.max_height(frame.width) > frame.min_height)).then(|| {
+            let dots = ((!cfg!(target_os = "ios") || active && (ed.menu.is_none() || properties_open)) && !ed.read_only && frame.resizable()).then(|| {
                 resize_handles(id, selected, frame.audio, cx, move |e, axes, cursor, from, window, cx| {
                     e.start_file_resize(PreviewResize { id, generation, cursor, frame, draft: None, from, axes, original, align }, window, cx);
                 })
@@ -860,7 +866,7 @@ impl Editor {
         self.preview_file(f, cx);
     }
 
-    fn preview_file(&mut self, f: &FileBlock, cx: &mut Context<Self>) {
+    pub(super) fn preview_file(&mut self, f: &FileBlock, cx: &mut Context<Self>) {
         match local_path(&self.library_root, f).filter(|p| p.fs_is_file()) {
             Some(p) => quick_look(&p),
             None if self.shared_file_pending(f, cx) => {},
@@ -896,7 +902,7 @@ impl Editor {
             });
             cx.spawn(async move |this,cx| {
                 match task.await {
-                    Ok(path)=>crate::ipad::present_export(&path,false),
+                    Ok(path)=>crate::ipad::present_export(&path,true),
                     Err(_)=>{ let _ = this.update(cx,|e,cx|e.toast(crate::settings::text("文件读取失败"),cx)); }
                 }
             }).detach();
@@ -1002,6 +1008,8 @@ impl Editor {
                 let _ = this.update(cx, |e, cx| {
                     e.file.thumbs.borrow_mut().insert(p, t.map_or(Thumb::Failed, Thumb::Ready));
                     e.img.generation += 1;
+                    #[cfg(target_os = "ios")]
+                    e.refresh_native_media_form(cx);
                     cx.notify();
                 });
             })
@@ -1282,42 +1290,100 @@ impl Editor {
 
 #[cfg(target_os = "ios")]
 impl Editor {
-    pub(super) fn open_native_file_preview(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root, cx) || self.file_preview_frame(id).is_none() { return; }
+    #[cfg(feature = "mobile-qa")]
+    pub(super) fn mobile_file_rects(&self) -> Vec<serde_json::Value> {
+        self.file.boxes.borrow().iter().filter_map(|(id, b)| {
+            let BlockKind::File(f) = self.core.kind_of(*id)? else { return None };
+            let frame = self.file_preview_frame(*id)?;
+            Some(serde_json::json!({"id":id.0,"rect":[f32::from(b.left()), f32::from(b.top()), f32::from(b.size.width), f32::from(b.size.height)],
+                "selected":self.active_file(true)==Some(*id),"width":f.preview.width,"height":f.preview.height,"audio":frame.audio}))
+        }).collect()
+    }
+
+    pub(super) fn start_touch_file_resize(&mut self, id: BlockId, axes: (i8, i8), from: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root, cx) { return; }
+        let Some(frame) = self.file_preview_frame(id) else { return };
+        let Some(block) = self.core.block(id) else { return };
+        let BlockKind::File(f) = &block.kind else { return };
+        self.start_file_resize(PreviewResize {
+            id, axes, from, frame, draft: None, original: f.preview, align: preview_align(f.preview, block.align),
+            generation: self.core.generation, cursor: CursorStyle::ResizeLeftRight,
+        }, window, cx);
+    }
+
+    pub(super) fn mobile_file_at(&self, pos: Pos) -> Option<(FileBlock, bool)> {
+        if let Some(BlockKind::File(f)) = self.core.kind_of(pos.block) {
+            (pos.offset == 0).then(|| (f.clone(), false))
+        } else { self.core.file_at(pos).map(|f| (f, true)) }
+    }
+
+    pub(super) fn open_native_file_preview(&mut self, pos: Pos, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root, cx) || self.mobile_file_at(pos).is_none() { return; }
         self.core.clear_block_sel();
         self.core.cell_sel = None;
-        self.core.sel = Selection::caret(Pos::new(id, 0));
+        self.core.sel = Selection::caret(pos);
         crate::gpui_compat::focus(window, &self.focus, cx);
-        self.menu = Some(Menu::NativeFilePreview { block: id });
+        self.menu = Some(Menu::NativeFilePreview { block: pos.block, offset: pos.offset });
         self.present_native_object(cx);
     }
 
-    pub(super) fn native_file_preview_request(&self, id: BlockId) -> Option<serde_json::Value> {
+    pub(super) fn native_file_preview_request(&self, pos: Pos) -> Option<serde_json::Value> {
         use super::object_mobile::field;
         use crate::settings::tr;
         use serde_json::json;
-        let frame = self.file_preview_frame(id)?;
-        let block = self.core.block(id)?;
-        let BlockKind::File(f) = &block.kind else { return None };
-        let alignment = super::object_mobile::alignment_field(preview_align(f.preview, block.align));
+        let (f, inline) = self.mobile_file_at(pos)?;
+        let block = self.core.block(pos.block)?;
+        let layout = if inline { "text" } else if f.view == FileView::Preview { "preview" } else { "card" };
+        let mut view = field("view", tr("显示方式","Display as"), "choice", layout);
+        let mut options = vec![json!({"value":"text","title":tr("文本","Text")}),json!({"value":"card","title":tr("卡片","Card")})];
+        if previewable(&f.name) { options.push(json!({"value":"preview","title":tr("预览","Preview")})); }
+        view["options"] = json!(options);
+        let mut fields = vec![view];
         let slider = |key, title, value: f32, min: f32, max: f32| {
             let mut slider = field(key, title, "slider", &value.to_string());
             slider["minimum"] = json!(min);
             slider["maximum"] = json!(max);
             slider
         };
-        let mut fields = vec![alignment, slider("width", tr("宽度", "Width"), frame.width, frame.min_width, frame.max_width)];
-        if !frame.audio {
-            fields.push(slider("height", tr("高度", "Height"), frame.height, frame.min_height, frame.max_height(frame.width)));
+        if let Some(frame) = self.file_preview_frame(pos.block) {
+            fields.push(super::object_mobile::alignment_field(preview_align(f.preview, block.align)));
+            fields.push(slider("width", tr("宽度", "Width"), frame.width, frame.min_width, frame.max_width));
+            if !frame.audio { fields.push(slider("height", tr("高度", "Height"), frame.height, frame.min_height, frame.max_height(frame.width))); }
+            if f.preview.width.is_some() || f.preview.height.is_some() {
+                fields.push(field("reset", tr("恢复默认尺寸", "Restore default size"), "action", ""));
+            }
         }
-        if f.preview.width.is_some() || f.preview.height.is_some() {
-            fields.push(field("reset", tr("恢复默认尺寸", "Restore default size"), "action", ""));
-        }
-        Some(json!({"kind":"file-preview","title":tr("附件预览尺寸", "Attachment preview size"),"live":true,"fields":fields}))
+        fields.push(field("open", tr("打开附件", "Open attachment"), "action", ""));
+        fields.push(field("export", tr("导出文件", "Export file"), "action", ""));
+        Some(json!({"kind":"file-preview","title":tr("附件设置", "Attachment settings"),"file_name":f.name,"live":true,"fields":fields}))
     }
 
-    pub(super) fn mobile_file_preview_event(&mut self, id: BlockId, action: &str, edit: Option<(&str, &str)>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn mobile_file_preview_event(&mut self, pos: Pos, action: &str, edit: Option<(&str, &str)>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = pos.block;
+        let Some((f, inline)) = self.mobile_file_at(pos) else { return };
         match (action, edit) {
+            ("object-edit", Some(("view", value))) => {
+                self.end_resize(window, cx);
+                let new_pos = if value == "text" {
+                    if inline { return; }
+                    self.core.file_to_inline(id);
+                    Pos::new(id, 0)
+                } else {
+                    let mode = match value { "card" => FileView::Card, "preview" if previewable(&f.name) => FileView::Preview, _ => return };
+                    if inline {
+                        let Some(id) = self.core.inline_to_file(pos, mode) else { return };
+                        Pos::new(id, 0)
+                    } else {
+                        if mode == f.view { return; }
+                        self.core.set_file_view(id, mode);
+                        pos
+                    }
+                };
+                self.menu = Some(Menu::NativeFilePreview { block: new_pos.block, offset: new_pos.offset });
+                self.changed_preserving_viewport(window, cx);
+            }
+            ("object-action", Some(("open", _))) => { self.end_resize(window,cx); self.menu = None; self.open_file(&f,cx); }
+            ("object-action", Some(("export", _))) => { self.end_resize(window,cx); self.menu = None; self.download_file(&f,cx); }
             ("object-edit", Some((axis @ ("width" | "height"), value))) => {
                 let Some(value) = value.parse::<f32>().ok().filter(|v| v.is_finite()) else { return };
                 if !self.resizing_image() {
@@ -1330,7 +1396,7 @@ impl Editor {
                         id, frame, original, align, generation: self.core.generation, draft: None,
                         from: point(px(0.), px(0.)), axes: (0, 0), cursor: CursorStyle::Arrow,
                     }, window, cx);
-                    self.menu = Some(Menu::NativeFilePreview { block: id });
+                    self.menu = Some(Menu::NativeFilePreview { block: id, offset: 0 });
                 }
                 self.resize_file_axis(axis, value, cx);
             }

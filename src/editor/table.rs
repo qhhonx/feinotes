@@ -17,7 +17,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 /// Width of the row bar / height of the column bar.
-const BAR: f32 = 10.;
+const BAR: f32 = if cfg!(target_os = "ios") { 24. } else { 10. };
 /// How far into a cell from its left border a press selects the cell: its
 /// left padding (8 in the Feishu style, 10 otherwise), so never on text.
 const CELL_EDGE: f32 = 8.;
@@ -79,6 +79,10 @@ impl Editor {
     /// Column widths a table is drawn with (live while one is dragged).
     pub(super) fn table_widths(&self, id: BlockId, t: &Table) -> Vec<f32> {
         let mut w = t.col_widths.clone();
+        #[cfg(target_os = "ios")]
+        if let Some((table,col,width)) = self.mobile_width_preview() && table == id && let Some(x) = w.get_mut(col) {
+            *x = width;
+        }
         if let Some(Drag::Resize { table, col, live, .. }) = &self.tables.drag
             && *table == id
             && let Some(x) = w.get_mut(*col)
@@ -90,6 +94,10 @@ impl Editor {
 
     /// A table drawn with a live width, re-measured every frame it changes.
     pub(super) fn table_override(&self) -> Option<(BlockId, u64)> {
+        #[cfg(target_os = "ios")]
+        if let Some((table,col,width)) = self.mobile_width_preview() {
+            return Some((table,((col as u64) << 32) | u64::from(width.to_bits())));
+        }
         match &self.tables.drag {
             Some(Drag::Resize { table, live, .. }) => Some((*table, live.to_bits() as u64 | 1)),
             _ => None,
@@ -166,7 +174,7 @@ impl Editor {
     /// Mouse down on segment `i` of a bar: select that row / column (shift
     /// extends) and follow the pointer along the bar. On an already selected
     /// segment it picks the selected lines up to move them instead.
-    fn bar_down(&mut self, table: BlockId, cols: bool, i: usize, p: Point<Pixels>, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn bar_down(&mut self, table: BlockId, cols: bool, i: usize, p: Point<Pixels>, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
         crate::gpui_compat::focus(window, &self.focus, cx);
         self.menu = None;
         self.slash = None;
@@ -517,11 +525,17 @@ impl R<'_> {
             Some(Drag::Move { table, cols, started: true, drop, .. }) if *table == id => Some((*cols, *drop)),
             _ => None,
         };
+        #[cfg(not(target_os = "ios"))]
         let caret_in = !ed.core.in_block_mode() && ed.core.cell_of(ed.core.sel.head.block).is_some_and(|c| c.0 == id);
         // The whole table selected as a block (or inside a text range).
         let whole = self.selected.contains(&id)
             || (!ed.core.in_block_mode() && !ed.core.sel.is_collapsed() && ed.core.atomic_selected(id, &self.units));
-        let active = !cfg!(target_os = "ios") && !ed.read_only && (whole || (self.focused && caret_in) || sel.is_some() || busy || insert.is_some() || (ed.hover == Some(id) && !ed.dragging));
+        #[cfg(not(target_os = "ios"))]
+        let active = !ed.read_only && (whole || (self.focused && caret_in) || sel.is_some() || busy || insert.is_some() || (ed.hover == Some(id) && !ed.dragging));
+        #[cfg(target_os = "ios")]
+        let active = !self.ghost && ed.can_touch_table(id, cx) && (self.focused || sel.is_some() || busy);
+        #[cfg(target_os = "ios")]
+        use super::touch::{TablePart, TableControl, table_control};
         let key = |kind: u64, i: usize| id.0.wrapping_mul(8192).wrapping_add(kind * 2048 + i as u64);
         let x_of = |c: usize| widths[..c].iter().sum::<f32>();
 
@@ -641,6 +655,24 @@ impl R<'_> {
             }
         };
 
+        #[cfg(target_os = "ios")]
+        if active {
+            grid = grid.child(div().id(("table-select-all", id.0)).row_start(1).col_start(1).relative().size(px(BAR))
+                .flex().items_center().justify_center().rounded(px(4.))
+                .text_size(px(14.)).text_color(Theme::primary()).bg(Theme::table_header())
+                .child(div().size(px(12.)).border_1().border_color(Theme::primary()).rounded(px(2.)).relative()
+                    .child(div().absolute().left(px(5.)).top_0().bottom_0().w(px(1.)).bg(Theme::primary()))
+                    .child(div().absolute().top(px(5.)).left_0().right_0().h(px(1.)).bg(Theme::primary())))
+                .child(table_control(TableControl(id, TablePart::Whole)))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |e, _: &MouseDownEvent, window, cx| {
+                    if !e.can_touch_table(id, cx) { return; }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    e.core.select_cells(CellSel { table: id, anchor: (0, 0), head: (0, 0), kind: CellSelKind::Table });
+                    cx.notify();
+                })) );
+        }
+
         // Column bar: one segment per column; insert points on its boundaries.
         let mut col_segs: Vec<AnyElement> = vec![];
         for c in 0..n {
@@ -665,7 +697,25 @@ impl R<'_> {
                             e.bar_down(id, true, c, ev.position, ev.modifiers.shift, window, cx);
                         }),
                     );
-                let ks: &[usize] = if c + 1 == n { &[c, c + 1] } else { &[c] };
+                #[cfg(target_os = "ios")]
+                {
+                    // Column resizing starts only on the marked trailing grip in the rail.
+                    seg = seg.child(table_control(TableControl(id, TablePart::Bar(true, c))))
+                        .child(div().id(("touch-col-grip", key(5, c))).absolute().right_0().top_0().bottom_0().w(px(20.)).flex().items_center().justify_end()
+                            .child(div().w(px(2.)).h(px(12.)).rounded_full().bg(Theme::table_line()))
+                            .child(table_control(TableControl(id, TablePart::Width(c))))
+                            .cursor(CursorStyle::ResizeLeftRight)
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |e, ev: &MouseDownEvent, window, cx| {
+                                if !e.can_touch_table(id, cx) { return; }
+                                if let Some(w0) = e.core.table(id).and_then(|t| t.col_widths.get(c)).copied() {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                    e.tables.drag = Some(Drag::Resize { table: id, col: c, x0: ev.position.x.into(), w0, live: w0 });
+                                    cx.notify();
+                                }
+                            })) );
+                }
+                let ks: &[usize] = if cfg!(target_os = "ios") { &[] } else if c + 1 == n { &[c, c + 1] } else { &[c] };
                 for &k in ks {
                     let bx = if k == c { 0. } else { widths[c] };
                     let hovered = insert == Some((id, true, k));
@@ -705,7 +755,13 @@ impl R<'_> {
                             e.bar_down(id, false, r, ev.position, ev.modifiers.shift, window, cx);
                         }),
                     );
-                let ks: &[usize] = if r + 1 == nrows { &[r, r + 1] } else { &[r] };
+                #[cfg(target_os = "ios")]
+                {
+                    seg = seg.flex().items_center().justify_center()
+                        .child(div().w(px(8.)).h(px(2.)).rounded_full().bg(if on { gpui::white() } else { Theme::table_line() }))
+                        .child(table_control(TableControl(id, TablePart::Bar(false, r))));
+                }
+                let ks: &[usize] = if cfg!(target_os = "ios") { &[] } else if r + 1 == nrows { &[r, r + 1] } else { &[r] };
                 for &k in ks {
                     let below = k > r;
                     let hovered = insert == Some((id, false, k));
@@ -827,7 +883,27 @@ impl R<'_> {
                 window.paint_quad(fill(Bounds::new(point(b.right() - px(1.), top), size(px(1.), h)), Theme::table_line()));
             }
         });
-        div()
+        #[cfg(target_os = "ios")]
+        let actions = bar_sel.filter(|kind| active && matches!(kind, CellSelKind::Rows | CellSelKind::Cols)).map(|kind| {
+            use crate::settings::tr;
+            let cols = kind == CellSelKind::Cols;
+            let all = range.is_some_and(|r| if cols { r.left == 0 && r.right + 1 == n } else { r.top == 0 && r.bottom + 1 == nrows });
+            let mut titles = if cols {
+                [tr("右侧加列", "Add column right"), tr("删除选中列", "Delete columns")]
+            } else {
+                [tr("下方加行", "Add row below"), tr("删除选中行", "Delete rows")]
+            };
+            if all { titles[1] = tr("删除整表", "Delete entire table"); }
+            div().flex().gap(px(8.)).items_center().pt(px(4.)).children(titles.into_iter().enumerate().map(|(index, title)| {
+                let target = TableControl(id, if index == 0 { TablePart::Insert(cols) } else { TablePart::Delete(cols) });
+                div().id(("table-axis-action", key(6, index))).relative().flex().items_center().justify_center().px(px(10.)).h(px(32.)).rounded(px(6.))
+                    .bg(Theme::table_header()).text_size(px(12.)).text_color(Theme::primary()).child(title)
+                    .child(table_control(target))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |e, _: &ClickEvent, window, cx| e.table_touch_action(target, window, cx)))
+            }))
+        });
+        let row = div()
             .flex()
             .child(
                 div()
@@ -835,7 +911,9 @@ impl R<'_> {
                     .flex_1()
                     .min_w_0()
                     .ml(px(-reach))
-                    .mt(px(-26.))
+                    // Reserve the touch rail above the cells even while inactive, so
+                    // selecting a cell neither jumps the page nor covers the preceding line.
+                    .mt(px(if cfg!(target_os = "ios") { BAR - 26. } else { -26. }))
                     .mr(px(-reach_r))
                     .mb(px(-12.))
                     .child(
@@ -843,7 +921,7 @@ impl R<'_> {
                             .id(("table", id.0))
                             .w_full()
                             .pl(px(reach - BAR))
-                            .pt(px(16.))
+                            .pt(px(26. - BAR))
                             .pr(px(reach_r - br))
                             .pb(px(12.))
                             .overflow_x_scroll().map(|d| { #[cfg(target_os="ios")] let d=d.restrict_scroll_to_axis(); d })
@@ -853,8 +931,10 @@ impl R<'_> {
                     .child(edges.absolute().top_0().left_0().size_full())
                     // Below the cells, under the text column; touch gets a full hit area.
                     .child(super::scrollbar::table_scrollbar(scroll, bar).absolute().left(px(reach)).right(px(reach_r)).bottom_0().h(px(12.))),
-            )
-            .into_any_element()
+            );
+        #[cfg(target_os = "ios")]
+        let row = div().flex().flex_col().child(row).children(actions);
+        row.into_any_element()
     }
 }
 

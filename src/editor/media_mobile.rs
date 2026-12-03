@@ -52,6 +52,51 @@ impl Editor {
 }
 
 impl Editor {
+    pub(crate) fn mobile_existing_link(&self) -> Option<(BlockId,std::ops::Range<usize>)> {
+        let (start,end) = self.core.ordered();
+        if self.read_only || self.core.in_block_mode() || self.core.cell_sel.is_some() || start.block != end.block { return None; }
+        let text = self.core.text_of(start.block)?;
+        let (range,_) = super::link::link_at(text,start.offset).or_else(|| {
+            if start != end { return None; }
+            // After saving, the caret sits exactly at the end of the edited label.
+            let previous = text.text.get(..start.offset)?.char_indices().next_back()?.0;
+            super::link::link_at(text,previous).filter(|(range,_)|range.end == start.offset)
+        })?;
+        (range.end >= end.offset).then_some((start.block,range))
+    }
+
+    pub(crate) fn mobile_quick_insert(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only || self.composing() || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+        if matches!(key,"insert-table-row" | "insert-table-column") {
+            let Some((table,row,col)) = self.mobile_table_target() else { return };
+            let Some(t) = self.core.table(table) else { return };
+            let Some(cell) = t.rows.get(row).and_then(|r|r.get(col)) else { return };
+            let cols = key == "insert-table-column";
+            let at = if cols { (col+cell.colspan as usize).min(t.ncols()) } else { (row+cell.rowspan as usize).min(t.rows.len()) };
+            self.table_action(super::table_actions::TableAction::Insert { table,cols,at },window,cx);
+            return;
+        }
+        if key == "open-linked-page" {
+            if let Some((block,range)) = self.mobile_existing_link()
+                && let Some((_,url)) = self.core.text_of(block).and_then(|t|super::link::link_at(t,range.start)) {
+                if url.starts_with("quiet-wiki:") || crate::paste::relative_link(&url) && !url.starts_with("www.") {
+                    cx.emit(super::view::EditorEvent::OpenRelative(url));
+                } else { super::link::open(cx,&super::link::normalize(&url)); }
+            }
+            return;
+        }
+        if key == "edit-link" {
+            if let Some((block,range)) = self.mobile_existing_link() { self.open_link_panel(block,range,false,window,cx); }
+            return;
+        }
+        let kind = match key { "insert-photo" => SlashKind::Image, "insert-file" => SlashKind::File, "insert-link" => SlashKind::Link,
+            "insert-checklist" => SlashKind::Todo, "insert-code" => SlashKind::Code, _ => return };
+        if self.markdown && !menus::markdown_ok(kind) { return; }
+        if kind == SlashKind::Link { self.link_from_selection(window,cx); }
+        else if key == "insert-photo" { self.pick_photo(window,cx); }
+        else { self.run_slash(kind,window,cx); }
+    }
+
     fn mobile_insert_items(&self) -> Vec<(usize,&'static SlashItem)> {
         let mut seen = Vec::new();
         menus::SLASH_ITEMS.iter().enumerate().filter(|(_,item)| {
@@ -116,6 +161,9 @@ impl Editor {
         crate::gpui_compat::focus(window,&self.focus,cx);
         if below {
             let Some(after) = self.core.block_sel_ids().last().copied().or_else(||self.mobile_table_block_from_cell()) else { return };
+            if let Some(kind @ (SlashKind::Button | SlashKind::Countdown)) = kind {
+                return self.start_mobile_object_insert(kind,crate::model::ButtonAction::OpenLink,Some(after),window,cx);
+            }
             let paragraph = self.core.insert_paragraph_after(after);
             self.core.clear_block_sel();
             self.set_caret(super::core::Pos::new(paragraph,0),false);

@@ -96,7 +96,7 @@ impl Editor {
         !self.col_anim.is_empty()
     }
 
-    fn add_column(&mut self, grid: BlockId, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn add_column(&mut self, grid: BlockId, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let mut from = self.core.column_ratios(grid);
         if self.core.add_column(grid, at).is_none() {
             return;
@@ -232,7 +232,7 @@ impl R<'_> {
             }
             grid = grid.child(col);
             if horizontal {
-                grid = grid.child(self.gap(b, i, n, cx));
+                grid = grid.child(self.gap(b, i, n, focused, cx));
             }
         }
         grid.into_any_element()
@@ -240,15 +240,26 @@ impl R<'_> {
 
     /// The gap after column `i`: a 12px strip with the resize handle and,
     /// above it, the 新增分栏 circle. The gap after the last column only adds.
-    fn gap(&self, b: &Block, i: usize, n: usize, cx: &mut Context<Editor>) -> Stateful<Div> {
+    fn gap(&self, b: &Block, i: usize, n: usize, focused: bool, cx: &mut Context<Editor>) -> Stateful<Div> {
         let ed = self.ed;
         let gid = b.id;
         let last = i + 1 == n;
+        // Read-only and permission-limited documents keep their column spacing
+        // without registering hidden edit targets.
+        #[cfg(all(any(target_os = "ios",target_os = "macos"),feature="cloudkit-sync"))]
+        let locked = ed.read_only || !crate::cloud_sync::shared::can_edit_in(&ed.library_root,cx);
+        #[cfg(not(all(any(target_os = "ios",target_os = "macos"),feature="cloudkit-sync")))]
+        let locked = ed.read_only;
+        if locked {
+            let gap = div().id(("grid-gap-static",gid.0.wrapping_mul(16).wrapping_add(i as u64))).w(px(GAP)).flex_none();
+            return if last { gap.absolute().left(relative(1.)) } else { gap };
+        }
+        let touch_handles = cfg!(target_os = "ios") && focused;
         let drag = ed.col_drag.as_ref().filter(|d| d.grid == gid);
         let this_drag = drag.is_some_and(|d| d.gap == i);
         let hover = ed.gap_hover.filter(|h| h.0 == gid && h.1 == i);
         let circle_hover = hover.is_some_and(|h| h.2) && drag.is_none();
-        let shown = (hover.is_some() || this_drag) && !ed.dragging && !ed.read_only;
+        let shown = (touch_handles || hover.is_some() || this_drag) && !ed.dragging;
         let key = gid.0.wrapping_mul(16).wrapping_add(i as u64);
         let hs_group = SharedString::from(format!("gap-hs-{key}"));
         let set_hover = move |circle: bool| {
@@ -305,8 +316,8 @@ impl R<'_> {
                 .id(("gap-add", key))
                 .absolute()
                 .top(px(-15.))
-                .left(px(-2.))
-                .size(px(16.))
+                .left(px(if touch_handles { -3. } else { -2. }))
+                .size(px(if touch_handles { 26. } else { 16. }))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -320,8 +331,9 @@ impl R<'_> {
                     }),
                 )
                 .tip_above(crate::settings::text("新增分栏"), None)
-                .when(!circle_hover, |d| d.child(div().size(px(3.)).rounded_full().bg(theme::c(craft::N400))))
-                .when(circle_hover, |d| {
+                .when(touch_handles, |d| d.child(crate::editor_ui::icon("plus", 14., Theme::text_caption())))
+                .when(!circle_hover && !touch_handles, |d| d.child(div().size(px(3.)).rounded_full().bg(theme::c(craft::N400))))
+                .when(circle_hover && !touch_handles, |d| {
                     // The pin grows from its centre (scale 0 → 1, 0.15s).
                     d.child(
                         img("editor-icons/column-add.svg")
@@ -337,8 +349,8 @@ impl R<'_> {
             .absolute()
             .top_0()
             .bottom_0()
-            .left(px(4.))
-            .w(px(12.))
+            .left(px(if touch_handles { 0. } else { 4. }))
+            .w(px(if touch_handles { GAP } else { 12. }))
             .cursor_default()
             .opacity(if shown { 1. } else { 0. })
             .on_hover(cx.listener(set_hover(false)))

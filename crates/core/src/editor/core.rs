@@ -12,6 +12,15 @@ use std::time::Duration;
 use web_time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
 
+/// Position reserved by a native insertion draft. It is applied only after validation.
+#[derive(Clone, Copy)]
+pub enum ObjectInsertTarget {
+    Selection,
+    Replace(Selection),
+    After(BlockId),
+    At(Pos),
+}
+
 pub const TITLE: BlockId = BlockId(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -365,6 +374,7 @@ pub fn word_at(s: &str, offset: usize) -> Range<usize> {
 struct Snapshot {
     doc: Document,
     sel: Selection,
+    cell_sel: Option<super::table_ops::CellSel>,
     /// Rough heap size of `doc`, for the undo budget.
     bytes: usize,
     #[cfg(feature = "sqlite-store")]
@@ -397,9 +407,9 @@ fn doc_bytes(doc: &Document) -> usize {
 }
 
 impl Snapshot {
-    fn new(doc: Document, sel: Selection) -> Self {
+    fn new(doc: Document, sel: Selection, cell_sel: Option<super::table_ops::CellSel>) -> Self {
         let bytes = doc_bytes(&doc);
-        Snapshot { doc, sel, bytes, #[cfg(feature = "sqlite-store")] cloud_group: None,
+        Snapshot { doc, sel, cell_sel, bytes, #[cfg(feature = "sqlite-store")] cloud_group: None,
             #[cfg(feature = "sqlite-store")] cloud_transfer: None }
     }
 }
@@ -457,7 +467,7 @@ pub fn keep_outside_history(now: &Document, restored: &mut Document) {
     walk(&mut restored.blocks, &folded);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BlockSel {
     pub anchor: BlockId,
     pub head: BlockId,
@@ -730,7 +740,7 @@ impl Core {
                 && (kind == EditKind::Equation || now.duration_since(t) < Duration::from_millis(700))
         );
         if !coalesce {
-            let snapshot = Snapshot::new(self.doc.clone(), self.sel);
+            let snapshot = Snapshot::new(self.doc.clone(), self.sel, self.cell_sel);
             #[cfg(feature = "sqlite-store")]
             let snapshot = Snapshot { cloud_group: self.cloud_group.replace(BlockId::new().0),
                 cloud_transfer: self.cloud_transfer.take(), ..snapshot };
@@ -877,16 +887,18 @@ impl Core {
         self.last_edit = None; self.generation += 1;
     }
 
+    pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
+
     pub fn undo(&mut self) -> bool {
         self.typed_in_equation = None;
         let Some(s) = self.undo.pop_back() else { return false };
         self.generation += 1;
         let mut doc = s.doc.clone();
         keep_outside_history(&self.doc, &mut doc);
-        self.redo.push(std::sync::Arc::new(Snapshot::new(std::mem::replace(&mut self.doc, doc), self.sel)));
+        self.redo.push(std::sync::Arc::new(Snapshot::new(std::mem::replace(&mut self.doc, doc), self.sel, self.cell_sel)));
         self.sel = s.sel;
         self.block_sel = None;
-        self.cell_sel = None;
+        self.cell_sel = s.cell_sel;
         self.last_edit = None;
         self.dirty = true;
         self.fix_selection();
@@ -899,11 +911,11 @@ impl Core {
         self.generation += 1;
         let mut doc = s.doc.clone();
         keep_outside_history(&self.doc, &mut doc);
-        let back = Snapshot::new(std::mem::replace(&mut self.doc, doc), self.sel);
+        let back = Snapshot::new(std::mem::replace(&mut self.doc, doc), self.sel, self.cell_sel);
         self.push_undo(back);
         self.sel = s.sel;
         self.block_sel = None;
-        self.cell_sel = None;
+        self.cell_sel = s.cell_sel;
         self.last_edit = None;
         self.dirty = true;
         self.fix_selection();
@@ -927,6 +939,14 @@ impl Core {
             }
         };
         self.sel = Selection { anchor: fix(self, self.sel.anchor), head: fix(self, self.sel.head) };
+        self.cell_sel = self.cell_sel.and_then(|mut scope| {
+            let table = self.table(scope.table)?;
+            for point in [&mut scope.anchor, &mut scope.head] {
+                table.rows.get(point.0)?.get(point.1)?;
+                if scope.kind == super::table_ops::CellSelKind::Range { *point = table.origin(point.0, point.1); }
+            }
+            Some(scope)
+        });
     }
 
     // ---- primitive mutations (no checkpoint)
@@ -1218,6 +1238,10 @@ impl Core {
 
     fn insert_object(&mut self, kind: InlineKind) -> Option<Pos> {
         self.checkpoint(EditKind::Other);
+        self.insert_object_inner(kind)
+    }
+
+    fn insert_object_inner(&mut self, kind: InlineKind) -> Option<Pos> {
         self.break_coalescing();
         let p = self.delete_selection_inner();
         if self.is_code(p.block) || p.block == TITLE {
@@ -2320,6 +2344,10 @@ impl Core {
     /// empty paragraph), returning its id.
     pub fn insert_block(&mut self, b: Block) -> BlockId {
         self.checkpoint(EditKind::Other);
+        self.insert_block_inner(b)
+    }
+
+    fn insert_block_inner(&mut self, b: Block) -> BlockId {
         let id = b.id;
         let at = self.sel.head.block;
         let replace = at != TITLE
@@ -2350,6 +2378,47 @@ impl Core {
         let nid = b.id;
         self.insert_after(id, b);
         nid
+    }
+
+    /// Preserve the pre-draft selection in the undo snapshot. Preparing a slash
+    /// replacement or a block-below insertion is part of the same document edit.
+    fn begin_object_insert(&mut self, target: ObjectInsertTarget) {
+        self.checkpoint(EditKind::Other);
+        self.clear_block_sel();
+        self.cell_sel = None;
+        match target {
+            ObjectInsertTarget::Selection => {}
+            ObjectInsertTarget::At(p) => self.sel = Selection::caret(p),
+            ObjectInsertTarget::Replace(range) => self.sel = range,
+            ObjectInsertTarget::After(block) => {
+                let paragraph = Block::text("");
+                let id = paragraph.id;
+                self.insert_after(block, paragraph);
+                self.sel = Selection::caret(Pos::new(id,0));
+            }
+        }
+    }
+
+    pub fn commit_button_insert(&mut self, target: ObjectInsertTarget, button: &InlineButton) -> Option<Pos> {
+        let at = match target {
+            ObjectInsertTarget::After(id) if self.block(id).is_some() => None,
+            ObjectInsertTarget::After(_) => return None,
+            ObjectInsertTarget::At(p) => Some(p),
+            ObjectInsertTarget::Selection => Some(self.ordered().0),
+            ObjectInsertTarget::Replace(range) => Some(range.anchor),
+        };
+        if at.is_some_and(|p| p.block == TITLE || self.is_code(p.block) || self.text_of(p.block).is_none()) { return None; }
+        self.begin_object_insert(target);
+        self.insert_object_inner(InlineKind::Button(button.clone()))
+    }
+
+    pub fn commit_countdown_insert(&mut self, target: ObjectInsertTarget, timer: crate::model::Countdown) -> BlockId {
+        self.begin_object_insert(target);
+        if matches!(target,ObjectInsertTarget::Replace(_)) { self.delete_selection_inner(); }
+        let id = self.insert_block_inner(Block::new(BlockKind::Countdown(timer),RichText::default()));
+        let next = self.ensure_paragraph_after(id);
+        self.sel = Selection::caret(Pos::new(next,0));
+        id
     }
 
     /// A new empty paragraph right after `id` (undoable), returning its id.
@@ -2431,6 +2500,84 @@ impl Core {
             self.sel = Selection::caret(self.sel.head);
         }
         true
+    }
+
+    fn sibling_range(&self, first: BlockId, last: BlockId) -> Option<(&[Block], usize, usize)> {
+        let (siblings, start) = siblings_at(&self.doc.blocks, &self.path(first)?)?;
+        let (other, end) = siblings_at(&self.doc.blocks, &self.path(last)?)?;
+        std::ptr::eq(siblings, other).then_some((siblings, start.min(end), start.max(end)))
+    }
+
+    /// Select whole siblings, including the subtrees of selected parents.
+    pub fn select_sibling_range(&mut self, anchor: BlockId, head: BlockId) -> bool {
+        if self.sibling_range(anchor, head).is_none() || self.is_hidden(anchor) || self.is_hidden(head) {
+            return false;
+        }
+        self.select_range(anchor, head);
+        true
+    }
+
+    /// The next visible sibling of the selection head. Descendants move with
+    /// their parent and never add extra steps to a sibling range.
+    pub fn adjacent_selection_head(&self, down: bool) -> Option<BlockId> {
+        let bs = self.block_sel?;
+        let (siblings, _, _) = self.sibling_range(bs.anchor, bs.head)?;
+        let (_, index) = siblings_at(&self.doc.blocks, &self.path(bs.head)?)?;
+        let visible: HashSet<_> = self.block_order(true).into_iter().collect();
+        if down {
+            siblings[index + 1..].iter().find(|b| visible.contains(&b.id)).map(|b| b.id)
+        } else {
+            siblings[..index].iter().rev().find(|b| visible.contains(&b.id)).map(|b| b.id)
+        }
+    }
+
+    fn adjacent_move(&self, ids: &[BlockId], down: bool) -> Option<(&[Block], BlockId)> {
+        let (siblings, start, end) = self.sibling_range(*ids.first()?, *ids.last()?)?;
+        if !siblings[start..=end].iter().map(|b| b.id).eq(ids.iter().copied()) {
+            return None;
+        }
+        let visible: HashSet<_> = self.block_order(true).into_iter().collect();
+        if !visible.contains(&siblings[start].id) {
+            return None;
+        }
+        // A folded heading carries the siblings it hides. Apply this to both
+        // the moved range and the neighbouring block.
+        let hidden_after = |index: usize| siblings[index + 1..].iter()
+            .take_while(|b| !visible.contains(&b.id)).count();
+        let end = end + hidden_after(end);
+        let target = if down {
+            let next = end + 1;
+            siblings.get(next)?;
+            siblings[next + hidden_after(next)].id
+        } else {
+            siblings[..start].iter().rev().find(|b| visible.contains(&b.id))?.id
+        };
+        Some((&siblings[start..=end], target))
+    }
+
+    /// An adjacent move stays within the same parent or cell.
+    pub fn adjacent_move_target(&self, ids: &[BlockId], down: bool) -> Option<BlockId> {
+        self.adjacent_move(ids, down).map(|(_, target)| target)
+    }
+
+    /// Move a contiguous range in one history step, retaining block identity
+    /// and keeping the underlying caret with the selected content for undo.
+    pub fn move_adjacent_blocks(&mut self, ids: &[BlockId], down: bool) -> bool {
+        let Some((blocks, target)) = self.adjacent_move(ids, down) else { return false };
+        let ids: Vec<_> = blocks.iter().map(|b| b.id).collect();
+        let selection = self.sel;
+        if let Some(bs) = self.block_sel {
+            let paths = path_index(&self.doc.blocks);
+            let selected = inside_of(paths, &ids);
+            if !selected(self.sel.anchor.block) || !selected(self.sel.head.block) {
+                self.caret_to_start(bs.head);
+            }
+        }
+        if self.move_blocks(&ids, target, if down { DropPlace::After } else { DropPlace::Before }) {
+            return true;
+        }
+        self.sel = selection;
+        false
     }
 
     /// Side drops accept a single image and a root image or an existing grid column.
@@ -3856,6 +4003,67 @@ mod tests {
     }
 
     #[test]
+    fn object_draft_button_commit_restores_original_selection_in_one_undo() {
+        for (anchor,head) in [(7,7),(7,13),(13,7)] {
+            let mut core = doc("<title>T</title><p>before target after</p>");
+            let block = core.doc.blocks[0].id;
+            let original = xml(&core);
+            core.sel = Selection { anchor: Pos::new(block,anchor), head: Pos::new(block,head) };
+            let original_selection = core.sel;
+            let button = InlineButton::new(ButtonAction::DuplicatePage);
+            let pos = core.commit_button_insert(ObjectInsertTarget::Selection,&button).unwrap();
+            assert_eq!(core.button_at(pos),Some(button));
+            let inserted = xml(&core);
+            assert_eq!(inserted.contains("target"),anchor == head);
+            assert!(core.undo());
+            assert_eq!(core.sel,original_selection);
+            assert_eq!(xml(&core),original);
+            assert!(!core.undo());
+            assert!(core.redo());
+            assert_eq!(xml(&core),inserted);
+        }
+    }
+
+    #[test]
+    fn object_draft_countdown_replaces_slash_or_inserts_below_once() {
+        for below in [false,true] {
+            let mut core = doc("<title>T</title><p>/cd</p><p>next</p>");
+            let block = core.doc.blocks[0].id;
+            core.sel = Selection::caret(Pos::new(block,3));
+            let original_selection = core.sel;
+            let original = xml(&core);
+            let target = if below { ObjectInsertTarget::After(block) } else {
+                ObjectInsertTarget::Replace(Selection {anchor:Pos::new(block,0),head:core.sel.head})
+            };
+            let timer = Countdown { duration:900.,color:COUNTDOWN_COLORS[3].into(),dhms:[0,0,15,0],..Default::default() };
+            let id = core.commit_countdown_insert(target,timer.clone());
+            assert!(matches!(core.kind_of(id),Some(BlockKind::Countdown(current)) if current == &timer));
+            let inserted = xml(&core);
+            assert_eq!(inserted.contains("/cd"),below);
+            assert!(core.undo());
+            assert_eq!(xml(&core),original);
+            assert_eq!(core.sel,original_selection);
+            assert!(!core.undo());
+            assert!(core.redo());
+            assert_eq!(xml(&core),inserted);
+        }
+    }
+
+    #[test]
+    fn object_draft_rejected_target_keeps_redo_and_selection() {
+        let mut core = doc("<title>T</title><p>body</p>");
+        core.sel = Selection::caret(Pos::new(core.doc.blocks[0].id,0));
+        core.insert_text("old ");
+        assert!(core.undo());
+        let original = (xml(&core),core.sel,core.generation);
+        let button = InlineButton::new(ButtonAction::DuplicatePage);
+        assert!(core.commit_button_insert(ObjectInsertTarget::At(Pos::new(TITLE,0)),&button).is_none());
+        assert_eq!((xml(&core),core.sel,core.generation),original);
+        assert!(core.redo());
+        assert!(xml(&core).contains("old body"));
+    }
+
+    #[test]
     fn video_preview_layout_round_trips_and_undoes() {
         use crate::model::{FilePreviewLayout, FileView};
         let source = r#"<title>Video</title><figure view-type="Preview"><source path="/assets/tutorial.mp4" name="tutorial.mp4" preview-width="280"/></figure>"#;
@@ -4099,6 +4307,60 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_move_keeps_mixed_sibling_range_and_children_together() {
+        let mut core = doc("<title>Title</title><p>Before</p><h2>Heading</h2><p>正文</p>\
+            <ul><li>Parent<ul><li>Child</li></ul></li></ul><img path=\"assets/image.png\" width=\"240\"/><p>After</p>");
+        let before = core.doc.clone();
+        let [lead, heading, text, parent, image, tail] = before.blocks.iter().map(|b| b.id)
+            .collect::<Vec<_>>().try_into().unwrap();
+        let child = before.blocks[3].children[0].id;
+        let selected = [heading, text, parent, image];
+
+        assert!(!core.select_sibling_range(TITLE, image));
+        assert!(!core.select_sibling_range(parent, child));
+        assert!(core.select_sibling_range(heading, parent));
+        assert_eq!(core.adjacent_selection_head(true), Some(image));
+        assert!(core.select_sibling_range(image, heading));
+        assert_eq!(core.block_sel_ids(), selected);
+
+        let generation = core.generation;
+        assert!(core.move_adjacent_blocks(&selected, true));
+        assert_eq!(core.generation, generation + 1);
+        assert_eq!(core.doc.blocks.iter().map(|b| b.id).collect::<Vec<_>>(), [lead, tail, heading, text, parent, image]);
+        assert_eq!(core.block_sel_ids(), selected);
+        assert_eq!(core.block(parent).unwrap().children[0].id, child);
+        assert_eq!(core.block(image), Some(&before.blocks[4]));
+        let moved = core.doc.clone();
+
+        assert!(!core.move_adjacent_blocks(&selected, true));
+        assert!(!core.move_adjacent_blocks(&[heading, parent], false));
+        assert!(!core.move_adjacent_blocks(&[child, image], false));
+        assert_eq!(core.generation, generation + 1);
+        assert!(core.undo());
+        assert_eq!(core.doc, before);
+        assert_eq!(core.sel.head.block, heading);
+        assert!(!core.undo());
+        assert!(core.redo());
+        assert_eq!(core.doc, moved);
+        assert!(!core.redo());
+    }
+
+    #[test]
+    fn adjacent_move_preserves_the_contents_of_a_folded_heading() {
+        let mut core = doc("<title>Title</title><h2 folded=\"true\">Folded</h2><p>Hidden</p><h2>Next</h2>");
+        let before = core.doc.clone();
+        let [folded, hidden, next] = before.blocks.iter().map(|b| b.id)
+            .collect::<Vec<_>>().try_into().unwrap();
+        core.sel = Selection::caret(Pos::new(folded, 0));
+        assert!(core.is_hidden(hidden));
+        assert!(core.move_adjacent_blocks(&[folded], true));
+        assert_eq!(core.doc.blocks.iter().map(|b| b.id).collect::<Vec<_>>(), [next, folded, hidden]);
+        assert!(core.is_hidden(hidden));
+        assert!(core.undo());
+        assert_eq!(core.doc, before);
+    }
+
+    #[test]
     fn move_blocks_reorders_nests_and_undoes() {
         let mut c = doc("<title>T</title><p>a</p><p>b</p><ul><li>c</li></ul>");
         let (a, b, li) = (id(&c, 1), id(&c, 2), id(&c, 3));
@@ -4151,7 +4413,7 @@ mod tests {
         assert_eq!(c.undo.len(), UNDO_STEPS);
         // Huge steps: memory wins, down to the minimum.
         for _ in 0..UNDO_MIN_STEPS + 5 {
-            c.push_undo(Snapshot { bytes: UNDO_BYTES / 4, ..Snapshot::new(Document::default(), c.sel) });
+            c.push_undo(Snapshot { bytes: UNDO_BYTES / 4, ..Snapshot::new(Document::default(), c.sel, None) });
         }
         assert_eq!(c.undo.len(), UNDO_MIN_STEPS);
         assert!(c.undo());

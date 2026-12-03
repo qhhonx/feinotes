@@ -4,7 +4,7 @@
 use super::core::{Core, EditKind, Pos, Seg, Selection, TITLE, block_at, block_at_mut};
 use crate::model::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CellSelKind {
     /// A rectangle dragged across cells.
     Range,
@@ -12,10 +12,12 @@ pub enum CellSelKind {
     Rows,
     /// Whole columns (column bar).
     Cols,
+    /// The entire table, with the originating cell retained.
+    Table,
 }
 
 /// Selected cells of one table, from `anchor` to `head` (grid slots).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CellSel {
     pub table: BlockId,
     pub anchor: (usize, usize),
@@ -32,6 +34,7 @@ impl CellSel {
         match self.kind {
             CellSelKind::Rows => (r.left, r.right) = (0, nc - 1),
             CellSelKind::Cols => (r.top, r.bottom) = (0, nr - 1),
+            CellSelKind::Table => r = CellRange::span((0, 0), (nr - 1, nc - 1)),
             CellSelKind::Range => {}
         }
         r
@@ -241,15 +244,16 @@ impl Core {
         let all = match s.kind {
             CellSelKind::Rows => r.top == 0 && r.bottom + 1 >= t.rows.len(),
             CellSelKind::Cols => r.left == 0 && r.right + 1 >= t.ncols(),
+            CellSelKind::Table => true,
             CellSelKind::Range => return,
         };
         let first = t.cells().next().and_then(|(_, _, c)| first_leaf(&c.blocks));
-        self.cell_sel = None;
         if all {
             // The unit after the table takes the first cell's place.
             let us = self.units();
             let i = first.and_then(|id| us.iter().position(|u| u.id == id));
             self.delete_block(s.table);
+            self.cell_sel = None;
             let us = self.units();
             let target = i.and_then(|i| us.get(i)).or(us.last()).map(|u| u.id).unwrap_or(TITLE);
             self.sel = Selection::caret(Pos::new(target, 0));
@@ -259,6 +263,7 @@ impl Core {
             CellSelKind::Rows => t.delete_rows(r.top..r.bottom + 1),
             _ => t.delete_cols(r.left..r.right + 1),
         });
+        self.cell_sel = None;
         match s.kind {
             CellSelKind::Rows => self.caret_in_cell(s.table, r.top, 0),
             _ => self.caret_in_cell(s.table, 0, r.left),
@@ -365,7 +370,7 @@ impl Core {
         let cols = match s.kind {
             CellSelKind::Cols => true,
             CellSelKind::Rows => false,
-            CellSelKind::Range => return false,
+            CellSelKind::Range | CellSelKind::Table => return false,
         };
         let (a, b) = if cols { (r.left, r.right) } else { (r.top, r.bottom) };
         if (a..=b + 1).contains(&to) {
@@ -373,7 +378,10 @@ impl Core {
         }
         self.edit_table(id, |t| if cols { t.move_cols(a..b + 1, to) } else { t.move_rows(a..b + 1, to) });
         let (a, b) = if to < a { (to, to + b - a) } else { (to - (b + 1 - a), to - 1) };
-        let (anchor, head) = if cols { ((0, a), (0, b)) } else { ((a, 0), (b, 0)) };
+        // Preserve the other axis and the originating end of the selection.
+        let reversed = if cols { s.anchor.1 > s.head.1 } else { s.anchor.0 > s.head.0 };
+        let (anchor, head) = if reversed { (b, a) } else { (a, b) };
+        let (anchor, head) = if cols { ((s.anchor.0, anchor), (s.head.0, head)) } else { ((anchor, s.anchor.1), (head, s.head.1)) };
         self.select_cells(CellSel { table: id, anchor, head, kind: s.kind });
         true
     }
@@ -428,6 +436,50 @@ mod tests {
         assert_eq!(c.text_of(c.sel.head.block).unwrap().text, "10");
         c.select_cells(CellSel { table: id, anchor: (0, 2), head: (0, 2), kind: CellSelKind::Cols });
         assert_eq!(c.selected_cells(), vec![(0, 2), (1, 2), (2, 2)]);
+    }
+
+    #[test]
+    fn undo_redo_table_scope_and_clear_unavailable_slots() {
+        let (mut c, table) = core_with(3, 2);
+        let rows = CellSel { table, anchor: (0, 0), head: (1, 0), kind: CellSelKind::Rows };
+        c.select_cells(rows);
+        assert!(c.table_move_selected(3));
+        let moved = c.cell_sel;
+        assert_eq!(text(&c, table, 0, 0), "20");
+        assert!(c.undo());
+        assert_eq!((c.cell_sel, text(&c, table, 0, 0)), (Some(rows), "00".into()));
+        assert!(c.redo());
+        assert_eq!(c.cell_sel, moved);
+        c.table_delete_selected();
+        assert_eq!(c.cell_sel, None);
+        assert!(c.undo());
+        assert_eq!(c.cell_sel, moved);
+        c.select_cells(CellSel { anchor: (0, 0), head: (0, 1), kind: CellSelKind::Range, ..rows });
+        c.table_merge();
+        c.fix_selection();
+        assert_eq!(c.cell_sel.unwrap().head, (0, 0));
+        c.cell_sel.as_mut().unwrap().head = (9, 9);
+        c.fix_selection();
+        assert!(c.cell_sel.is_none());
+        c.select_cells(rows);
+        c.restore(c.doc.clone());
+        assert!(c.cell_sel.is_none());
+    }
+
+    #[test]
+    fn entire_table_scope_preserves_origin_and_removes_every_row() {
+        let (mut c, id) = core_with(3, 3);
+        let origin = (1, 1);
+        c.select_cells(CellSel { table: id, anchor: origin, head: origin, kind: CellSelKind::Table });
+        assert_eq!(c.selected_cells().len(), 9);
+        assert_eq!(c.cell_of(c.sel.head.block), Some((id, 1, 1)));
+        c.table_delete_selected();
+        assert!(c.table(id).is_none());
+        assert_eq!(c.text_of(c.sel.head.block).unwrap().text, "after");
+        assert!(c.undo());
+        assert_eq!(text(&c, id, 1, 1), "11");
+        assert!(c.redo());
+        assert!(c.table(id).is_none());
     }
 
     #[test]

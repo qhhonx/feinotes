@@ -25,6 +25,8 @@ pub struct BoardUi {
     open: Option<(BlockId, Entity<BoardView>, Subscription)>,
     /// The open board has written a change back (later ones join its undo step).
     saved_once: bool,
+    /// The card position in the document viewport before entering the canvas.
+    card_offset: Option<Pixels>,
     /// Thumbnail painters by block (their caches key on element versions).
     thumbs: RefCell<HashMap<BlockId, Rc<RefCell<Painter>>>>,
 }
@@ -102,7 +104,7 @@ impl R<'_> {
 use gpui::prelude::FluentBuilder;
 
 impl Editor {
-    pub(super) fn discard_open_board(&mut self) { self.boards.open = None; }
+    pub(super) fn discard_open_board(&mut self) { self.boards.open = None; self.boards.card_offset = None; }
 
     fn can_open_board(&self, _cx: &App) -> bool {
         if self.read_only || self.preview { return false; }
@@ -150,6 +152,8 @@ impl Editor {
             }
         });
         self.boards.saved_once = false;
+        self.boards.card_offset = (!self.board_file).then(|| self.block_bounds.borrow().get(&id).copied()
+            .map(|bounds| bounds.top() - self.usable_viewport().top())).flatten();
         self.menu = None;
         self.slash = None;
         view.update(cx, |v, cx| v.focus(window, cx));
@@ -158,23 +162,33 @@ impl Editor {
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-    pub(super) fn handoff_board_position(&self, cx: &App) -> Option<(BlockId, [f64; 2], f64)> {
+    pub(super) fn handoff_board_position(&self, cx: &App) -> Option<(BlockId, [f64; 2], f64, Vec<String>)> {
         let (id, view, _) = self.boards.open.as_ref()?;
         let view = view.read(cx);
         let (canvas, viewport) = (view.canvas(), view.viewport());
         if canvas.width <= 0. || canvas.height <= 0. { return None; }
         let center = [canvas.width / (2. * viewport.zoom) - viewport.scroll_x,
             canvas.height / (2. * viewport.zoom) - viewport.scroll_y];
-        Some((*id, center, viewport.zoom))
+        let ids = &view.app.selected_element_ids;
+        let selected = if !self.read_only && ids.len() <= 32 && ids.iter().map(String::len).sum::<usize>() <= 512 { ids.iter().cloned().collect() } else { Vec::new() };
+        Some((*id, center, viewport.zoom, selected))
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-    pub(super) fn restore_handoff_board(&mut self, id: BlockId, center: [f64; 2], zoom: f64, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn restore_handoff_board(&mut self, id: BlockId, center: [f64; 2], zoom: f64, selected: &[String], window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.boards.open.as_ref().is_some_and(|(open, _, _)| *open != id) { self.close_open_board(window, cx); }
         if !self.board_open() { self.open_board_view(id, !self.can_open_board(cx), window, cx); }
         let Some((open, view, _)) = &self.boards.open else { return false; };
         if *open != id { return false; }
-        view.update(cx, |view, cx| { view.handoff_viewport = Some((center, zoom)); cx.notify(); });
+        let editable = !self.read_only && self.can_open_board(cx);
+        view.update(cx, |view, cx| {
+            view.clear_selection();
+            if editable && selected.iter().all(|id|view.scene.get_non_deleted_element(id).is_some()) {
+                view.app.selected_element_ids = selected.iter().cloned().collect();
+            }
+            view.handoff_viewport = Some((center, zoom));
+            cx.notify();
+        });
         true
     }
 
@@ -199,6 +213,9 @@ impl Editor {
         if self.board_file {
             cx.emit(EditorEvent::Leave);
         } else {
+            if let Some(y) = self.boards.card_offset.take() {
+                self.reveal = Some((super::render::Reveal::BoardReturn(id, y), 0));
+            }
             crate::gpui_compat::focus(window, &self.focus, cx);
         }
         cx.notify();
@@ -274,5 +291,20 @@ impl Editor {
         let BlockKind::Board(board) = &self.core.block(*id)?.kind else { return None; };
         let elements: Vec<_> = board.elements.iter().map(|e| (&e.id, e.ty().as_str(), e.x, e.y, e.width, e.height)).collect();
         Some(serde_json::json!({"elements":elements}).to_string())
+    }
+
+    #[cfg(feature = "mobile-qa")]
+    pub(crate) fn mobile_board_viewport_probe(&self, cx: &App) -> Option<serde_json::Value> {
+        let (_, view, _) = self.boards.open.as_ref()?;
+        let view = view.read(cx);
+        let viewport = view.viewport();
+        let canvas = view.canvas();
+        let selected: Vec<_> = view.selected_elements().into_iter().map(|e| &e.id).collect();
+        Some(serde_json::json!({
+            "elements":view.scene.non_deleted_elements().map(|e| (&e.id,e.x,e.y,e.width,e.height)).collect::<Vec<_>>(),
+            "selected":selected,
+            "viewport":[viewport.scroll_x,viewport.scroll_y,viewport.zoom],
+            "canvas":[canvas.offset_left,canvas.offset_top,canvas.width,canvas.height]
+        }))
     }
 }
