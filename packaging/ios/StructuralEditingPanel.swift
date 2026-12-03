@@ -70,7 +70,7 @@ struct StructuralEditingPanel: View {
     }
 
     var body: some View {
-        FeiLowPanelPage(measured: { height in
+        FeiLowPanelPage(footer: otherStructure && find("delete-row") != nil ? AnyView(deletionFooter) : nil, measured: { height in
             measured(isIndex ? min(height, 304) : height)
         }) {
             VStack(alignment:.leading,spacing:3) {
@@ -337,6 +337,19 @@ struct StructuralEditingPanel: View {
                 cellMark("vertical-top","align.vertical.top")
                 cellMark("vertical-middle","align.vertical.center")
                 cellMark("vertical-bottom","align.vertical.bottom")
+            }
+        }
+    }
+    private var deletionFooter: some View {
+        HStack(spacing:8) {
+            FieldCaption(title("删除","Delete")).frame(width:48,alignment:.leading)
+            ForEach(["delete-row","delete-column"],id:\.self) { key in
+                if let action = find(key) {
+                    let row = key == "delete-row"
+                    let count = (row ? request.row_count : request.column_count) ?? 0
+                    ElementAction(row ? title("删除行","Delete row") : title("删除列","Delete column"),.text,role:.destructive) { perform(action) }
+                        .disabled(!action.enabled || count <= 1).accessibilityIdentifier(id(key))
+                }
             }
         }
     }

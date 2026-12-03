@@ -21,6 +21,8 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
             let actions: [Action]
         }
         let serial: UInt64
+        let row_count: Int?
+        let column_count: Int?
         let column_width: Double?
         let title: String
         let done: String

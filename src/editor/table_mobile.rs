@@ -179,6 +179,7 @@ impl Editor {
             sections[0]["actions"].as_array_mut().unwrap().insert(0,edit);
         }
         let request = serde_json::json!({"serial":serial,"title":tr("表格操作","Table controls"),"done":tr("完成","Done"),"close_command":"table-close",
+            "row_count": table.rows.len(), "column_count": table.ncols(),
             "column_width": table.col_widths.get(col).filter(|_|editable),
             "context": format!("{} × {} · {} · {} {}, {} {}",table.rows.len(),table.ncols(),label,tr("行","row"),row+1,tr("列","column"),col+1),"sections":sections});
         self.dismiss_touch_menu();

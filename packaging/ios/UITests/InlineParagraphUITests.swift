@@ -518,6 +518,17 @@ final class InlineParagraphUITests: XCTestCase {
         button("fei.edit.block-actions").tap()
         wait("Parent block is selected"){self.button("fei.edit.block-range-down").isHittable}
         scene("blocks-row")
+        let beforeMove = bodyText
+        button("fei.edit.block-range-down").tap()
+        wait("Moving the parent reorders document blocks"){self.bodyText != beforeMove}
+        scene("blocks-moved")
+        button("fei.edit.undo").tap()
+        wait("Undo restores the parent and its children in place"){self.bodyText == beforeMove}
+        if !button("fei.edit.block-range-more").isHittable {
+            let parent = try seekObject("parent"){$0.text=="先在石桥集合"}
+            touch(parent,40)
+            button("fei.edit.block-actions").tap()
+        }
         let more=button("fei.edit.block-range-more")
         XCTAssertTrue(more.isHittable)
         more.tap()

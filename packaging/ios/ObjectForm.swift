@@ -618,16 +618,17 @@ final class FeiObjectForm: FeiObjectEditingPanel, UITextFieldDelegate, UITextVie
         if languageBrowser == nil {
             optionsBody.axis = .vertical
             search.addTarget(self,action:#selector(searchChanged),for:.editingChanged)
-            let browser = UIStackView(arrangedSubviews:[search,optionsBody])
+            filters.addArrangedSubview(search)
+            let browser = UIStackView(arrangedSubviews:[optionsBody])
             browser.axis = .vertical; browser.spacing = 4
-            search.heightAnchor.constraint(greaterThanOrEqualToConstant:36).isActive = true
+            search.heightAnchor.constraint(equalToConstant:38).isActive = true
             contents.addArrangedSubview(browser)
             languageBrowser = browser
         }
+        search.isHidden = false
         languageBrowser?.isHidden = false
         renderSearchResults(field)
         scroll.setContentOffset(.zero,animated:false)
-        search.becomeFirstResponder()
     }
     @objc private func searchChanged() {
         guard let field = request.fields.first(where:{ $0.key == optionField }),let key = field.search_key else { return }
@@ -659,6 +660,7 @@ final class FeiObjectForm: FeiObjectEditingPanel, UITextFieldDelegate, UITextVie
     private func closeOptions() {
         search.resignFirstResponder()
         optionField = nil
+        search.isHidden = true
         languageBrowser?.isHidden = true
         update(request)
         scroll.setContentOffset(.zero,animated:false)

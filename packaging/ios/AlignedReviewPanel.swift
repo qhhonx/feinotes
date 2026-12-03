@@ -8,11 +8,13 @@ private struct FeiPanelPartHeights: PreferenceKey {
 }
 
 struct FeiLowPanelPage<Header: View, Controls: View>: View {
+    let footer: AnyView?
     let header: Header
     let controls: Controls
     let measured: (CGFloat) -> Void
 
-    init(measured: @escaping (CGFloat) -> Void, @ViewBuilder header: () -> Header, @ViewBuilder controls: () -> Controls) {
+    init(footer: AnyView? = nil, measured: @escaping (CGFloat) -> Void, @ViewBuilder header: () -> Header, @ViewBuilder controls: () -> Controls) {
+        self.footer = footer
         self.measured = measured
         self.header = header()
         self.controls = controls()
@@ -31,6 +33,7 @@ struct FeiLowPanelPage<Header: View, Controls: View>: View {
                 controls.frame(maxWidth:.infinity,alignment:.topLeading)
                     .fixedSize(horizontal:false,vertical:true).background(measure("controls"))
             }.scrollBounceBehavior(.basedOnSize,axes:.vertical)
+            if let footer { footer.fixedSize(horizontal:false,vertical:true).background(measure("footer")) }
         }
         .buttonStyle(.plain)
         .padding(.horizontal,16).padding(.vertical,8)
@@ -39,7 +42,7 @@ struct FeiLowPanelPage<Header: View, Controls: View>: View {
         .background(Color(uiColor:.systemBackground))
         .overlay(alignment:.top) { Divider() }
         .onPreferenceChange(FeiPanelPartHeights.self) { sizes in
-            if let h=sizes["header"], let c=sizes["controls"] { measured(ceil(h+c+22)) }
+            if let h=sizes["header"], let c=sizes["controls"] { measured(ceil(h+c+22+(sizes["footer"].map { $0+6 } ?? 0))) }
         }
     }
 }

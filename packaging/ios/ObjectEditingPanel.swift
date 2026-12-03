@@ -68,6 +68,7 @@ class FeiObjectEditingPanel: UIViewController {
     let heading = UILabel()
     let leadingAction = UIButton(type: .system)
     let commitAction = UIButton(type: .system)
+    let filters = UIStackView()
     let fileActions = UIStackView()
     private let header = UIStackView()
     private var refreshPending = false
@@ -78,7 +79,7 @@ class FeiObjectEditingPanel: UIViewController {
         let body = contents.systemLayoutSizeFitting(fit,withHorizontalFittingPriority:.required,
             verticalFittingPriority:.fittingSizeLevel).height
         let error = errorLabel.isHidden ? 0 : errorLabel.sizeThatFits(fit).height + 6
-        let controls = max(44,header.bounds.height) + 6 + body + error + 12
+        let controls = max(44,header.bounds.height) + filters.bounds.height + 6 + body + error + 12
         let cap: CGFloat = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 400 : 310
         return ceil(min(controls,cap) + view.safeAreaInsets.top + view.safeAreaInsets.bottom)
     }
@@ -166,7 +167,8 @@ class FeiObjectEditingPanel: UIViewController {
         scroll.keyboardDismissMode = .onDrag
         scroll.alwaysBounceVertical = false
         scroll.bounces = false
-        for child in [divider,header,scroll] { child.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(child) }
+        filters.axis = .vertical
+        for child in [divider,header,filters,scroll] { child.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(child) }
         body.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(body)
         let guides = view.safeAreaLayoutGuide
@@ -182,7 +184,8 @@ class FeiObjectEditingPanel: UIViewController {
             divider.leadingAnchor.constraint(equalTo:view.leadingAnchor),divider.trailingAnchor.constraint(equalTo:view.trailingAnchor),
             header.topAnchor.constraint(equalTo:guides.topAnchor,constant:8),header.leadingAnchor.constraint(equalTo:column.leadingAnchor,constant:16),
             header.trailingAnchor.constraint(equalTo:column.trailingAnchor,constant:-16),
-            scroll.topAnchor.constraint(equalTo:header.bottomAnchor),scroll.leadingAnchor.constraint(equalTo:column.leadingAnchor),
+            filters.topAnchor.constraint(equalTo:header.bottomAnchor),filters.leadingAnchor.constraint(equalTo:header.leadingAnchor),
+            filters.trailingAnchor.constraint(equalTo:header.trailingAnchor),scroll.topAnchor.constraint(equalTo:filters.bottomAnchor),scroll.leadingAnchor.constraint(equalTo:column.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo:column.trailingAnchor),scroll.bottomAnchor.constraint(equalTo:guides.bottomAnchor),
             body.leadingAnchor.constraint(equalTo:scroll.contentLayoutGuide.leadingAnchor,constant:16),
             body.trailingAnchor.constraint(equalTo:scroll.contentLayoutGuide.trailingAnchor,constant:-16),
