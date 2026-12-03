@@ -148,7 +148,7 @@ targets:
           CODE_SIGN_ENTITLEMENTS: ProductCloud.entitlements
         TestFlight:
           MARKETING_VERSION: "1.4.0"
-          CURRENT_PROJECT_VERSION: "1050"
+          CURRENT_PROJECT_VERSION: "1052"
           PRODUCT_BUNDLE_IDENTIFIER: app.feinotes.mac
           RUST_PROFILE: release
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: FEI_CLOUD_PRODUCT FEI_TESTFLIGHT_BETA
