@@ -125,6 +125,12 @@
     const allRows = await virtualClipper.capture("article");
     check(["Virtual row 001", "Virtual row 060", "Virtual row 120", "Folded content marker."].every(marker => allRows.html.includes(marker)),
       "The full clip should traverse the virtual list and temporarily expand its folded content.");
+    const virtualOutput = virtual.contentDocument.createElement("template");
+    virtualOutput.innerHTML = allRows.html;
+    const nestedItem = [...virtualOutput.content.querySelectorAll("li li")]
+      .find(item => item.textContent.trim() === "Nested child item");
+    check(nestedItem?.parentElement.closest("li")?.textContent.includes("Nested parent item"),
+      "A virtual capture should keep the list child under its parent and preserve the content after the list.");
     check(scroller.scrollTop === start && !virtual.contentDocument.querySelector("details").open, "The original viewport and fold state should be restored.");
     virtual.remove();
 

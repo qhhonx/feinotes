@@ -143,7 +143,7 @@
       const type = child.getAttribute(LIST_HINT);
       if (!type) { stack = []; continue; }
       child.removeAttribute(LIST_HINT);
-      if (parent.matches("ul,ol,menu")) continue;
+      if (parent.matches?.("ul,ol,menu")) continue;
       // ARIA lists can render nested items as siblings with explicit levels.
       const level = Number(child.getAttribute("aria-level")) || stack[0]?.level || 1;
       while (stack.length && stack.at(-1).level > level) stack.pop();
@@ -513,7 +513,9 @@
     }
     const wrap = document.createElement("div");
     wrap.appendChild(clone);
-    if (!record) normalizeLists(wrap);
+    // Normalize descendants before reparsing a record, but leave its own list
+    // hint for grouping with adjacent records.
+    normalizeLists(record ? clone : wrap);
     return clean(wrap);
   }
 
@@ -838,10 +840,9 @@
     }
     if (wrapper) html += wrapper === "table" ? "</tbody></table>" : `</${wrapper}>`;
     const template = document.createElement("template");
-    template.innerHTML = `<div>${html}</div>`;
-    const fragment = template.content.firstElementChild;
-    normalizeLists(fragment);
-    return fragment.innerHTML;
+    template.innerHTML = html;
+    normalizeLists(template.content);
+    return template.innerHTML;
   }
 
   async function sweep(root, scroller, state, range) {
