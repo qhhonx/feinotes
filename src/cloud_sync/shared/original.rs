@@ -198,7 +198,7 @@ fn prepare_recovering(personal: &Path, id: &str, title: String, public_link: Opt
     let lock = crate::cloud_restore::lock_library(&root).map_err(|_| anyhow::anyhow!("{}", crate::settings::tr(
         "请先关闭这篇共享文档，再从原位置重试。", "Close this shared document, then try again from its original location.")))?;
     if zone_exists(room)? { return Err(conflict); }
-    let journal = Journal::open_locked(&root, None, lock.try_clone()?)?;
+    let journal = Journal::open_borrowed(&root, None, &lock)?;
     ensure!(journal.counts()? == (0, 0, 0, 0), "{}", crate::settings::tr(
         "这台设备还有待恢复的共享改动。请先保留这些改动。", "This device has shared changes to recover. Keep those changes first."));
     drop(journal);

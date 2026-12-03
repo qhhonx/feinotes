@@ -21,13 +21,14 @@ pub(super) mod recovery;
 pub(super) mod conflict;
 #[cfg(any(test, feature = "devtools"))]
 pub(super) mod diagnostics_fixture;
+#[cfg(all(test, target_os = "macos"))]
+mod lock_tests;
 
 #[cfg(panic = "abort")]
 compile_error!("CloudKit journal recovery requires panic unwinding");
 
 pub struct Journal {
     db: Connection,
-    _lock: File,
     _session: Option<crate::store::SessionLease>,
     root: PathBuf,
     peer: u64,
@@ -40,6 +41,17 @@ pub struct Journal {
     retry_catalogue: bool,
     pub(super) apply_wait: super::ApplyWait,
     history: HashMap<String, History>,
+    // Release the owner only after the database and all journal state are gone.
+    _lock: JournalLock,
+}
+
+struct JournalLock { file: File, owned: bool }
+
+impl Drop for JournalLock {
+    fn drop(&mut self) {
+        // A forked child may retain this file description until exec.
+        if self.owned { let _ = self.file.unlock(); }
+    }
 }
 
 struct Note {
@@ -624,6 +636,14 @@ impl Journal {
     }
 
     pub(super) fn open_locked(root: &Path, channel: Option<String>, lock: std::fs::File) -> Result<Self> {
+        Self::open_with_lock(root, channel, JournalLock { file: lock, owned: true })
+    }
+
+    pub(super) fn open_borrowed(root: &Path, channel: Option<String>, lock: &std::fs::File) -> Result<Self> {
+        Self::open_with_lock(root, channel, JournalLock { file: lock.try_clone()?, owned: false })
+    }
+
+    fn open_with_lock(root: &Path, channel: Option<String>, lock: JournalLock) -> Result<Self> {
         let session = Store::session_lease(root);
         let marker = std::fs::read_to_string(root.join(".cloud-restore-ready"))?;
         let account = marker.lines().next().filter(|a| a.len() == 64).context("Invalid library account")?.to_string();
