@@ -14,8 +14,13 @@
       "state": "available",
       "url": "https://testflight.apple.com/join/NdcXugMy",
       "version": "1.3.0",
-      "build": "1048"
+      "build": "1048",
+      "pending": {
+        "state": "review",
+        "version": "1.4.0",
+        "build": "1050"
+      }
     }
   },
-  "updatedAt": "2026-12-02T23:37:28.765218+00:00"
+  "updatedAt": "2026-12-03T19:02:45.909088+00:00"
 }
