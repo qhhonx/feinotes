@@ -115,6 +115,7 @@ const productionWrite=permitsProductionWrite(location,document.documentElement.d
 let cloudReadOnly=!developmentWrite&&!productionPilot&&!productionWrite;
 const readOnlyLibraryKey='last-library:cloud-read-only';
 const writableLibraryKey='last-library';
+const sharedOnlyKey='cloud-shared-only:';
 const lastLibraryKey=()=>cloudReadOnly?readOnlyLibraryKey:writableLibraryKey;
 const canEdit=()=>writer&&!restoringAtStartup&&!(cloudReadOnly&&account);
 const demo=localPreview&&parameters.get('demo')==='1';
@@ -370,7 +371,7 @@ async function changeAccount(nextAccount,cloud=null,firstPage=null){
         if(!await persist())throw new Error('请先完成当前文档的保存');
       }
       if(revision!==epoch)return;
-      const nextKey=nextAccount?(cloudReadOnly?'cloud-read-only:':'')+
+      const nextKey=nextAccount?(cloud?.sharedOnly?sharedOnlyKey+(cloudReadOnly?'read-only:':''):cloudReadOnly?'cloud-read-only:':'')+
         [config.environment,config.containerIdentifier,config.zoneName,nextAccount].join(':'):'local';
       const switchLock=nextKey!==key;
       const nextLock=switchLock?await acquire(nextKey):releaseLock;
@@ -387,6 +388,7 @@ async function changeAccount(nextAccount,cloud=null,firstPage=null){
         replaced=true;
       }finally{if(switchLock&&!replaced)nextLock?.();}
       account=nextAccount;key=nextKey;transport=null;lastSuccessfulSync=syncTime;cloudSyncPhase='';
+      wasm.set_shared_only(!!cloud?.sharedOnly);
       if(switchLock)useLock(nextLock);
       wasm.set_shared_write_preview(!!cloud?.writeShare&&canEdit());
       if(firstPage&&(writer||cloudReadOnly)){
@@ -399,7 +401,7 @@ async function changeAccount(nextAccount,cloud=null,firstPage=null){
       if(cloud)reconnectingCloud=false;
       if(!account)status('已保存到此浏览器');
       showConnection(account?(cloudReadOnly?'已连接 iCloud，可查看文档。':'已登录 Apple 账号。'):'尚未登录 Apple 账号。');
-      if(cloud)void refreshTrial();
+      if(cloud&&!cloud.sharedOnly)void refreshTrial();
       if(!writer&&!cloudReadOnly)message('文档库已在另一个标签页打开。此标签页可以查看文档。');
       return showShared;
     }finally{document.body.classList.remove('account-switching');}
@@ -836,12 +838,12 @@ async function sync({afterCurrent=false}={}){
   try{
     if(!await run(()=>active()&&(!writer||persist()))||dirty||!active())return;
     if(!cloudReadOnly)status('同步中…','syncing');
-    if(!cloudReadOnly)await cloud.ensureZone(active);
+    if(!cloudReadOnly&&!cloud.sharedOnly)await cloud.ensureZone(active);
     // Use the generation from before the pull, so a concurrent Mac change
     // keeps our edits pending rather than publishing against a new snapshot.
     let privateGeneration;
     let privateGenerationError;
-    if(cloud.privateGeneration){
+    if(!cloud.sharedOnly&&cloud.privateGeneration){
       try{privateGeneration=await cloud.privateGeneration(active);}
       catch(error){
         if(isExpiredSession(error))throw error;
@@ -852,7 +854,7 @@ async function sync({afterCurrent=false}={}){
     }
     const previousOwners=wasm.owned_share_roots();
     // Pull before upload so a remote deletion cannot resurrect a note.
-    if(!await pullPrivateChanges(cloud,active))return;
+    if(!cloud.sharedOnly&&!await pullPrivateChanges(cloud,active))return;
     if(objectDirectoryPending===cloud){
       objectDirectoryPending=null;
       if(pendingObject)void openPendingObject();
@@ -872,7 +874,7 @@ async function sync({afterCurrent=false}={}){
     let sharedFailure;
     try{
       sharedFailure=await syncSharedWrites(cloud,active);
-      if(cloud.writeShare&&wasm.has_ready_shared_move()){
+      if(!cloud.sharedOnly&&cloud.writeShare&&wasm.has_ready_shared_move()){
         // The owner could have changed the personal original while the other
         // zone was committing. Re-read it before publishing its new pointer.
         if(!await pullPrivateChanges(cloud,active))return;
@@ -890,7 +892,7 @@ async function sync({afterCurrent=false}={}){
     }
     const snapshot=await run(async()=>{
       if(!active())return null;
-      if(!productionPilot&&!document.hidden&&wasm.expire_trash(true))await persist();
+      if(!productionPilot&&!cloud.sharedOnly&&!document.hidden&&wasm.expire_trash(true))await persist();
       return JSON.parse(wasm.export_state());
     });
     if(!snapshot)return;
@@ -900,7 +902,7 @@ async function sync({afterCurrent=false}={}){
       wasm.import_changes(JSON.stringify({edits:[],uploaded,cursor:now.cursor}));
       return persist();
     });
-    if(cloud.writePrivate){
+    if(!cloud.sharedOnly&&cloud.writePrivate){
       const pending=snapshot.outbox.filter(edit=>wasm.upload_pending(edit.id)).slice(0,20);
       if(pending.length){
         if(privateGenerationError)throw privateGenerationError;
@@ -909,7 +911,7 @@ async function sync({afterCurrent=false}={}){
         if(!active()||(uploaded.length&&!await acknowledge(uploaded)))return;
         if(needsRefresh&&uploaded.length)syncRequested=true;
       }
-    }else{
+    }else if(!cloud.sharedOnly){
       for(const edit of snapshot.outbox){
         if(!active())return;
         if(!wasm.upload_pending(edit.id))continue;
@@ -1033,9 +1035,17 @@ function setupCloud({restoreOnly=false}={}){
       let firstPage;
       try{firstPage=await cloud.changes(null,{bootstrap:true,scopes:[catalogueScope]});}
       catch(error){
-        if(isExpiredSession(error))error.userMessage='Apple 授权未能读取此 iCloud 文档库，请重新登录。';
-        else if([error?.ckErrorCode,error?.serverErrorCode].includes('ZONE_NOT_FOUND'))error.userMessage='找不到飞记的 iCloud 文档库。请先在 Mac 打开飞记并同步。';
-        throw error;
+        if([error?.ckErrorCode,error?.serverErrorCode].includes('ZONE_NOT_FOUND')){
+          const member=await cloud.connectAcceptedShares?.();
+          if(member)firstPage={owner:member,more:false};
+          else{
+            error.userMessage='找不到飞记的 iCloud 文档库。请先在 Mac 打开飞记并同步。';
+            throw error;
+          }
+        }else{
+          if(isExpiredSession(error))error.userMessage='Apple 授权未能读取此 iCloud 文档库，请重新登录。';
+          throw error;
+        }
       }
       if(!active())return;
       if(productionPilot&&!await cloud.bindProductionPilotAccount(firstPage.owner))
@@ -1045,7 +1055,7 @@ function setupCloud({restoreOnly=false}={}){
         if(!active())return;
         cloudSessionId=remembered?clientId:undefined;
       }
-      const showShared=await changeAccount(firstPage.owner,cloud,firstPage);
+      const showShared=await changeAccount(firstPage.owner,cloud,cloud.sharedOnly?null:firstPage);
       if(!active())return;
       objectDirectoryPending=firstPage.more&&(writer||cloudReadOnly)?cloud:null;
       authorization?.dispose();
@@ -2041,7 +2051,35 @@ function applyLanguage(language){
   updateConnectionState();
 }
 
+// Keep browsing history within the active library and browser tab.
+const navigationLibrary=()=>JSON.stringify([libraryScope,restoredId,key]);
+let lastNavigationLibrary, lastNavigationRoute;
+function recordLibraryLocation(route){
+  const library=navigationLibrary();
+  if(library===lastNavigationLibrary && route===lastNavigationRoute)return;
+  const first=library!==lastNavigationLibrary;
+  lastNavigationLibrary=library;
+  lastNavigationRoute=route;
+  const previous=history.state?.feiLibrary;
+  if(first && previous?.library===library && !pendingObject && !incomingInvitation && !reloadDestination && previous.route!==route){
+    queueMicrotask(()=>{
+      if(library!==navigationLibrary())return;
+      if(!wasm.restore_library_location(previous.route))history.replaceState({feiLibrary:{library,route}},'');
+    });
+    return;
+  }
+  const state={feiLibrary:{library,route}};
+  if(first || previous?.library!==library)history.replaceState(state,'');
+  else if(previous.route!==route)history.pushState(state,'');
+}
+window.addEventListener('popstate',event=>{
+  const entry=event.state?.feiLibrary;
+  if(entry?.library!==navigationLibrary())return;
+  if(!wasm.restore_library_location(entry.route) && lastNavigationRoute)
+    history.replaceState({feiLibrary:{library:navigationLibrary(),route:lastNavigationRoute}},'');
+});
 window.addEventListener('feinotes',({detail:{type,data}})=>{
+  if(type==='library-location'){recordLibraryLocation(data);return;}
   if(type==='ready'){
     ready=true;applyLanguage(data);
     drawMessage();
@@ -2300,6 +2338,7 @@ try{
   if(demo)checkedAt=Date.now();
   reloadDestination=pendingObject?null:sharedReloadTarget();
   applyAppearance(preferences);
+  wasm.set_shared_only(key.startsWith(sharedOnlyKey));
   wasm.start(state,canEdit(),preferences,invitationPreview&&!recovery,demoShares,sharedEditPreview&&!recovery,recovery?.title,!!reloadDestination);
   if(account){
     lastSuccessfulSync=await readSyncTime(key);

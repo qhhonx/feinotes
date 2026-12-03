@@ -74,6 +74,8 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
   let ownedSharedZones=new Map();
   let invitationRequest;
   let leaveRequest;
+  let identifyingSharedAccount=false;
+  let sharedOnly=false;
   let presenceRequest;
   let contentWrite;
   let personalWrite;
@@ -112,6 +114,9 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
     const method=(options?.method??'GET').toUpperCase();
     const sharedPath=url.pathname.startsWith(root+'shared/');
     const privateRequest=url.pathname.startsWith(root+'private/');
+    const sharedIdentity=identifyingSharedAccount&&url.origin===origin&&url.pathname===root+'public/users/caller'&&
+      method==='GET'&&options?.body==null;
+    if(sharedOnly&&privateRequest)throw new Error('当前 Apple 账号仅连接共享文档');
     const action=sharedPath||privateRequest?url.pathname.slice((root+(sharedPath?'shared/':'private/')).length):'';
     const writeBody=method==='POST'&&typeof options?.body==='string'&&
       ((contentWrite&&action)||privateRequest&&['assets/upload','records/modify'].includes(action))?JSON.parse(options.body):null;
@@ -173,13 +178,13 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
         ['zones/lookup','changes/zone','records/lookup'].includes(action);
       const invitationRead=invitationPath==='resolve'&&allowedInvitation;
       if(url.origin!==origin||url.username||url.password||
-        !(privateRead||sharedZoneList||sharedChanges||sharedMembers||invitationRead))
+        !(privateRead||sharedZoneList||sharedChanges||sharedMembers||invitationRead||sharedIdentity))
         throw new Error('此 Web 预览只允许读取 iCloud');
     }
-    if(sharedPath||invitationPath||url.searchParams.has('ckWebAuthToken')||url.searchParams.has('ckAPIToken')){
-      if(url.origin!==origin||(!privateRequest&&!sharedZoneList&&!sharedChanges&&!sharedMembers&&!allowedInvitation&&!sharedLeave&&!presenceWrite&&!sharedWrite))throw new Error('CloudKit 会话超出私有文档库范围');
+    if(sharedPath||invitationPath||sharedIdentity||url.searchParams.has('ckWebAuthToken')||url.searchParams.has('ckAPIToken')){
+      if(url.origin!==origin||(!privateRequest&&!sharedZoneList&&!sharedChanges&&!sharedMembers&&!allowedInvitation&&!sharedLeave&&!presenceWrite&&!sharedWrite&&!sharedIdentity))throw new Error('CloudKit 会话超出私有文档库范围');
       url.searchParams.set('clientId',clientId);
-      if(allowedInvitation)url.searchParams.set('ckWebAuthToken',session);
+      if(allowedInvitation||sharedIdentity)url.searchParams.set('ckWebAuthToken',session);
     }
     const request={...options,credentials:'omit',redirect:'error',
       ...(sharedZoneList||sharedChanges||sharedMembers||allowedInvitation||sharedLeave||presenceWrite||sharedWrite?{cache:'no-store'}:{}),
@@ -195,6 +200,22 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
   const container=CloudKit.getContainer(config.containerIdentifier);
   const transport=new CloudTransport(config,container,guard);
   transport.readOnly=readOnly;
+  if(production&&!pilot&&sharedReading){
+    transport.connectAcceptedShares=async()=>{
+      if(!guard())throw new Error('账号已变化，请重新登录');
+      let owner;
+      identifyingSharedAccount=true;
+      try{owner=(await deadline(container.fetchCurrentUserIdentity(),transport.timeoutMs))?.userRecordName;}
+      finally{identifyingSharedAccount=false;}
+      if(!guard()||!pilotAccount.test(owner??'')||transport.owner&&transport.owner!==owner)
+        throw Object.assign(new Error('iCloud 账号已变化，请重新登录。'),{code:'ACCOUNT_MISMATCH'});
+      transport.owner=owner;
+      const accepted=await transport.acceptedShareScopes();
+      if(!guard()||!accepted.length)return null;
+      transport.sharedOnly=sharedOnly=true;
+      return owner;
+    };
+  }
   const allowedUploadZones=new Set(pilot?productionPilot.sharedZones:config.writableSharedZones??[]);
   let pilotOwner;
   const pilotStillAllowed=()=>!pilot||
@@ -563,7 +584,7 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
         pilotPresence&&!allowedUploadZones.has(sharedZoneName(scope.root,scope.folder)))return null;
       return shareAccess(scope,account);
     }
-    if(!cloudPresence||pilotPresence&&note!==productionPilot.note)return null;
+    if(transport.sharedOnly||!cloudPresence||pilotPresence&&note!==productionPilot.note)return null;
     const zone={zoneName:'QuietPresence-v1'};
     return {zone,db:transport.db,matches:id=>ownedZone(id,zone.zoneName,account),
       available:()=>guard()&&transport.owner===account&&pilotStillAllowed()};
@@ -574,7 +595,7 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
     const available=()=>active()&&access.available();
     if(!available())return null;
     return createPresenceReader({account,note,available,readShare:access.share,ownPeer:scope?undefined:peer,readPage:async syncToken=>{
-      const query={zoneID:access.zone,desiredKeys:['state'],desiredRecordTypes:['QuietPresence'],resultsLimit:100,
+      const query={zoneID:access.zone,desiredKeys:['state','name'],desiredRecordTypes:['QuietPresence'],resultsLimit:100,
         ...(syncToken?{syncToken}:{})};
       const reply=check(await deadline(access.db.fetchRecordZoneChanges([query]),transport.timeoutMs));
       if(!available())throw new Error('共享访问已变更，请刷新后重试');

@@ -54,7 +54,9 @@ function activity(record, account, note, ownPeer) {
     if(state?.note!==note)return;
     // Keep the native bytes. A block ID can exceed the exact range of JS numbers.
     const selection=state.anchor&&state.head?field.value:null;
-    return {author,selection,until:performance.now()+ttl-Math.max(0,age)};
+    const name=record.fields?.name?.value;
+    const device=['Mac','iPhone','iPad','Web'].includes(name)?name:null;
+    return {author,selection,device,until:performance.now()+ttl-Math.max(0,age)};
   }catch{}
 }
 
@@ -97,13 +99,20 @@ export function createPresenceReader({readPage, readShare, available, note, acco
   function visible() {
     if(!available())return [];
     const people=new Map(), time=performance.now();
-    for(const {author,selection,until} of devices.values()){
+    for(const {author,selection,device,until} of devices.values()){
       if(until<=time||readShare&&!members.has(author))continue;
       if(!people.has(author)){
         if(!aliases.has(author))aliases.set(author,aliases.size+1);
         people.set(author,{name:members.get(author)??'',alias:aliases.get(author)});
       }
-      if(selection)(people.get(author).selections??=[]).push(selection);
+      if(selection){
+        const person=people.get(author);
+        (person.selections??=[]).push(selection);
+        if(device||person.devices){
+          person.devices??=Array(person.selections.length-1).fill(null);
+          person.devices.push(device);
+        }
+      }
     }
     return [...people.values()].sort((a,b)=>a.alias-b.alias);
   }
