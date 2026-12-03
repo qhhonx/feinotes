@@ -908,6 +908,8 @@ impl Editor {
     pub(crate) fn receive_document_state(&mut self, core: &Core, sel: Selection, _own_history: bool, cx: &mut Context<Self>) {
         let generation = self.core.generation;
         #[cfg(target_os = "ios")]
+        let picked = _own_history.then_some(self.mobile_block_picking).filter(|active| *active).and(self.core.block_sel);
+        #[cfg(target_os = "ios")]
         let panel_cells = _own_history.then_some(()).and(self.table_menu.as_ref()).and(self.core.cell_sel);
         #[cfg(target_os = "ios")]
         if _own_history && self.table_menu.is_some() { self.reset_touch_gestures(); } else { self.reset_touch_selection(); }
@@ -921,6 +923,12 @@ impl Editor {
         self.core.sel = sel;
         self.core.block_sel = None;
         self.core.cell_sel = None;
+        #[cfg(target_os = "ios")]
+        if let Some(range) = picked
+            && self.core.block(range.anchor).is_some() && self.core.block(range.head).is_some() {
+            self.core.block_sel = Some(range);
+            self.mobile_block_picking = !self.core.block_sel_ids().is_empty();
+        }
         #[cfg(target_os = "ios")]
         if let Some(cells) = panel_cells
             && let Some(table) = self.core.table(cells.table)
@@ -2717,7 +2725,13 @@ impl Editor {
     fn apply_local_history(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "ios")]
         let before = self.media_history_size();
+        #[cfg(target_os = "ios")]
+        let picked = self.mobile_block_picking.then_some(self.core.block_sel).flatten();
         if redo { self.core.redo(); } else { self.core.undo(); }
+        #[cfg(target_os = "ios")]
+        if let Some(range) = picked.filter(|range| self.core.block(range.anchor).is_some() && self.core.block(range.head).is_some()) {
+            self.core.block_sel = Some(range);
+        }
         #[cfg(target_os = "ios")]
         if let (Some(old), Some(new)) = (before, self.media_history_size()) {
             // Grip edits have no text caret to reveal. Preserve the same visible

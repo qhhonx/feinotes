@@ -1709,7 +1709,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         send("toolbar-command",value:"styles",id:state.current,scope:state.editor_scope)
     }
     @objc private func undoNote() { dispatchUndoNote(redo: false) }
-    private func dispatchUndoNote(redo: Bool) {
+    func dispatchUndoNote(redo: Bool) {
         guard let state,state.kind == "note",state.can_edit,!state.busy else { return }
         send("toolbar-command",value: redo ? "redo" : "undo",id: state.current,scope: state.editor_scope)
     }

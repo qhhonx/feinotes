@@ -20,9 +20,30 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 }
 
+// The UIKit text-input proxy has its own temporary history. For a focused
+// document, send hardware undo/redo to the same history as the toolbar.
+private class FeiDocumentWindow: UIWindow {
+    override func sendEvent(_ event: UIEvent) {
+        if let presses = event as? UIPressesEvent, let host = EditorHost.active,
+           host.acceptsDocumentKeyCommands, !host.editorHasMarkedText,
+           let press = presses.allPresses.first(where: { press in
+               guard let key = press.key else { return false }
+               let flags = key.modifierFlags.intersection([.command,.shift,.alternate,.control])
+               return (key.keyCode == .keyboardZ && (flags == .command || flags == [.command,.shift]))
+                   || (key.keyCode == .keyboardY && flags == .command)
+           }), let key = press.key {
+            if press.phase == .began {
+                host.navigationCoordinator?.dispatchUndoNote(redo:key.keyCode == .keyboardY || key.modifierFlags.contains(.shift))
+            }
+            return
+        }
+        super.sendEvent(event)
+    }
+}
+
 #if FEI_MOBILE_QA
 // Opt-in, passive observation of UIKit delivery. Never inserts text or dispatches a key.
-private final class FeiKeyObservationWindow: UIWindow {
+private final class FeiKeyObservationWindow: FeiDocumentWindow {
     private final class Trace: UIView {
         var counts: [String:Int] = [:]
         override var accessibilityValue: String? {
@@ -74,9 +95,9 @@ final class EditorScene: UIResponder, UIWindowSceneDelegate {
         guard let scene = scene as? UIWindowScene else { return }
         #if FEI_MOBILE_QA
         let window: UIWindow = ProcessInfo.processInfo.environment["FEI_QA_KEY_DELIVERY"] == "1"
-            ? FeiKeyObservationWindow(windowScene:scene) : UIWindow(windowScene:scene)
+            ? FeiKeyObservationWindow(windowScene:scene) : FeiDocumentWindow(windowScene:scene)
         #else
-        let window = UIWindow(windowScene: scene)
+        let window = FeiDocumentWindow(windowScene: scene)
         #endif
         let host = EditorHost()
         let usesPhoneNavigation = UIDevice.current.userInterfaceIdiom != .pad || feiIOSIsPhone()
@@ -1156,6 +1177,10 @@ private final class EditorFrameView: UIView {
         #if FEI_MOBILE_QA
         (window as? FeiKeyObservationWindow)?.command(usage)
         #endif
+        if ascii == 122 || ascii == 121 {
+            EditorHost.active?.navigationCoordinator?.dispatchUndoNote(redo:ascii == 121 || sender.modifierFlags.contains(.shift))
+            return
+        }
         let flags = UInt32(sender.modifierFlags.rawValue)
         gpui_ios_handle_key_event(gpuiWindow,usage,flags,true)
         gpui_ios_handle_key_event(gpuiWindow,usage,flags,false)

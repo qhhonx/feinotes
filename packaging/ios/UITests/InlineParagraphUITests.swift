@@ -92,6 +92,10 @@ final class InlineParagraphUITests: XCTestCase {
         wait("Keyboard Undo restores body text") { self.row?.kind == "Text" }
         XCTAssertEqual(probe?.selection,before)
         capture("keyboard-shortcut-undo")
+        app.typeKey("z",modifierFlags:[.command,.shift])
+        wait("Keyboard Redo reapplies H2"){self.row?.kind.hasPrefix("Heading { level: 2") == true}
+        XCTAssertEqual(probe?.selection,before)
+        capture("keyboard-shortcut-redo")
     }
 
     private var river: String { "河岸散步计划" }
