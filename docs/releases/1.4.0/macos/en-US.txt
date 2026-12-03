@@ -1,0 +1,8 @@
+Fix from user feedback
+Fixed clipped content being cut off after nested lists in some long Feishu documents.
+
+Handoff and editing
+Improved restoration of text selections, selected blocks and table editing state through Handoff. Please try continuing an existing document from another device and check the selection and editing position.
+
+Feedback
+In Fei Notes, open Settings → About → Telegram Feedback Group. In TestFlight, select Fei Notes and choose Send Beta Feedback. You can attach a screenshot.

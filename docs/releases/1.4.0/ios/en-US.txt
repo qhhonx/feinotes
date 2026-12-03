@@ -1,0 +1,11 @@
+Native editing toolbar
+The document editor now uses a single-row native toolbar. Tap Aa to switch between body text, H1, H2 and H3 in the same row. Available actions follow the selected text, block, table or image.
+
+Edit in place
+Select existing text to change its formatting. Use the six-dot handle to select and move whole blocks, work with table cells, rows, columns or the whole table, and adjust or crop images in place. Return to the same content to keep writing.
+
+Keep writing
+Selection and input restoration is improved after switching tools, undoing changes or resizing the workspace. Handoff carries more document and editing context. Please try editing existing content, continuing after undo, and resuming edits through Handoff.
+
+Feedback
+In Fei Notes, open Settings → About → Telegram Feedback Group. In TestFlight, select Fei Notes and choose Send Beta Feedback. You can attach a screenshot.
