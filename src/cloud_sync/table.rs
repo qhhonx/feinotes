@@ -210,7 +210,7 @@ fn capture(doc: &LoroDoc, key: &str, block: &Block, table: &Table) -> Result<()>
             blocks.push(CellBlock::write(doc, block)?);
         }
         let shape = Cell { bg: cell.bg.as_ref().map(|color| color.0.clone()), valign: cell.valign.clone(), blocks };
-        content::put(&store, &format!("cell-{cell_key}"), &serde_json::to_string(&shape)?)?;
+        content::register::write(doc, &store, &format!("cell-{cell_key}"), &serde_json::to_string(&shape)?, "cell-shape")?;
         let span_key = format!("span-{cell_key}");
         if cell.colspan > 1 || cell.rowspan > 1 {
             let span = Span {
@@ -229,7 +229,7 @@ fn cell(doc: &LoroDoc, grid: &LoroMap, owners: &LoroMap, key: &str, at: Slot) ->
     let slot = slot(at);
     let mut out = TableCell { blocks: vec![], bg: None, valign: None, colspan: 1, rowspan: 1 };
     if let Some(json) = content::value(grid, &format!("cell-{slot}")) {
-        let shape: Cell = serde_json::from_str(&json)?;
+        let shape: Cell = serde_json::from_str(&content::register::read(doc, grid, &format!("cell-{slot}"), &json)?)?;
         out.bg = shape.bg.map(ColorName);
         out.valign = shape.valign;
         for block in shape.blocks {
@@ -414,6 +414,20 @@ mod tests {
         assert_eq!(t.rows[0][1].blocks[0].text.text, "新列");
         let old_first = t.axes.rows.iter().position(|id| *id == 1).unwrap();
         assert_eq!(t.rows[old_first][0].blocks[0].text.text, "改甲乙");
+        Ok(())
+    }
+
+    #[test]
+    fn cell_background_survives_a_remote_block_insertion() -> Result<()> {
+        let base = fixture();
+        let mut a = base.clone();
+        let mut b = base.clone();
+        table(&mut a).rows[0][0].bg = Some(ColorName("red".into()));
+        table(&mut b).rows[0][0].blocks.push(Block::text("second"));
+        let mut doc = merged(&base, &a, &b)?;
+        let cell = &table(&mut doc).rows[0][0];
+        assert_eq!(cell.bg, Some(ColorName("red".into())));
+        assert_eq!(cell.blocks[1].text.text, "second");
         Ok(())
     }
 

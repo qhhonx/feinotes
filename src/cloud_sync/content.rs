@@ -10,6 +10,9 @@ use crate::editor::core::{CloudTransfer, Pos, TITLE};
 use crate::model::{Block, BlockId, BlockKind, ColorName, Document, Marks, RichText};
 use crate::store::blocks::Payload;
 
+#[path = "content/properties.rs"] mod properties;
+#[path = "content/register.rs"] pub(super) mod register;
+
 const STYLE: &str = "docxxml";
 const SEED_PEER: u64 = 1;
 const FIELDS: [&str; 9] = ["bold", "italic", "underline", "strike", "code", "link", "color", "background", "inline"];
@@ -92,12 +95,28 @@ fn inline_containers(doc: &LoroDoc, id: BlockId) -> (loro::LoroMovableList, Loro
     (doc.get_movable_list(format!("inline-db-{}-order", id.0)), doc.get_map(format!("inline-db-{}-parts", id.0)))
 }
 
-fn write_inline(doc: &LoroDoc, block: &Block) -> Result<()> {
-    if let BlockKind::DataTable(r) = &block.kind && r.src.starts_with(crate::table::document::INLINE) {
-        let parts = crate::table::document::unpack_inline(&r.src)?;
+fn write_inline(doc: &LoroDoc, block: &mut Block, meta: &LoroMap) -> Result<()> {
+    use fdl_core::table::document::{self, Part};
+    if let BlockKind::DataTable(r) = &mut block.kind && r.src.starts_with(document::INLINE) {
+        let parts = document::unpack_inline(&r.src)?;
         let (order, map) = inline_containers(doc, block.id);
         super::table::order(&order, &parts.iter().map(|(id, _)| *id).collect::<Vec<_>>())?;
-        for (id, part) in parts { put(&map, &id.to_string(), &part)?; }
+        let mut fields = properties::Fields::new();
+        let decoded = parts.iter().map(|(_, raw)| Part::unpack(raw)).collect::<Result<Vec<_>>>()?;
+        for part in &decoded { properties::add_field(&mut fields, part); }
+        for ((id, raw), part) in parts.into_iter().zip(decoded) {
+            if let Some(layout) = properties::layout(&part, &fields, true) {
+                register::write(doc, &map, &id.to_string(), &raw, &layout)?;
+            } else { register::replace(&map, &id.to_string(), &raw)?; }
+        }
+        // Inline-capable older clients already reconstruct the table from
+        // the parts map. Keep their bootstrap source stable on cell edits.
+        if let Some(previous) = value(meta, "shape") {
+            let previous = serde_json::from_str::<Payload>(&previous)?.decode(block.id)?;
+            if let BlockKind::DataTable(old) = previous.kind && old.src.starts_with(document::INLINE) {
+                r.src = old.src;
+            }
+        }
     }
     Ok(())
 }
@@ -108,7 +127,11 @@ fn project_inline(doc: &LoroDoc, block: &mut Block) -> Result<()> {
         if order.is_empty() { return Ok(()); }
         let mut seen = HashSet::new();
         let parts = super::table::axes(&order)?.into_iter().filter(|id| seen.insert(*id))
-            .map(|id| Ok((id, value(&map, &id.to_string()).context("Missing inline database part")?))).collect::<Result<_>>()?;
+            .map(|id| {
+                let key = id.to_string();
+                let raw = value(&map, &key).context("Missing inline database part")?;
+                Ok((id, register::read(doc, &map, &key, &raw)?))
+            }).collect::<Result<_>>()?;
         r.src = crate::table::document::pack_inline(&parts)?;
     }
     Ok(())
@@ -122,6 +145,7 @@ struct TreeWrite<'a> {
     live: HashSet<TreeID>,
     order: Vec<(Option<TreeID>, Vec<TreeID>)>,
     fine_tables: bool,
+    fields: properties::Fields,
 }
 
 impl TreeWrite<'_> {
@@ -150,11 +174,20 @@ impl TreeWrite<'_> {
                 ensure!(matches!(shape.kind, BlockKind::Table(_)) && block.text.is_empty(), ConflictingBlockShapes);
                 shape.id = storage;
             }
-            write_inline(self.doc, &shape)?;
+            write_inline(self.doc, &mut shape, &meta)?;
             if self.fine_tables && matches!(shape.kind, BlockKind::Table(_)) {
                 super::table::write(self.doc, &meta, &shape)?;
             } else {
-                put(&meta, "shape", &serde_json::to_string(&Payload::encode(&shape))?)?;
+                let raw = serde_json::to_string(&Payload::encode(&shape))?;
+                let layout = match &shape.kind {
+                    BlockKind::Board(_) => Some("board".into()),
+                    BlockKind::Raw { tag, .. } if tag == fdl_core::table::document::TAG => {
+                        fdl_core::table::document::Part::read(&shape).ok().and_then(|part| properties::layout(&part, &self.fields, false))
+                    }
+                    _ => None,
+                };
+                if let Some(layout) = layout { register::write(self.doc, &meta, "shape", &raw, &layout)?; }
+                else { register::replace(&meta, "shape", &raw)?; }
             }
             if self.fine_tables { super::paragraphs::write(self.doc, storage, &block.text)?; }
             else { write_legacy(&block_text(self.doc, block.id), &block.text)?; }
@@ -183,7 +216,7 @@ fn write_document(doc: &LoroDoc, content: &Document, jitter: u8, fine_tables: bo
     if let Some(theme) = content.theme { put(&note, "document_theme", theme.id())?; }
     else if note.get("document_theme").is_some() { note.delete("document_theme")?; }
     let header = Document { title: RichText::default(), icon: content.icon.clone(), cover: content.cover.clone(), blocks: vec![], ..Default::default() };
-    put(&doc.get_map("note"), "header", &crate::docxml::serialize_header(&header))?;
+    register::write(doc, &note, "header", &crate::docxml::serialize_header(&header), "header")?;
     if fine_tables { super::paragraphs::write(doc, TITLE, &content.title)?; }
     else { write_legacy(&doc.get_text("title"), &content.title)?; }
     let tree = doc.get_tree("blocks");
@@ -209,7 +242,14 @@ fn write_document(doc: &LoroDoc, content: &Document, jitter: u8, fine_tables: bo
         tree.get_meta(id)?.insert("block", "0")?;
         id
     };
-    let mut writer = TreeWrite { doc, tree, ids, aliases: alias_sources, live: HashSet::new(), order: vec![], fine_tables };
+    let mut fields = properties::Fields::new();
+    for block in &content.blocks {
+        if matches!(&block.kind, BlockKind::Raw { tag, .. } if tag == fdl_core::table::document::TAG)
+            && let Ok(part) = fdl_core::table::document::Part::read(block) {
+            properties::add_field(&mut fields, &part);
+        }
+    }
+    let mut writer = TreeWrite { fields, doc, tree, ids, aliases: alias_sources, live: HashSet::new(), order: vec![], fine_tables };
     writer.visit(&content.blocks, None)?;
     let tree = writer.tree;
     for node in tree.get_nodes(false) {
@@ -341,6 +381,7 @@ pub(super) fn project(doc: &LoroDoc) -> Result<(Document, bool)> {
             }
             let meta = tree.get_meta(node)?;
             let shape = value(&meta, "shape").context("Missing block payload")?;
+            let shape = register::read(doc, &meta, "shape", &shape)?;
             let mut block = serde_json::from_str::<Payload>(&shape)?.decode(raw)?;
             project_inline(doc, &mut block)?;
             if matches!(block.kind, BlockKind::Table(_)) {
@@ -376,7 +417,7 @@ pub(super) fn project(doc: &LoroDoc) -> Result<(Document, bool)> {
         Ok(out)
     }
     let header = value(&doc.get_map("note"), "header").context("Missing note header")?;
-    let mut target = crate::docxml::parse(&header)?;
+    let mut target = crate::docxml::parse(&register::read(doc, &doc.get_map("note"), "header", &header)?)?;
     target.theme = value(&doc.get_map("note"), "document_theme").as_deref().and_then(crate::model::DocumentTheme::parse);
     let comments = doc.get_map("fei-comments");
     target.comments = std::sync::Arc::new(comments.keys().filter_map(|id| {
@@ -958,3 +999,6 @@ mod author_highlights_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "content/granular_tests.rs"] mod granular_tests;

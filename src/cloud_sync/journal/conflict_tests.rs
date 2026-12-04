@@ -646,7 +646,11 @@ fn personal_database_three_offline_replicas_preserve_cells_and_retry_atomic_save
     let libraries = [HistoryFixture::new()?, HistoryFixture::new()?, HistoryFixture::new()?];
     let mut journals = libraries.iter().map(|l| Journal::open(&l.0, None)).collect::<Result<Vec<_>>>()?;
     let mut store = Store::open_sqlite_at(libraries[0].0.clone())?;
-    let base = document::reading_list()?;
+    let mut base = document::reading_list()?;
+    let tags = base.tables[0].fields.iter().find(|f| f.ty == table::FieldType::MultiSelect && f.opts.options.len() >= 3).unwrap();
+    let tag_field = tags.id;
+    let choices: Vec<_> = tags.opts.options.iter().take(3).map(|o| o.id).collect();
+    base.tables[0].records[0].set(tag_field, Value::Select(vec![choices[0]]));
     let t = &base.tables[0];
     assert_eq!((t.fields.len(), t.records.len()), (25, 20));
     let id = store.create_table_in("Reading list", &base, None)?;
@@ -668,6 +672,8 @@ fn personal_database_three_offline_replicas_preserve_cells_and_retry_atomic_save
         let before = store.load_for_edit(&id, false)?;
         let mut d = table::Doc::new(document::decode(&before)?);
         assert!(d.set_cells(t.id, vec![(t.records[0].id, fields[i], Value::Text(format!("Device {i}")))]));
+        let selection = if i == 0 { vec![] } else { vec![choices[0],choices[i]] };
+        assert!(d.set_cells(t.id, vec![(t.records[0].id, tag_field, Value::Select(selection))]));
         let next = document::encode(&d.base, Some(&before), "Reading list")?;
         if i == 1 {
             let queued_before = queued(&journal.db, &id)?;
@@ -681,12 +687,17 @@ fn personal_database_three_offline_replicas_preserve_cells_and_retry_atomic_save
         offline.push(journal.request()?.edits);
     }
     for (i, journal) in journals.iter_mut().enumerate() {
-        let edits = offline.iter().rev().flat_map(|batch| copy(batch)).collect();
+        let mut batches = offline.iter().collect::<Vec<_>>();
+        batches.rotate_left(i);
+        let edits = batches.into_iter().flat_map(|batch| copy(batch)).collect();
         journal.receive(page(edits, offline[i].iter().map(|e| e.id.clone()).collect(), 2))?;
         journal.merge(&Default::default())?;
         let reopened = Store::open_sqlite_at(libraries[i].0.clone())?.load(&id)?;
         let merged = document::decode(&reopened)?;
         let row = merged.table(t.id).unwrap().record(t.records[0].id).unwrap();
+        let Value::Select(tags) = row.get(tag_field) else { panic!("Missing tags") };
+        assert_eq!(tags.len(), 2);
+        assert!(tags.contains(&choices[1]) && tags.contains(&choices[2]));
         for (writer, f) in fields.iter().enumerate() { assert_eq!(row.get(*f), &Value::Text(format!("Device {writer}"))); }
     }
     Ok(())

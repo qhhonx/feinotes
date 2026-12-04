@@ -5,12 +5,12 @@ use crate::model::{Block, BlockKind, Document, RichText};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-const TAG: &str = "fei-database-v1";
+pub const TAG: &str = "fei-database-v1";
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-enum Part {
+pub enum Part {
     Schema(u64, String, u64),
     Field(u64, Field),
     View(u64, View),
@@ -29,16 +29,32 @@ impl Part {
         }
     }
 
-    fn read(block: &Block) -> Result<Self> {
+    pub fn read(block: &Block) -> Result<Self> {
         let BlockKind::Raw { tag, xml } = &block.kind else { anyhow::bail!("Unexpected database content") };
         ensure!(tag == TAG && block.children.is_empty(), "Unsupported database version");
         let data = xml.strip_prefix("<fei-database-v1>").and_then(|s| s.strip_suffix("</fei-database-v1>"))
             .context("Invalid database element")?;
-        Ok(serde_json::from_slice(&STANDARD.decode(data)?)?)
+        Self::unpack(data)
     }
 
-    fn block(&self) -> Result<Block> {
-        let data = STANDARD.encode(serde_json::to_vec(self)?);
+    pub fn unpack(data: &str) -> Result<Self> { Ok(serde_json::from_slice(&STANDARD.decode(data)?)?) }
+
+    pub fn pack(&self) -> Result<String> {
+        // Views contain unordered sets. Peers reconstructing the same view
+        // must produce identical XML and inline sources after a merge.
+        if let Self::View(_, view) = self && (view.opts.hidden.len() > 1 || view.opts.folded.len() > 1) {
+            let mut value = serde_json::to_value(self)?;
+            let opts = &mut value["View"][1]["opts"];
+            for key in ["hidden", "folded"] {
+                if let Some(items) = opts[key].as_array_mut() { items.sort_by_cached_key(serde_json::Value::to_string); }
+            }
+            return Ok(STANDARD.encode(serde_json::to_vec(&value)?));
+        }
+        Ok(STANDARD.encode(serde_json::to_vec(self)?))
+    }
+
+    pub fn block(&self) -> Result<Block> {
+        let data = self.pack()?;
         Ok(Block::new(BlockKind::Raw { tag: TAG.into(), xml: format!("<{TAG}>{data}</{TAG}>") }, RichText::default()))
     }
 }
@@ -133,7 +149,58 @@ pub fn decode(doc: &Document) -> Result<Base> {
         ensure!(!t.fields.is_empty() && !t.views.is_empty(), "Incomplete database schema");
         t.next_auto = t.next_auto.max(t.records.iter().map(|r| r.auto.saturating_add(1)).max().unwrap_or(1));
     }
+    restore_link_mirrors(&mut base);
     Ok(super::Doc::new(base).base)
+}
+
+// Both ends are editable and the editor writes both in one transaction. Two
+// offline assignments of the same single link can nevertheless leave the
+// losing target with a backlink. Rebuild just reciprocal mirror fields from
+// their authoritative end before calculating lookups and rollups.
+fn restore_link_mirrors(base: &mut Base) {
+    let mut pairs = Vec::new();
+    for t in &base.tables {
+        for f in &t.fields {
+            let (Some(target), Some(back)) = (f.opts.link_table, f.opts.back) else { continue };
+            let Some(reverse) = base.table(target).and_then(|t| t.field(back)) else { continue };
+            if f.ty != super::FieldType::Link || reverse.ty != super::FieldType::Link
+                || reverse.opts.link_table != Some(t.id) || reverse.opts.back != Some(f.id) { continue; }
+            // Prefer the single end. Otherwise pick the same end on every peer.
+            if (f.opts.single, t.id, f.id) > (reverse.opts.single, target, back) {
+                pairs.push((t.id, f.id, f.opts.single, target, back, reverse.opts.single));
+            }
+        }
+    }
+    for (source, field, single, target, back, reverse_single) in pairs {
+        let source_ids: HashSet<_> = base.table(source).unwrap().records.iter().map(|r| r.id).collect();
+        let mut expected: HashMap<u64, Vec<u64>> = HashMap::new();
+        for row in &mut base.table_mut(source).unwrap().records {
+            let Some(Value::Links(links)) = row.cells.get_mut(&field) else { continue };
+            if single && links.len() > 1 { links.drain(..links.len()-1); }
+            for id in links { expected.entry(*id).or_default().push(row.id); }
+        }
+        let mut displaced = HashSet::new();
+        for row in &mut base.table_mut(target).unwrap().records {
+            let mut wanted = expected.remove(&row.id).unwrap_or_default();
+            let existing = match row.get(back) { Value::Links(ids) => ids.as_slice(), _ => &[] };
+            if reverse_single && wanted.len() > 1 {
+                let winner = existing.iter().find(|id| wanted.contains(id)).copied().unwrap_or_else(|| *wanted.iter().min().unwrap());
+                wanted.retain(|id| {
+                    if *id == winner { true } else { displaced.insert(*id); false }
+                });
+            }
+            let mut missing: HashSet<_> = wanted.iter().copied().collect();
+            // Keep a reference whose target has not arrived on this page yet.
+            let mut ordered: Vec<_> = existing.iter().copied().filter(|id| !source_ids.contains(id) || missing.remove(id)).collect();
+            ordered.extend(wanted.into_iter().filter(|id| missing.remove(id)));
+            if ordered != existing { row.set(back, Value::Links(ordered).normal()); }
+        }
+        if !displaced.is_empty() {
+            for row in &mut base.table_mut(source).unwrap().records {
+                if displaced.contains(&row.id) { row.set(field, Value::Empty); }
+            }
+        }
+    }
 }
 
 /// An inline table is carried by its host block, including in older XML readers
