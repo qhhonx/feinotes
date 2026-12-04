@@ -86,6 +86,7 @@ impl Editor {
     }
 
     pub(super) fn set_caption_text(&mut self, id: BlockId, text: &str, cx: &mut Context<Self>) {
+        if self.read_only || self.preview { return; }
         self.core.checkpoint(core::EditKind::Typing);
         if let Some(b) = self.core.block_mut(id) {
             match &mut b.kind {
@@ -99,6 +100,7 @@ impl Editor {
     }
 
     fn on_caption_event(&mut self, id: BlockId, ev: &TextFieldEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only || self.preview { return; }
         match ev {
             TextFieldEvent::Changed => {
                 let Some((f, _)) = self.captions.get(&id) else { return };

@@ -377,9 +377,9 @@ struct Snapshot {
     cell_sel: Option<super::table_ops::CellSel>,
     /// Rough heap size of `doc`, for the undo budget.
     bytes: usize,
-    #[cfg(feature = "sqlite-store")]
+    #[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
     cloud_group: Option<u64>,
-    #[cfg(feature = "sqlite-store")]
+    #[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
     cloud_transfer: Option<CloudTransfer>,
 }
 
@@ -409,8 +409,8 @@ fn doc_bytes(doc: &Document) -> usize {
 impl Snapshot {
     fn new(doc: Document, sel: Selection, cell_sel: Option<super::table_ops::CellSel>) -> Self {
         let bytes = doc_bytes(&doc);
-        Snapshot { doc, sel, cell_sel, bytes, #[cfg(feature = "sqlite-store")] cloud_group: None,
-            #[cfg(feature = "sqlite-store")] cloud_transfer: None }
+        Snapshot { doc, sel, cell_sel, bytes, #[cfg(any(feature = "sqlite-store", feature = "sync-model"))] cloud_group: None,
+            #[cfg(any(feature = "sqlite-store", feature = "sync-model"))] cloud_transfer: None }
     }
 }
 
@@ -426,14 +426,14 @@ pub enum EditKind {
     Other,
 }
 
-#[cfg(feature = "sqlite-store")]
+#[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
 #[derive(Clone, Copy)]
 pub enum CloudTransfer {
     Split { at: Pos, tail: BlockId },
     Join { head: BlockId, tail: BlockId },
 }
 
-#[cfg(feature = "sqlite-store")]
+#[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
 pub struct CloudStep<'a> {
     pub group: Option<u64>,
     pub body: &'a Document,
@@ -499,9 +499,9 @@ pub struct Core {
     undo: std::collections::VecDeque<std::sync::Arc<Snapshot>>,
     redo: Vec<std::sync::Arc<Snapshot>>,
     last_edit: Option<(EditKind, Instant, BlockId)>,
-    #[cfg(feature = "sqlite-store")]
+    #[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
     cloud_group: Option<u64>,
-    #[cfg(feature = "sqlite-store")]
+    #[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
     cloud_transfer: Option<CloudTransfer>,
     pub dirty: bool,
     /// Bumped by every change to the document, including folding.
@@ -538,9 +538,9 @@ impl Core {
             undo: Default::default(),
             redo: vec![],
             last_edit: None,
-            #[cfg(feature = "sqlite-store")]
+            #[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
             cloud_group: None,
-            #[cfg(feature = "sqlite-store")]
+            #[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
             cloud_transfer: None,
             dirty: false,
             generation: 0,
@@ -741,7 +741,7 @@ impl Core {
         );
         if !coalesce {
             let snapshot = Snapshot::new(self.doc.clone(), self.sel, self.cell_sel);
-            #[cfg(feature = "sqlite-store")]
+            #[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
             let snapshot = Snapshot { cloud_group: self.cloud_group.replace(BlockId::new().0),
                 cloud_transfer: self.cloud_transfer.take(), ..snapshot };
             self.push_undo(snapshot);
@@ -751,7 +751,7 @@ impl Core {
         self.dirty = true;
     }
 
-    #[cfg(feature = "sqlite-store")]
+    #[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
     pub fn cloud_save_steps(&self, last_saved: Option<u64>) -> Vec<CloudStep<'_>> {
         // A checkpoint stores the final body of the preceding edit group.
         // The current group's body can be saved several times during typing.
@@ -1458,7 +1458,7 @@ impl Core {
     pub fn enter(&mut self) {
         self.checkpoint(EditKind::Other);
         self.break_coalescing();
-        #[cfg(feature = "sqlite-store")]
+        #[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
         let collapsed = self.sel.is_collapsed();
         let p = self.delete_selection_inner();
         if p.block == TITLE {
@@ -1471,7 +1471,7 @@ impl Core {
             } else {
                 let b = Block::new(BlockKind::Text, tail);
                 let id = b.id;
-                #[cfg(feature = "sqlite-store")]
+                #[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
                 if collapsed && !b.text.is_empty() { self.cloud_transfer = Some(CloudTransfer::Split { at: p, tail: id }); }
                 self.doc.blocks.insert(0, b);
                 self.sel = Selection::caret(Pos::new(id, 0));
@@ -1563,7 +1563,7 @@ impl Core {
             nb.bg = block.bg.clone();
         }
         let nid = nb.id;
-        #[cfg(feature = "sqlite-store")]
+        #[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
         if collapsed && !nb.text.is_empty() && self.cell_of(p.block).is_none() {
             self.cloud_transfer = Some(CloudTransfer::Split { at: p, tail: nid });
         }
@@ -1743,7 +1743,7 @@ impl Core {
             return;
         }
         let text = self.text_of(id).cloned().unwrap_or_default();
-        #[cfg(feature = "sqlite-store")]
+        #[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
         if self.cell_of(id).is_none() && self.cell_of(prev.id).is_none() {
             self.cloud_transfer = Some(CloudTransfer::Join { head: prev.id, tail: id });
         }
@@ -3731,8 +3731,7 @@ impl Core {
             todo: matches!(kind, Some(BlockKind::Todo { .. })),
             quote: self.parent_kind_is(id, |k| matches!(k, BlockKind::Quote)),
             code_divider: self.parent_kind_is(id, |k| matches!(k, BlockKind::Callout { .. })),
-            file: false,
-            alt: false,
+            ..Default::default()
         };
         let blocks = crate::paste::markdown_to_blocks(&s, off);
         if blocks.is_empty() {

@@ -3,6 +3,7 @@
 //! Portable snapshots of an active library, including its durable sync queue.
 
 use super::{assets, content, shared};
+use crate::backup_archive::{MAX_FILES, MAX_PATH, NAMESPACE_FILE, READY, valid_path};
 use crate::store::{SQLITE_FILE, Store};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -18,11 +19,7 @@ use std::{
 
 const LEGACY_MAGIC: &[u8] = b"Fei Notes Backup\n\x01";
 const MAGIC: &[u8] = b"Fei Notes Backup\n\x02";
-const MAX_PATH: usize = 4096;
-const MAX_FILES: usize = 100_000;
-const READY: &str = ".cloud-restore-ready";
 const TICKET: &str = ".backup-restore-id";
-const NAMESPACE_FILE: &str = ".backup-cloud-environment";
 const CLOUD_NAMESPACE: &str = env!("FEI_CLOUD_NAMESPACE");
 const LEGACY_NAMESPACE: &str = "Development:iCloud.app.quietmd.cloudlab";
 
@@ -98,32 +95,6 @@ fn validate_library(database: &Path, marker: &[u8], files: &Path) -> Result<Summ
         summary.pending = db.query_row("SELECT count(*) FROM outbox", [], |row| row.get(0))?;
     }
     Ok(summary)
-}
-
-// Every path is relative to the selected library. Lock files, WAL sidecars,
-// temporary restore folders and external Markdown files are never archived.
-fn valid_path(name: &str) -> bool {
-    let parts: Vec<_> = name.split('/').collect();
-    if name.len() > MAX_PATH || parts.iter().any(|part| part.is_empty() || *part == "." || *part == ".."
-        || part.contains([':', '\\', '\0'])) { return false; }
-    let valid_room = |id: &str| uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id);
-    let history = |parts: &[&str]| match parts {
-        [".quiet", "history" | "history-trash", id] => valid_room(id),
-        [".quiet", "history" | "history-trash", id, name] => {
-            let snapshot = name.strip_suffix(".name").unwrap_or(name);
-            valid_room(id) && !snapshot.contains("..") && fdl_core::versions::stamp(snapshot).is_some()
-                && (snapshot.ends_with(".xml") || snapshot.ends_with(".md"))
-        }
-        _ => false,
-    };
-    match parts.as_slice() {
-        [SQLITE_FILE | READY | NAMESPACE_FILE] => true,
-        ["assets" | "themes", _, ..] => true,
-        ["shared-notes", id, SQLITE_FILE | READY | "shared-note.json" | "seed-published"] => valid_room(id),
-        ["shared-notes", id, "assets" | "themes", _, ..] => valid_room(id),
-        ["shared-notes", id, rest @ ..] => valid_room(id) && history(rest),
-        _ => history(&parts),
-    }
 }
 
 fn copy_hashed(reader: &mut impl Read, writer: &mut impl Write, size: u64) -> Result<[u8; 32]> {

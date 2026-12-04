@@ -2,13 +2,13 @@
 use super::*;
 use crate::editor::core::Pos;
 use super::super::text::TextLayout;
-#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+#[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
 use std::rc::Rc;
 
 #[derive(Clone)]
 pub(super) struct CursorLine {
     anchor: Pos,
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
     texts: Rc<[BlockId]>,
 }
 
@@ -16,7 +16,7 @@ pub(super) struct CursorPerson {
     pub label: SharedString,
     pub color: Hsla,
     pub devices: Vec<SharedString>,
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
     member: u64,
 }
 
@@ -30,34 +30,37 @@ impl CursorLine {
     pub(super) fn resolve(&self, ed: &Editor) -> Option<(Pixels, Pixels, Vec<CursorPerson>)> {
         let cache = ed.cache.borrow();
         let (_, top, bottom) = line_at(cache.get(&self.anchor.block)?, self.anchor)?;
-        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
+        #[cfg(not(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
         let people = Vec::new();
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
         let mut people = Vec::<CursorPerson>::new();
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
         for remote in &ed.remote_selections {
             let pos = remote.selection.head;
             if !self.texts.contains(&pos.block) { continue; }
             let Some((_, y, end)) = cache.get(&pos.block).and_then(|l| line_at(l, pos)) else { continue };
             let center = (y + end) / 2.;
             if center < top || center >= bottom { continue; }
-            let author = &remote.collaborator;
-            if let Some(existing) = people.iter_mut().find(|p| p.member == author.member) {
-                if author.name.is_some() && let Some(d) = &remote.device && !existing.devices.contains(d) {
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            let (member, name, color) = (remote.collaborator.member, remote.collaborator.name.clone(), remote.collaborator.color());
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            let (member, name, color) = (remote.alias as u64, (!remote.name.is_empty()).then(|| remote.name.clone()), crate::browser_sync::online_color(remote.alias));
+            if let Some(existing) = people.iter_mut().find(|p| p.member == member) {
+                if name.is_some() && let Some(d) = &remote.device && !existing.devices.contains(d) {
                     existing.devices.push(d.clone());
                 }
             } else {
-                let label = author.name.clone().or_else(|| remote.device.clone())
+                let label = name.clone().or_else(|| remote.device.clone())
                     .unwrap_or_else(|| crate::settings::tr("其他设备", "Other device").into());
-                people.push(CursorPerson { label, color: author.color(), member: author.member,
-                    devices: remote.device.iter().filter(|_| author.name.is_some()).cloned().collect() });
+                people.push(CursorPerson { label, color, member,
+                    devices: remote.device.iter().filter(|_| name.is_some()).cloned().collect() });
             }
         }
         Some((top, bottom, people))
     }
 }
 
-#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+#[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
 impl Editor {
     pub(in crate::editor) fn cursor_margin(&self, (root, row): (BlockId, BlockId), texts: Vec<BlockId>, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.preview || texts.is_empty() { return None; }

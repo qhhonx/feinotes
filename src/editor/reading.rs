@@ -23,10 +23,19 @@ impl Editor {
     pub fn set_preview(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.preview == on { return }
         self.preview = on;
+        if on { self.discard_image_edit(cx); }
         cx.notify();
     }
 
     fn read_only_hint(&self) -> &'static str {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if self.web_shared_route.as_deref().is_some_and(|route| !crate::browser_sync::can_edit(route, &self.core.doc)) {
+            return crate::settings::tr("你仅有查看权限", "You have view-only access.");
+        }
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if !self.preview && crate::browser_sync::cloud_cached() && crate::browser_sync::cloud_read_only() {
+            return crate::settings::tr("iCloud 文档库为只读预览", "The iCloud library is read-only.");
+        }
         if self.preview { PREVIEW_HINT } else { self.shared_read_only_hint.unwrap_or(READ_ONLY_HINT) }
     }
 
@@ -50,13 +59,19 @@ impl Editor {
             self.reset_touch_selection();
             self.mobile_block_picking = false;
         }
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if on { self.cancel_background_composition(cx); }
         self.read_only = on;
-        if on { self.discard_open_board(); self.cancel_file_resize(); self.cancel_image_resize(); self.cancel_crop(cx); }
+        if on {
+            self.discard_image_edit(cx);
+            self.discard_open_board();
+            if let Some(find) = &mut self.find { find.replace = false; }
+        }
         self.ro_doc = on.then(|| self.core.doc.clone());
         self.core.break_coalescing();
         self.menu = None;
         self.slash = None;
-        self.marked = None;
+        self.take_marked_text();
         self.hover = None;
         self.img.hover = None;
         self.gap_hover = None;
@@ -115,6 +130,11 @@ impl Editor {
         }
         if k.key == "e" && !m.shift && !m.alt {
             cx.stop_propagation();
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            if self.web_shared_route.is_some() || (crate::browser_sync::cloud_cached() && crate::browser_sync::cloud_read_only()) {
+                self.toast_kind(ToastKind::Info, self.read_only_hint(), cx);
+                return;
+            }
             if let Some(hint) = self.shared_read_only_hint { self.toast_kind(ToastKind::Info, hint, cx); }
             else { cx.emit(EditorEvent::Mode(false)); }
             return;

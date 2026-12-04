@@ -1,0 +1,6 @@
+{
+  "containerIdentifier": "iCloud.app.feinotes.mac",
+  "environment": "development",
+  "apiToken": "REPLACE_WITH_AUTHORIZED_ORIGIN_RESTRICTED_WEB_API_TOKEN",
+  "zoneName": "QuietLibraryEdits-v4-QA-6f83e353-0130-4659-9789-07277a828cec"
+}

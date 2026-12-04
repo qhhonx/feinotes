@@ -10,7 +10,16 @@ pub(crate) const APP_ID: &str = env!("FEI_BUNDLE_ID");
 mod cloud_restore;
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
 mod cloud_sync;
+#[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
+#[path = "cloud_sync/checkpoint.rs"]
+mod cloud_checkpoint;
 mod block_authors;
+#[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
+mod backup_archive;
+#[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
+mod shared_placement;
+#[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
+mod shared_folder_order;
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
 mod handoff;
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -67,6 +76,8 @@ mod devtools {
     pub fn anchor_probe(_: impl Into<gpui::SharedString>) -> Option<gpui::AnyElement> { None }
 }
 mod design;
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+mod web_accent;
 mod docinfo;
 mod docmenu;
 mod editor;
@@ -138,14 +149,35 @@ mod ui;
 mod update;
 #[cfg(target_family = "wasm")]
 mod web;
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+mod web_download;
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+mod web_print;
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+mod browser_sync;
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+mod web_transfer;
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+mod browser_shared;
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+mod web_organizer;
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+mod web_protocol;
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+mod web_conflict;
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+mod web_protocol_checks;
 
 use fdl_core::{docxml, lang, markdown, model, palette, paste, store, time, whiteboard};
 
 use gpui::*;
 
+pub(crate) const WEB_LIBRARY: bool = cfg!(all(target_family = "wasm", feature = "web-sync"));
+pub(crate) const WEB_SHARED_PREFIX: &str = "web-shared:";
+pub(crate) fn web_shared_route(id: &str) -> bool { WEB_LIBRARY && id.starts_with(WEB_SHARED_PREFIX) }
 pub(crate) const DATATABLE: bool = cfg!(feature = "datatable") && !FEI_NOTES;
 
-pub(crate) const FEI_NOTES: bool = cfg!(any(target_os = "ios", all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")));
+pub(crate) const FEI_NOTES: bool = WEB_LIBRARY || cfg!(any(target_os = "ios", all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")));
 
 pub(crate) fn app_name() -> &'static str {
     if APP_ID == "local.feinotes.upstream-preview" { return settings::tr("飞记 · 上游体验", "Fei Notes Upstream Preview") }
@@ -302,14 +334,16 @@ pub(crate) fn init_app(cx: &mut App) {
     settings::load();
     settings::apply_appearance(&settings::prefs().appearance);
     settings::sync_dark(cx);
-    themes::load(&settings::prefs().theme_id(), false, || cx.text_system().all_font_names());
+    themes::load(&settings::prefs().theme_id(), WEB_LIBRARY, || cx.text_system().all_font_names());
     settings::check_fonts(cx);
     cx.observe_global::<font_downloads::Changed>(settings::font_changed).detach();
 }
 
 
-#[cfg(target_family = "wasm")]
+#[cfg(all(target_family = "wasm", not(feature = "web-sync")))]
 fn main() { web::main() }
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+fn main() {}
 
 #[cfg(not(any(target_os = "ios", target_family = "wasm")))]
 fn main() {

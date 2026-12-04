@@ -15,8 +15,7 @@ use crate::search::doc_icon;
 use crate::store::Entry;
 use crate::editor::image::picture;
 use crate::theme::{self, Theme};
-use crate::trash::{empty_state, list_header_text, page_header, row_hover, row_line};
-use crate::design::{MenuItem, MenuSeparator, Popover};
+use crate::trash::{empty_state, list_header_text, row_line, row_hover};
 use crate::ui::{ROW_RADIUS, TipExt, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
 use std::cell::RefCell;
@@ -28,14 +27,15 @@ pub enum HomeTab {
     #[default]
     Recent,
     Starred,
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
     Shared,
 }
 
 pub(crate) fn personal_library_title() -> &'static str {
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     if !crate::cloud_restore::local_only() { return crate::settings::tr("我的 iCloud", "My iCloud"); }
-
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    { return if crate::browser_sync::cloud_connected() || crate::browser_sync::cloud_cached() { crate::settings::tr("我的 iCloud", "My iCloud") } else { crate::settings::tr("此浏览器","This browser") }; }
     #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
     { return if unsafe { crate::ipad::fei_ios_is_phone() } { crate::settings::tr("我的 iPhone","On My iPhone") } else { crate::settings::tr("我的 iPad","On My iPad") }; }
     #[allow(unreachable_code)]
@@ -47,7 +47,7 @@ impl HomeTab {
         match self {
             Self::Recent => personal_library_title(),
             Self::Starred => crate::settings::tr("收藏", "Favorites"),
-            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
             Self::Shared => crate::settings::tr("共享", "Shared"),
         }
     }
@@ -401,7 +401,7 @@ pub struct Home {
     pub(crate) favorites_expanded: bool,
     pub(crate) favorite_positions: std::collections::HashMap<String, crate::sidebar_drag::Spring<1>>,
     pub(crate) favorite_frame: Option<web_time::Instant>,
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
     pub(crate) shared_origin: usize,
     pub tab: HomeTab,
     pub grid: bool,
@@ -409,7 +409,7 @@ pub struct Home {
     list_scroll: ScrollHandle,
     /// A folder's page has its own scroll positions, so 主页 keeps its place.
     folder_grid_scroll: UniformListScrollHandle,
-    folder_list_scroll: ScrollHandle,
+    pub(crate) folder_list_scroll: ScrollHandle,
     grid_scrollbar: Rc<crate::design::ScrollBar>,
     list_scrollbar: Rc<crate::design::ScrollBar>,
     /// The 搜索 dialog's results (`search.rs`).
@@ -419,14 +419,15 @@ pub struct Home {
     favorites_sort_dir: SortDir,
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     shared_sort: Option<HomeSort>,
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
     shared_sort_dir: SortDir,
     sort_dir: SortDir,
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    shared_sort: HomeSort,
     folders_first: bool,
     favorites_folders_first: bool,
     shared_folders_first: bool,
     /// The header's 显示 menu (view and sort) is open.
-    pub view_menu: bool,
     pub sort_menu: bool,
     thumbs: RefCell<HashMap<String, (u64, Thumb, web_time::Instant)>>,
     /// Last-frame bounds of the controls the popovers hang from.
@@ -449,7 +450,7 @@ impl Default for Home {
         Home {
             favorite_positions: Default::default(), favorite_frame: None,
             favorites_expanded: false,
-            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
             shared_origin: 0,
             tab: HomeTab::Recent,
             grid: true,
@@ -467,13 +468,14 @@ impl Default for Home {
             favorites_sort_dir: SortDir::Desc,
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             shared_sort: None,
-            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
             shared_sort_dir: SortDir::Desc,
             sort_dir: SortDir::Desc,
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            shared_sort: HomeSort::Modified,
             folders_first: false,
             favorites_folders_first: false,
             shared_folders_first: false,
-            view_menu: false,
             sort_menu: false,
             thumbs: Default::default(),
             anchors: Default::default(),
@@ -502,6 +504,8 @@ impl Home {
         Order { field: self.sort, dir: self.sort_dir, folders_first: self.folders_first }
     }
 
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) fn invalidate_thumbs(&self) { self.thumbs.borrow_mut().clear(); }
     /// Tracks the hovered list row; true when it changed.
     pub(crate) fn hover_row(&mut self, key: &SharedString, on: bool) -> bool {
         let was = self.list_hover.clone();
@@ -524,6 +528,7 @@ impl Home {
     }
 
     /// Tracks a submenu trigger within the scrolled part of its parent menu.
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     pub(crate) fn track_visible(&self, key: &'static str) -> impl IntoElement {
         let anchors = self.anchors.clone();
         canvas(move |bounds, window, _| {
@@ -535,9 +540,9 @@ impl Home {
     }
 
     pub(crate) fn shared(&self) -> bool {
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
         { self.tab == HomeTab::Shared }
-        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
+        #[cfg(not(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
         { false }
     }
 
@@ -555,20 +560,20 @@ impl Home {
     }
 
     fn order(&self) -> HomeSort {
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-        if self.shared() { return self.shared_sort.unwrap_or(HomeSort::Modified); }
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if self.shared() { return self.shared_sort; }
         if self.tab == HomeTab::Starred { return self.favorites_sort; }
         self.sort
     }
 
     fn direction(&self) -> SortDir {
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
         if self.shared() { return self.shared_sort_dir; }
         if self.tab == HomeTab::Starred { self.favorites_sort_dir } else { self.sort_dir }
     }
 
     fn set_direction(&mut self, dir: SortDir) {
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
         if self.shared() { self.shared_sort_dir = dir; return; }
         if self.tab == HomeTab::Starred { self.favorites_sort_dir = dir; } else { self.sort_dir = dir; }
     }
@@ -577,7 +582,7 @@ impl Home {
         match self.tab {
             HomeTab::Recent => RECENT_COLS.to_vec(),
             HomeTab::Starred => STARRED_COLS.to_vec(),
-            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
             HomeTab::Shared => RECENT_COLS.to_vec(),
         }
     }
@@ -650,12 +655,13 @@ fn visited(e: &Entry) -> u64 {
 }
 
 fn cell_text(e: &Entry, c: Col) -> String {
-    match c {
-        Col::Modified => crate::ui::format_visit(e.meta.modified),
-        Col::Created => crate::ui::format_visit(e.meta.created),
-        Col::Visited => crate::ui::format_visit(visited(e)),
-        Col::Starred => crate::ui::format_visit(e.meta.starred),
-    }
+    let time = match c {
+        Col::Modified => e.meta.modified,
+        Col::Created => e.meta.created,
+        Col::Visited => visited(e),
+        Col::Starred => e.meta.starred,
+    };
+    if time == 0 && crate::web_shared_route(&e.id) { "—".into() } else { crate::ui::format_visit(time) }
 }
 
 /// The title column grows three times as fast as the others.
@@ -712,10 +718,11 @@ impl Workspace {
     }
 
     /// The row's / card's checkbox while 批量管理 is on.
-    fn home_check(&self, e: &Entry) -> Option<crate::design::Checkbox> {
+    pub(crate) fn home_check(&self, e: &Entry) -> Option<crate::design::Checkbox> {
         use crate::sidebar::{BATCH_LIMIT, Check, checkbox};
         let sel = self.batch.as_ref()?;
         if self.shared_batch() && e.meta.folder.is_some() { return None; }
+        if !self.web_batch_eligible(e) { return None; }
         let on = sel.contains(&e.id);
         Some(checkbox(if on { Check::On } else { Check::Off }, !on && sel.len() >= BATCH_LIMIT))
     }
@@ -730,25 +737,38 @@ impl Workspace {
                 let rows=self.filtered_shared_entries(cx);
                 Rc::new(self.sorted_shared_entries(rows))
             },
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            HomeTab::Shared => {
+                let mut roots:Vec<_> = self.scope_sidebar_entries(cx).into_iter().filter(|e|e.meta.parent.is_none()).collect();
+                let order=self.shared_sidebar_order(&roots);
+                sort_entries(&mut roots,order);
+                Rc::new(roots)
+            },
             HomeTab::Starred => Rc::new(self.sorted_favorites(cx)),
         }
     }
 
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
     pub(crate) fn shared_sidebar_order(&self, entries:&[Entry]) -> Order {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         let field=self.home.shared_sort.unwrap_or_else(|| if entries.iter().any(|e|e.meta.parent.is_none() && e.meta.place().0) {HomeSort::Manual} else {HomeSort::Modified});
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let field={ let _=entries; self.home.shared_sort };
         Order { field,dir:self.home.shared_sort_dir,folders_first:self.home.shared_folders_first }
     }
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
     pub(crate) fn scope_sidebar_entries(&self,cx:&App)->Vec<Entry> {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         let mut rows=self.shared_sidebar_entries(cx);
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let mut rows={ let _=cx; crate::browser_sync::shared_entries() };
         if self.home.shared_origin == 0 { return rows; }
         let tree=crate::tree::Tree::new(&rows);
         let retained:std::collections::HashSet<_>=rows.iter().filter(|e|e.meta.parent.is_none()).filter(|e| {
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             let owned=self.shared_list_room(&e.id,cx).map(|r|r.scope.owner.is_none());
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            let owned=crate::browser_shared::route_scope(&e.id).map(|s|s.owned);
             owned==Some(self.home.shared_origin==1)
         }).flat_map(|e|tree.subtree(&e.id)).collect();
         rows.retain(|e|retained.contains(&e.id));
@@ -757,9 +777,13 @@ impl Workspace {
 
     pub(crate) fn sorted_favorites(&self, cx:&App) -> Vec<Entry> {
         let _ = cx;
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let entries = crate::browser_shared::dedup_owned_shortcuts(self.entries.iter()
+                    .filter(|e| e.meta.starred > 0)
+                    .cloned().collect());
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         let entries = self.favorite_entries(cx);
-        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
+        #[cfg(not(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
         let entries = self.entries.iter().filter(|e| e.meta.starred > 0).cloned().collect();
         let mut entries:Vec<Entry> = entries;
         sort_entries(&mut entries,Order { field:self.home.favorites_sort,dir:self.home.favorites_sort_dir,folders_first:self.home.favorites_folders_first });
@@ -808,13 +832,31 @@ impl Workspace {
     /// One level of the tree as 主页 shows it (a folder's page uses it too).
     /// Cards show no body, links or reminders: the entries come without them (`tree::face`).
     pub(crate) fn level_entries(&self, parent: Option<&str>) -> Rc<Vec<Entry>> {
-        let (key, order) = (self.entries.generation(), Order { field: self.home.order(), dir: self.home.direction(), folders_first: self.home.current_folders_first() });
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        let order = Order { field: self.home.order(), dir: self.home.direction(), folders_first: self.home.current_folders_first() };
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let (shared, order) = if parent.is_some_and(crate::web_shared_route) {
+            (true, self.shared_sidebar_order(&self.entries))
+        } else { (false, self.home.order_rule()) };
+        let key = self.entries.generation();
         let mut level = self.home.level.borrow_mut();
         if let Some(l) = level.as_ref().filter(|l| l.key == key && l.order == order && l.parent.as_deref() == parent) { return l.entries.clone(); }
         // A folder's 正文 is the folder's own card, not one inside it.
         let notes: std::collections::HashSet<&str> = self.entries.iter().filter_map(|e| e.note.as_deref()).collect();
-        let entries = self.entries.iter().filter(|e| e.meta.parent.as_deref() == parent && !notes.contains(e.id.as_str())).map(crate::tree::face).collect();
-        let mut entries = if self.is_shared() && parent.is_some() { Self::shared_folder_order(entries) } else { self.sorted_entries(entries) };
+        let entries = self.entries.iter().filter(|e| e.meta.parent.as_deref() == parent && !notes.contains(e.id.as_str())
+            && (parent.is_some() || !crate::web_shared_route(&e.id))).map(crate::tree::face).collect();
+        let mut entries = if self.is_shared() && parent.is_some() { Self::shared_folder_order(entries) } else {
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            if shared && parent.is_some_and(|id| !crate::browser_sync::is_collection(id)) {
+                Self::shared_folder_order(entries)
+            } else {
+                let mut entries = entries;
+                sort_entries(&mut entries, order);
+                entries
+            }
+            #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+            self.sorted_entries(entries)
+        };
         entries.sort_by_key(|entry| !entry.meta.pinned);
         let entries = Rc::new(entries);
         *level = Some(Level { key, parent: parent.map(str::to_string), order, entries: entries.clone() });
@@ -822,7 +864,7 @@ impl Workspace {
     }
 
     pub(crate) fn shared_folder_order(mut entries: Vec<Entry>) -> Vec<Entry> {
-        entries.sort_by_cached_key(|entry| (entry.meta.shared_place(&entry.id).into_owned(), entry.id.clone()));
+        entries.sort_by_cached_key(|entry| { let (rank, id) = crate::tree::shared_rank_key(entry); (rank.into_owned(), id.to_owned()) });
         entries
     }
 
@@ -842,9 +884,10 @@ impl Workspace {
     pub(crate) fn manual_home_sort(&self) -> bool { self.home.order() == HomeSort::Manual && self.home.tab == HomeTab::Recent }
 
     /// Mix folders and documents unless the user explicitly groups folders first.
-    pub(crate) fn sorted_entries(&self,v:Vec<Entry>) -> Vec<Entry> { self.sorted_entries_by(v,self.home.order()) }
-    #[cfg(target_os = "ios")]
-    pub(crate) fn sorted_entries_with_rule(&self,v:Vec<Entry>,rule:&str) -> Vec<Entry> { self.sorted_entries_by(v,HomeSort::of(rule)) }
+    pub(crate) fn sorted_entries(&self, v: Vec<Entry>) -> Vec<Entry> {
+        self.sorted_entries_by(v, self.home.order())
+    }
+
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     fn shared_order(&self, entries: &[Entry]) -> HomeSort {
         self.home.shared_sort.unwrap_or_else(|| {
@@ -899,6 +942,8 @@ impl Workspace {
         else { self.home.set_direction(field.default_dir()); }
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if self.home.shared() { self.home.shared_sort = Some(field); }
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if self.home.shared() { self.home.shared_sort = field; }
         if !self.home.shared() {
             if self.home.tab == HomeTab::Starred { self.home.favorites_sort = field; }
             else { self.home.sort = field; }
@@ -1078,6 +1123,11 @@ impl Workspace {
         // Settings from before directions existed keep the order they used to show.
         self.home.sort_dir = s.home_sort_dir.as_deref().map(SortDir::of).unwrap_or_else(|| self.home.sort.default_dir());
         self.store.set_place_by_hand(self.home.sort == HomeSort::Manual);
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        {
+            self.home.shared_sort = s.home_shared_sort.as_deref().map(HomeSort::of).unwrap_or(HomeSort::Modified);
+            self.home.shared_sort_dir = s.home_shared_sort_dir.as_deref().map(SortDir::of).unwrap_or_else(|| self.home.shared_sort.default_dir());
+        }
     }
 
     fn save_home(&mut self) {
@@ -1090,42 +1140,53 @@ impl Workspace {
         s.home_favorites_sort_dir = Some(self.home.favorites_sort_dir.key().into());
         s.home_sort_dir = Some(self.home.sort_dir.key().to_string());
         self.store.set_place_by_hand(self.home.sort == HomeSort::Manual);
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        {
+            s.home_shared_sort = Some(self.home.shared_sort.key().into());
+            s.home_shared_sort_dir = Some(self.home.shared_sort_dir.key().into());
+        }
         if let Err(e) = self.store.save_settings(&s) { eprintln!("无法保存主页视图：{e}"); }
     }
 
     /// 主页: the one-row header (`topbar`), then the top level in the view chosen.
     pub(crate) fn render_home(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if !self.store.is_session() {
-            let header = self.topbar(None, window, cx);
-            if self.store.shown_tops().is_empty() {
-                return div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(self.empty_main(cx)).into_any_element();
-            }
-            let entries = self.home_entries(cx);
-            let body = if entries.is_empty() { empty_state("illus/empty-list.svg", crate::settings::text("当前列表暂无内容")).into_any_element() }
-                else if self.home.grid { self.render_home_grid(&entries, false, window, cx) } else { self.render_home_list(&entries, false, cx) };
-            return div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(div().h(px(8.)).flex_none()).child(body).into_any_element();
-        }
-        // Too narrow for the search box: a search icon beside +, in the same style.
-        let search = self.header_search(window, cx);
-        let narrow = search.is_none();
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let can_create = crate::browser_sync::personal_writable();
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        let can_create = true;
+        let mobile = crate::ui::web_compact();
         let personal_destination = self.home.tab != HomeTab::Recent;
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         let shared_create = self.home.shared() && self.sharing.collection.is_none() && !crate::cloud_restore::local_only();
-        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let shared_create=self.home.shared() && (can_create || crate::browser_sync::invitation_preview());
+        #[cfg(not(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
         let shared_create = false;
         let create_target = if shared_create {
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             { crate::folders::CreateTarget::ShareNew }
-            #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            { crate::folders::CreateTarget::Shared }
+            #[cfg(not(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
             { unreachable!() }
         } else { crate::folders::CreateTarget::Library(None) };
-        let header = page_header(self, self.home.tab.library_title(), 26., cx).relative().children(search)
-            .when(narrow, |d| d.child(crate::ui::header_icon("home-search", "search").mr(px(4.))
-                .tip(crate::settings::tr("搜索文档", "Search documents"), Some(crate::shortcuts::hint("workspace::FocusSearch", "⌘ + J")))
-                .on_click(cx.listener(|w, _, window, cx| w.open_search(window, cx)))))
-            .when(!personal_destination, |d| d.child(self.place_button("home-more", None, cx)))
-            .when(!personal_destination, |d| d.child(self.import_button("home-import", None, cx)))
-            .when(!personal_destination || shared_create, |d| d.child(crate::ui::header_icon("home-new", "plus")
+        let title = div().px(px(4.)).whitespace_nowrap().text_size(px(topbar::CRUMB_SIZE))
+            .line_height(px(20.)).text_color(crate::ui::crumb_page()).child(self.home.tab.library_title());
+        let desktop_shared = crate::WEB_LIBRARY && !mobile && self.home.shared();
+        let can_batch = self.batch_available() && !self.store.roots().is_empty();
+        let header = if desktop_shared {
+            let search = self.header_search(window, cx);
+            let narrow = search.is_none();
+            crate::trash::page_header(self, self.home.tab.library_title(), 26., cx).relative().children(search)
+                .when(narrow, |d| d.child(crate::ui::header_icon("home-search", "search").mr(px(4.))
+                    .tip(crate::settings::tr("搜索文档", "Search documents"), Some(crate::shortcuts::hint("workspace::FocusSearch", "⌘ + J")))
+                    .on_click(cx.listener(|w, _, window, cx| w.open_search(window, cx)))))
+        } else {
+            self.library_topbar(title, can_batch, window, cx)
+        }
+            .when(!personal_destination && !crate::WEB_LIBRARY, |d| d.child(self.place_button("home-more", None, cx)))
+            .when(!mobile && !personal_destination && can_create, |d| d.child(self.import_button("home-import", None, cx)))
+            .when(can_create && !personal_destination || shared_create, |d| d.child(crate::ui::header_icon("home-new", "plus")
                 .child(self.home.track("create-home"))
                 .selected(self.create_menu.as_ref().is_some_and(|(_, pos)| self.home.anchor("create-home").is_some_and(|b| point(b.left(), b.bottom() + px(4.)) == *pos)))
                 .tip(if shared_create { crate::settings::tr("新建并共享", "Create and share") } else { crate::settings::tr("新建", "New") }, (!shared_create).then(|| crate::shortcuts::hint("workspace::NewDoc", "⌘ + N")))
@@ -1136,87 +1197,113 @@ impl Workspace {
                     w.create_menu = (!open).then(|| (create_target.clone(), pos));
                     cx.notify();
                 }))));
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-        let shared_tab = self.home.tab == HomeTab::Shared;
-        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
-        let shared_tab = false;
         if self.store.roots().is_empty() {
             return div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(self.empty_main(cx)).into_any_element();
         }
         let entries = self.home_entries(cx);
-
-        // 批量管理: the sidebar's 批量操作 selection, entered and shown here
-        // too, with a toolbar of its own.
-        let text_btn = |id: &'static str, ic: &'static str, label: &'static str, enabled: bool| {
-            crate::design::Button::ghost(id).icon(ic).label(crate::settings::label(label)).disabled(!enabled)
+        // Tabs as segmented items: the current one on a quiet fill, no accent.
+        let tab = |id: &'static str, label: &'static str, t: HomeTab| {
+            crate::design::Segment::new(id, crate::settings::label(label)).selected(self.home.tab == t)
+                .when(mobile, |segment| segment.h(px(44.)).min_w_0())
+                .on_click(cx.listener(move |w, _, _, cx| {
+                    w.row_menu = None;
+                    w.create_menu = None;
+                    w.home.tab = t;
+                    w.home.sort_menu = false;
+                    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                    if t == HomeTab::Shared { crate::browser_sync::action("shared"); }
+                    else { crate::browser_sync::action("cancel-shared-return"); }
+                    cx.notify();
+                }))
         };
         let toolbar = div()
             .mt(px(12.))
-            .h(px(28.))
+            .h(px(if mobile { 44. } else { 28. }))
             .flex_none()
-            .pl(px(24.))
-            .pr(px(24.))
+            .px(px(if mobile { 14. } else { 24. }))
             .flex()
             .items_center();
-        let toolbar = if let Some(sel) = &self.batch {
-            let ids: Vec<String> = self.home_entries(cx).iter().filter(|e| !self.shared_batch() || e.meta.folder.is_none())
-                .take(crate::sidebar::BATCH_LIMIT).map(|e| e.id.clone()).collect();
-            let n = sel.len();
-            let all = !ids.is_empty() && ids.iter().all(|id| sel.contains(id));
-            use crate::sidebar::{Check, checkbox};
-            toolbar
-                .child(div().id("home-batch-all").flex_none().ml(px(10.)).size(px(14.)).cursor_pointer().group("home-batch-all")
-                    .child(checkbox(if all { Check::On } else if n > 0 { Check::Partial } else { Check::Off }, false))
-                    .tip(crate::settings::text("全选"), None)
-                    .on_click(cx.listener(move |w, _, _, cx| { w.batch = Some(if all { vec![] } else { ids.clone() }); cx.notify(); })))
-                .child(div().ml(px(10.)).text_size(px(13.)).line_height(px(20.)).text_color(Theme::text()).child(crate::localized_format!("已选 {n} 项", "Selected: {n}")))
-                .child(div().flex_1())
-                // The sidebar's 批量操作 actions: 创建副本 | 移动到 | 删除.
-                .child(text_btn("home-batch-copy", "copy", crate::settings::text("创建副本"), n > 0)
-                    .when(n > 0, |d| d.on_click(cx.listener(|w, _, _, cx| w.batch_copy(cx)))))
-                .when(!self.batch_contains_shared(cx), |d| d.child(text_btn("home-batch-move", "folder-input", crate::settings::text("移动到"), n > 0).ml(px(4.))
-                    .when(n > 0, |d| d.on_click(cx.listener(|w, _, window, cx| w.batch_move(window, cx))))))
-                .child(text_btn("home-batch-delete", "bin", crate::settings::text("删除"), n > 0).ml(px(4.))
-                    .when(n > 0, |d| d.on_click(cx.listener(|w, _, window, cx| w.ask_batch_delete(window, cx)))))
-                .child(text_btn("home-batch-exit", "x", crate::settings::text("退出"), true).ml(px(8.))
-                    .tip(crate::settings::text("退出批量操作"), None)
-                    .on_click(cx.listener(|w, _, _, cx| { w.batch = None; w.row_menu = None; cx.notify(); })))
-        } else { // Menu state at render: the popover's outside-press handler clears it on mouse-down, before a click
-            // would fire, so toggle on mouse-down from this snapshot.
-            let compact = f32::from(window.viewport_size().width) - if self.sidebar_open {self.sidebar_w(window)} else {0.} < 610.;
-            let sort_open = self.home.sort_menu; toolbar
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let has_toolbar_actions = if crate::WEB_LIBRARY { !mobile && self.home.shared() && entries.is_empty() } else { mobile };
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        let has_toolbar_actions = mobile;
+        let toolbar = (has_toolbar_actions && self.batch.is_none()).then(|| toolbar
+            .when(mobile, |d| d
+            .child(tab("home-tab-recent", crate::settings::text("我的文档"), HomeTab::Recent))
+            .child(tab("home-tab-star", if crate::WEB_LIBRARY { crate::settings::tr("全部收藏", if mobile { "Favorites" } else { "All Favorites" }) }
+                else { crate::settings::text("收藏") }, HomeTab::Starred))
             .children({
                 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-                { (shared_tab && self.sharing.collection.is_none()).then(|| self.shared_source_tabs(cx)) }
-                #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
-                { None::<crate::design::Segmented> }
-            })
+                { (!crate::cloud_restore::local_only()).then(|| tab("home-tab-shared", crate::settings::tr("共享文档", "Shared documents"), HomeTab::Shared)) }
+                #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                { crate::browser_sync::restored_library().is_none().then(|| tab("home-tab-shared", crate::settings::tr("共享文档", if mobile { "Shared" } else { "Shared documents" }), HomeTab::Shared)) }
+                #[cfg(not(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
+                { None::<crate::design::Segment> }
+            }))
             .child(div().flex_1())
-            .map(|d| d.child(text_btn("home-batch", "batch", if compact { "" } else { crate::settings::text("批量管理") }, true).tip(crate::settings::text("批量管理"),None).text_color(Theme::text_caption()).mr(px(8.))
-                .on_click(cx.listener(move |w, _, _, cx| { if shared_tab { w.batch = Some(vec![]); #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))] { w.sharing.batch = true; } } else { w.begin_personal_batch(); } w.row_menu = None; w.home.sort_menu = false; cx.notify(); }))))
-            .child(
-                div().id("home-sort").relative().h(px(28.)).px(px(10.)).flex().items_center().gap(px(6.))
-                    .rounded(px(9.)).text_size(px(13.)).text_color(Theme::text_caption()).cursor_pointer()
-                    .hover(|s| s.bg(Theme::fill_hover())).when(self.home.sort_menu, |d| d.bg(Theme::fill_hover_strong()))
-                    .child(icon("sort-down", 14., Theme::icon())).when(!compact, |row|row.child(crate::settings::label(self.displayed_order(&entries).label())))
-                    .child(self.home.track("home-sort"))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.home.sort_menu = !sort_open; cx.notify(); })),
-            )
-            .child(self.view_switch(cx).ml(px(16.))) };
+            .children({
+                #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                { (!mobile && self.home.shared() && self.home_entries(cx).is_empty()).then(|| {
+                    let label = if crate::browser_sync::cloud_connected() { crate::settings::tr("刷新共享文档", "Refresh shared documents") }
+                        else { crate::settings::tr("连接 iCloud…", "Connect to iCloud…") };
+                    crate::design::Button::ghost("shared-refresh").icon("share").label(label)
+                        .on_click(|_, _, _| crate::browser_sync::action("shared-request"))
+                }) }
+                #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+                { None::<Stateful<Div>> }
+            }));
+        let header = if self.batch.is_some() {
+            self.library_batch_bar(&entries, window, cx).into_any_element()
+        } else { header.into_any_element() };
 
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-        let shared_body = shared_tab.then(|| self.render_shared_documents(&entries, window, cx));
+        let shared_body = (self.home.tab == HomeTab::Shared).then(|| self.render_shared_documents(&entries, window, cx));
         #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
         let shared_body = None::<AnyElement>;
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let shared_body = if self.home.shared() && entries.is_empty() {
+            Some(empty_state("illus/empty-list.svg", crate::browser_sync::shared_status())
+                .when(crate::browser_sync::shared_needs_connection(), |d| d.child(
+                    crate::settings::button("shared-cloud-settings", crate::settings::tr("查看 iCloud 设置", "View iCloud Settings"))
+                        .mt(px(12.)).on_click(cx.listener(|w, _, _, cx| w.open_settings(crate::settings::Page::Cloud, cx)))))
+                .into_any_element())
+        } else { shared_body };
         let body = if let Some(body) = shared_body { body } else if entries.is_empty() && (self.home.grid || self.home.tab == HomeTab::Recent) {
             empty_state("illus/empty-list.svg", crate::settings::text("当前列表暂无内容")).into_any_element()
-        } else if self.home.grid { self.render_home_grid(&entries, false, window, cx) } else { self.render_home_list(&entries, false, cx) };
-        let content=div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(toolbar);
-        content.child(div().h(px(8.)).flex_none()).child(body).into_any_element()
+        } else if self.home.grid && !mobile {
+            self.render_home_grid(&entries, false, window, cx)
+        } else {
+            self.render_home_list(&entries, false, cx)
+        };
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let shared_toolbar = (desktop_shared && self.batch.is_none()).then(|| div().mt(px(12.)).h(px(28.))
+            .px(px(24.)).flex_none().flex().items_center().child(self.shared_source_tabs(cx))
+            .child(div().flex_1()).child(self.library_actions(can_batch, false, true, window, cx)));
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        let shared_toolbar = None::<Div>;
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .children(shared_toolbar)
+            .children(toolbar)
+            .children({
+                #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                { let status = crate::browser_sync::shared_status();
+                  (self.home.shared() && !entries.is_empty() && !status.is_empty()).then(|| div().mx(px(24.)).mt(px(10.))
+                    .text_size(px(theme::ui_font())).text_color(Theme::text_caption()).child(status)) }
+                #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+                { None::<Div> }
+            })
+            .child(body)
+            .into_any_element()
     }
 
 
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
     fn shared_source_tabs(&self, cx: &Context<Self>) -> crate::design::Segmented {
         let mut tabs = crate::design::Segmented::new().flex_none();
         for (index, label) in [crate::settings::tr("全部", "All"), crate::settings::tr("我发起的", "Shared by me"), crate::settings::tr("我收到的", "Shared with me")].into_iter().enumerate() {
@@ -1232,12 +1319,15 @@ impl Workspace {
 
     pub(crate) fn render_home_list(&self, entries: &[Entry], in_folder: bool, cx: &mut Context<Self>) -> AnyElement {
         self.clear_home_card_bounds();
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        self.home.folders.web_drop_bounds.borrow_mut().clear();
         let list_scroll = if in_folder { &self.home.folder_list_scroll } else { &self.home.list_scroll };
-        let cols = self.home.cols();
+        let mobile = crate::ui::web_compact();
+        let cols = if mobile { Vec::new() } else { self.home.cols() };
         let order = self.displayed_order(entries);
         let sort = Home::sort_col(order);
         // The title is sized at about three times a column.
-        let title_cell = || div().flex_1().flex_basis(relative(0.)).min_w(px(200.));
+        let title_cell = || div().flex_1().flex_basis(relative(0.)).min_w(px(if mobile { 0. } else { 200. }));
         let col_cell = || div().flex_1().flex_basis(relative(0.)).max_w(px(240.)).min_w(px(120.));
         // The list: 13pt tertiary headers over a hairline; the
         // sorted column in the text colour, semibold, with its arrow.
@@ -1268,13 +1358,12 @@ impl Workspace {
             );
         }
         header = header.child(div().w(px(60.)).flex_none());
-        let mut rows = div().id("home-rows").flex_1().min_h_0().overflow_y_scroll().track_scroll(list_scroll).px(px(24.)).pb(px(24.));
+        let mut rows = div().id("home-rows").flex_1().min_h_0().overflow_y_scroll().track_scroll(list_scroll).px(px(if mobile { 12. } else { 24. })).pb(px(24.));
         if entries.is_empty() {
             rows = rows.child(div().pt(px(72.)).child(empty_state("illus/empty-list.svg", crate::settings::text("当前列表暂无内容"))));
         }
         for (i, e) in entries.iter().enumerate() {
             let (id, id2) = (e.id.clone(), e.id.clone());
-            let title = display_title(&e.title);
             let menu_on = self.row_menu.as_ref().is_some_and(|m| m.id == e.id);
             let check = self.home_check(e);
             let key = SharedString::from(format!("home-row-{}", e.id));
@@ -1299,17 +1388,17 @@ impl Workspace {
                 ))
                 .child(
                     weight3(title_cell())
-                        .pl(px(24.))
-                        .pr(px(16.))
+                        .pl(px(if mobile { 8. } else { 24. }))
+                        .pr(px(if mobile { 4. } else { 16. }))
                         .flex()
                         .items_center()
-                        .when(self.batch.is_some(), |d| d.child(div().w(px(14.)).mr(px(12.)).flex_none().children(check)))
-                        .child(entry_icon(e, !self.home.shared() && !self.is_shared(), cx))
-                        .child(crate::ui::document_title(&title).text_size(px(15.)).line_height(px(22.)).child(ui_text(title)))
-                        .when(!self.home.shared() && self.document_has_shared_status(e, cx), |d| {
-                            d.child(crate::sidebar::shared_document_badge().ml(px(6.)))
-                        })
-                        .when(e.meta.pinned && (in_folder || self.home.tab == HomeTab::Recent), |d| d.child(icon("pin-filled", 14., Theme::pinned()).ml(px(6.))))
+                        .when_some(check, |d, c| d.child(c.mr(px(12.))))
+                        .child(entry_icon(e, self.home.shared(), cx))
+                        .child(div().id("entry-title").relative().min_w_0().text_size(px(15.)).line_height(px(22.)).overflow_hidden().whitespace_nowrap().text_ellipsis()
+                            .when(crate::WEB_LIBRARY, |d| d.tip(&display_title(&e.title), None)).child(ui_text(display_title(&e.title))))
+                        .children(crate::sidebar::web_entry_badge(e).map(|badge| badge.ml(px(6.))))
+                        .children(crate::sidebar::web_entry_pin(e.meta.pinned && (self.view==crate::app::View::Folder || self.home.tab==HomeTab::Recent)).map(|pin| pin.ml(px(6.))))
+                        .when(!crate::WEB_LIBRARY && e.meta.pinned, |d| d.child(icon("pin-filled", 14., Theme::pinned()).ml(px(6.))))
                         .children({
                             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
                             { (self.home.tab == HomeTab::Shared && cx.try_global::<crate::cloud_sync::activity::ActivityView>().is_some_and(|view| view.0.iter().any(|row| row.room.scope.note == e.id && row.unread)))
@@ -1318,18 +1407,27 @@ impl Workspace {
                             { None::<Div> }
                         }),
                 );
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            if e.meta.folder.is_some() {
+                let bounds = self.home.folders.web_drop_bounds.clone();
+                let id = e.id.clone();
+                row = row.relative().child(canvas(move |b, _, _| { bounds.borrow_mut().insert(id.clone(), b); }, |_, _, _, _| {}).absolute().inset_0());
+            }
             for c in &cols {
                 row = row.child(col_cell().pl(px(24.)).text_size(px(13.)).text_color(Theme::text_caption()).whitespace_nowrap().overflow_hidden().child(cell_text(e, *c)));
             }
-            row = row.child(div().w(px(60.)).flex_none().flex().justify_end().pr(px(12.)).when(self.batch.is_none(), |d| d.child(self.home_more(e, format!("home-more-{}", e.id), cx))));
+            row = row.child(div().w(px(if mobile { 44. } else { 60. })).flex_none().flex().items_center().justify_end().pr(px(if mobile { 0. } else { 12. }))
+                .when(self.batch.is_none(), |d| d.child(self.home_more(e, format!("home-more-{}", e.id), cx).when(mobile, |button| button.size(px(44.))))));
             rows = rows.child(row);
         }
-        div().flex_1().min_h_0().flex().flex_col().child(header.mx(px(24.)))
+        div().flex_1().min_h_0().flex().flex_col().when(!mobile, |d| d.child(header.mx(px(24.))))
             .child(div().relative().flex_1().min_h_0().flex().flex_col().child(rows).child(self.home.list_scrollbar.render(list_scroll))).into_any_element()
     }
 
     pub(crate) fn render_home_grid(&self, entries: &Rc<Vec<Entry>>, in_folder: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         self.clear_home_card_bounds();
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        self.home.folders.web_drop_bounds.borrow_mut().clear();
         let grid_scroll = if in_folder { &self.home.folder_grid_scroll } else { &self.home.grid_scroll };
         let main_w = f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. };
         let avail = (main_w - 48.).max(1.);
@@ -1376,6 +1474,34 @@ impl Workspace {
             .child(crate::gpui_compat::track_scroll(grid, grid_scroll)).child(self.home.grid_scrollbar.render(&scroll)).into_any_element()
     }
 
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) fn web_drop_destination(&self, at: Point<Pixels>, window: &Window, cx: &App) -> Option<(Option<String>, bool)> {
+        use crate::app::View;
+        if self.search_open || self.confirm.is_some() || self.batch.is_some() || self.move_dlg.is_some()
+            || matches!(self.view, View::Settings | View::Trash) { return None; }
+        if self.sidebar_open && at.x < px(self.sidebar_w(window)) {
+            let target = self.sidebar_target(at, false)?;
+            return target.parent.filter(|_| target.slot.is_none()).map(|id| (Some(id), true));
+        }
+        if at.y < px(crate::app::HEADER_H) || self.view == View::Home && self.home.shared() { return None; }
+        let (parent, entries) = match self.view {
+            View::Home => (None, self.home_entries(cx)),
+            View::Folder => (self.folder_current.clone(), self.level_entries(self.folder_current.as_deref())),
+            _ => return None,
+        };
+        if parent.as_deref().is_some_and(crate::web_shared_route) { return None; }
+        let scroll_bounds = if self.home.grid {
+            let handle = if parent.is_some() { &self.home.folder_grid_scroll } else { &self.home.grid_scroll };
+            handle.0.borrow().base_handle.bounds()
+        } else {
+            (if parent.is_some() { &self.home.folder_list_scroll } else { &self.home.list_scroll }).bounds()
+        };
+        let bounds = self.home.folders.web_drop_bounds.borrow();
+        let folder = scroll_bounds.contains(&at).then(|| entries.iter().find(|entry|
+            entry.meta.folder.is_some() && bounds.get(&entry.id).is_some_and(|bounds| bounds.contains(&at)))).flatten();
+        Some((folder.map(|entry| entry.id.clone()).or(parent), false))
+    }
+
     /// A document's first page in miniature: a card's face, and the papers
     /// in a folder that show one (`home_folder.rs`). `pad`: its margin.
     pub(crate) fn thumb_page(&self, e: &Entry, pad: f32) -> Div {
@@ -1399,15 +1525,9 @@ impl Workspace {
                 let mut p = div().size_full().p(px(pad)).overflow_hidden().flex().flex_col();
                 p = p.child(div().flex_none().flex().items_start().gap(px(6.)).mb(px(8.))
                     .when_some(e.icon.as_ref(), |d, emoji| d.child(div().flex_none().text_size(px(14.)).line_height(px(20.)).child(emoji.clone())))
-                    .child(if shared {
-                        crate::ui::document_title(&e.title).text_size(px(14.)).line_height(px(20.))
-                            .font_weight(FontWeight::BOLD).child(ui_text(e.title.clone())).into_any_element()
-                    } else {
-                        div().min_w_0().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::BOLD)
-                            .child(e.title.clone()).into_any_element()
-                    })
-                    .when(e.meta.pinned && (self.view == crate::app::View::Folder || self.home.tab == HomeTab::Recent), |d| d.child(icon("pin-filled", 13., Theme::pinned())))
-                    .when(shared, |d| d.pr(px(16.)).child(crate::sidebar::shared_document_badge().mt(px(3.)))));
+                    .child(div().id("card-entry-title").relative().min_w_0().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::BOLD)
+                        .child(e.title.clone()))
+                    .children(crate::sidebar::web_entry_pin(e.meta.pinned && (self.view==crate::app::View::Folder || self.home.tab==HomeTab::Recent))));
                 // A 画板: its board, drawn to fit the rest of the card.
                 if e.meta.kind == crate::store::DocKind::Board {
                     let board = thumb.blocks.iter().find_map(|b| match &b.kind { BlockKind::Board(bd) => Some(bd.clone()), _ => None }).unwrap_or_default();
@@ -1483,67 +1603,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// 显示设置 and the sort dropdown: the menu panel; the sort item is a
-    /// native menu row.
-    pub(crate) fn render_home_menus(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut out = vec![];
-        if !matches!(self.view, crate::app::View::Home | crate::app::View::Folder) {
-            return out;
-        }
-        let place = |pos: Point<Pixels>, corner: Anchor, menu: Popover| {
-            deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(8.)).child(menu.fit(crate::design::room(pos, corner)))).with_priority(2).into_any_element()
-        };
-        if self.home.sort_menu
-            && let Some(b) = self.home.anchor("home-sort") {
-                let selected_order = self.home.order();
-            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-            let selected_order = if self.home.shared() { self.shared_order(&self.shared_collection_entries(cx)) } else { selected_order };
-                    let mut menu = Popover::new("sort-menu").menu().min_w(px(200.))
-                    .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.home.sort_menu = false; cx.notify(); }));
-                for (index, order) in [HomeSort::Manual, HomeSort::Visited, HomeSort::Modified, HomeSort::Created, HomeSort::Title, HomeSort::Kind].into_iter().enumerate() {
 
-                    if self.home.tab == HomeTab::Starred && order == HomeSort::Manual { continue; }
-                    let g = SharedString::from(format!("home-order-{index}"));
-                    menu = menu.child(crate::design::MenuItem::new(g).label(crate::settings::label(order.label())).checked(selected_order == order)
-                        .on_click(cx.listener(move |w, _, _, cx| w.sort_by(order, cx))));
-                }
-                // 升序 / 降序 belongs to the automatic orders only.
-                if selected_order.directional() {
-                    menu = menu.child(crate::design::MenuSeparator::new());
-                    for (index, dir) in [SortDir::Asc, SortDir::Desc].into_iter().enumerate() {
-                        menu = menu.child(crate::design::MenuItem::new(SharedString::from(format!("home-dir-{index}"))).label(dir.label()).checked(self.home.direction() == dir)
-                            .on_click(cx.listener(move |w, _, _, cx| {
-                                w.home.set_direction(dir);
-                                w.save_home();
-                                w.home.sort_menu = false;
-                                w.home.grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
-                                w.home.folder_grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
-                                w.home.list_scroll.set_offset(point(px(0.), px(0.)));
-                                w.home.folder_list_scroll.set_offset(point(px(0.), px(0.)));
-                                cx.notify();
-                            })));
-                    }
-                }
-                let manual = selected_order == HomeSort::Manual;
-                menu = menu.child(MenuSeparator::new()).child(MenuItem::new("home-folders-first")
-                    .label(crate::settings::tr("文件夹优先", "Folders first"))
-                    .checked(self.home.current_folders_first() && !manual)
-                    .disabled(manual)
-                    .on_click(cx.listener(|w, _, _, cx| {
-                        w.home.toggle_current_folders_first();
-                        w.save_home();
-                        w.home.sort_menu = false;
-                        cx.notify();
-                    })));
-                let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None);
-                out.push(place(pos, corner, menu));
-            }
-        if self.home.view_menu && let Some(b) = self.home.anchor("home-view") {
-            let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None);
-            out.push(place(pos, corner, self.view_menu(cx)));
-        }
-        out
-    }
 }
 
 #[cfg(test)]

@@ -48,7 +48,7 @@ fn document_from_file(path: &Path) -> anyhow::Result<(Document, ClipResult)> {
 }
 
 fn localize(store: &crate::store::Store, doc: &mut Document) {
-    crate::editor::image::localize_pasted_images(store.top_dir(), &mut doc.blocks);
+    crate::editor::image::localize_pasted_images(store.top_dir(), &mut doc.blocks, None);
 }
 
 fn import_clip(store: &mut crate::store::Store, path: &Path, parent: Option<&str>) -> anyhow::Result<(String, ClipResult)> {

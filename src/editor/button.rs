@@ -239,7 +239,7 @@ impl Editor {
         if (self.core.file_at(at).is_some() || self.core.button_at(at).is_some() || self.core.reminder_at(at).is_some())
             && self.select_mobile_inline_object(at,cx) { return; }
         if let Some(f) = self.core.file_at(at) {
-            return self.open_file(&f, cx);
+            return self.open_attachment(&f, cx);
         }
         if let Some(l) = self.core.doc_link_at(at) {
             if super::text::DOC_TITLES.with(|t| t.borrow().contains_key(&l.id)) {

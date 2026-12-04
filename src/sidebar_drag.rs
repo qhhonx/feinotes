@@ -1,11 +1,10 @@
 use crate::app::Workspace;
 use crate::store::Entry;
-use crate::tree_writes::{PendingMove, TreeWrite};
 use crate::theme::{self, Theme};
 use crate::ui::{icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::{cell::Cell, collections::HashSet, rc::Rc};
+use std::{cell::Cell, collections::{HashSet, VecDeque}, rc::Rc};
 use web_time::Instant;
 
 const PITCH: f32 = crate::sidebar::ROW_H + crate::sidebar::ROW_GAP;
@@ -24,8 +23,7 @@ fn projected_slot(y: f32, open: Option<usize>, rows: usize) -> usize {
 #[derive(Clone)]
 struct Row { entry: Rc<Entry>, depth: usize }
 
-/// The tree's rows, kept while the entries (`key`: their `generation`), order and
-/// expanded folders stay as they were: building them
+/// The tree's rows, kept while nothing they are made of changes: building them
 /// walks every entry, most of a frame in a vault of 15,000 notes.
 #[derive(Default)]
 struct RowCache { key: u64, order: Option<crate::home::Order>, expanded: HashSet<String>, rows: Vec<Row>, parents: HashSet<String> }
@@ -149,6 +147,24 @@ impl Drawer {
 /// 动画 › 丰富 it glides there instead.
 struct Pill { id: String, pos: Spring, travel: bool, fill: Hsla }
 
+#[derive(Clone)]
+enum SharedDragRoom {
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    Native(crate::cloud_sync::shared::Room),
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    Web { source: String, root: String },
+}
+
+#[derive(Clone)]
+#[cfg(any(all(target_os = "macos", feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
+pub(crate) struct SharedFolderInsertion {
+    pub parent: String,
+    pub before: Option<String>,
+}
+
+#[cfg(not(any(all(target_os = "macos", feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
+type SharedFolderInsertion = ();
+
 pub(crate) struct Drag {
     id: String,
     start: Point<Pixels>,
@@ -156,13 +172,9 @@ pub(crate) struct Drag {
     offset: Point<Pixels>,
     started: bool,
     navigation_only: bool,
-    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
-    room: Option<crate::cloud_sync::shared::Room>,
-    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
-    insertion: Option<crate::sharing::SharedFolderInsertion>,
-    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    room: Option<SharedDragRoom>,
+    insertion: Option<SharedFolderInsertion>,
     shared_parent: Option<String>,
-    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
     shared_slot: bool,
     excluded: HashSet<String>,
     index: usize,
@@ -178,17 +190,11 @@ pub(crate) struct Drag {
 
 impl Drag {
     fn slot(&self) -> Option<(usize, usize)> {
-        #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
         if self.moves_shared_item() && !self.shared_slot { return None; }
         Some((self.index, self.depth))
     }
 
-    fn moves_shared_item(&self) -> bool {
-        #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
-        { self.room.is_some() }
-        #[cfg(not(all(target_os = "macos", feature = "cloudkit-sync")))]
-        { false }
-    }
+    fn moves_shared_item(&self) -> bool { self.room.is_some() }
 }
 
 struct FolderHover {
@@ -221,6 +227,9 @@ fn project_inside_folder(drag: &mut Drag, index: usize, row: &Row, fx: &mut FxHa
     drag.parent = Some(row.entry.id.clone());
 }
 
+#[derive(Clone)]
+struct PendingMove { id: String, parent: Option<String>, before: Option<String>, history: u64 }
+
 #[derive(Default)]
 pub(crate) struct SidebarDrag {
     pub active: Option<Drag>,
@@ -229,6 +238,8 @@ pub(crate) struct SidebarDrag {
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     springs: FxHashMap<String, Spring>,
     last_frame: Option<Instant>,
+    pending: VecDeque<PendingMove>,
+    saving: bool,
     fx: FxHashMap<String, RowFx>,
     shown: Vec<Row>,
     leaving: FxHashMap<String, Leaving>,
@@ -308,6 +319,15 @@ fn faded(shadows: Vec<BoxShadow>, a: f32) -> Vec<BoxShadow> {
 
 impl Workspace {
     pub(crate) fn with_sidebar<R>(&mut self, shared: bool, f: impl FnOnce(&mut Self) -> R) -> R {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if shared {
+            std::mem::swap(&mut self.folder_drag, &mut self.web_shared_drag);
+            // The library scopes share one scroll viewport. Only the legacy
+            // sidebar mounts an independent scroll container for shared rows.
+            if !crate::WEB_LIBRARY {
+                std::mem::swap(&mut self.list_scroll, &mut self.web_shared_scroll);
+            }
+        }
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if shared {
             std::mem::swap(&mut self.folder_drag, &mut self.sharing.sidebar);
@@ -316,6 +336,13 @@ impl Workspace {
         #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
         let _ = shared;
         let result = f(self);
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if shared {
+            std::mem::swap(&mut self.folder_drag, &mut self.web_shared_drag);
+            if !crate::WEB_LIBRARY {
+                std::mem::swap(&mut self.list_scroll, &mut self.web_shared_scroll);
+            }
+        }
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if shared {
             std::mem::swap(&mut self.folder_drag, &mut self.sharing.sidebar);
@@ -328,25 +355,26 @@ impl Workspace {
         self.folder_drag.shared_rows.as_deref().or(self.folder_drag.personal_rows.as_deref()).unwrap_or(&self.entries)
     }
 
-    fn drag_order(&self) -> crate::home::Order {
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-        if let Some(entries)=&self.folder_drag.shared_rows { return self.shared_sidebar_order(entries); }
-        self.home.order_rule()
+    fn drag_order(&self) -> Option<crate::home::Order> {
+        #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
+        if let Some(entries)=&self.folder_drag.shared_rows { return Some(self.shared_sidebar_order(entries)); }
+        Some(self.home.order_rule())
     }
 
     fn drag_rows(&self) -> Vec<Row> {
         let entries = self.drag_entries();
         let (key, order) = (crate::tree::shape_key(entries), self.drag_order());
         let mut c = self.folder_drag.rows.borrow_mut();
-        if c.key != key || c.order != Some(order) || c.expanded != self.expanded {
-            c.rows = crate::tree::Tree::with_root_pins(entries, Some(order),self.folder_drag.shared_rows.is_none()).rows(|id| self.expanded.contains(id)).into_iter()
+        if c.key != key || c.order != order || c.expanded != self.expanded {
+            c.rows = crate::tree::Tree::with_root_pins(entries, order,self.folder_drag.shared_rows.is_none()).rows(|id| self.expanded.contains(id)).into_iter()
                 .map(|(e, depth)| Row { entry: Rc::new(crate::tree::face(e)), depth }).collect();
             // A folder's 正文 is its own row, not something inside it.
             let notes: HashSet<&str> = entries.iter().filter_map(|e| e.note.as_deref()).collect();
             let parents = entries.iter().filter(|e| !notes.contains(e.id.as_str())).filter_map(|e| e.meta.parent.clone()).collect();
-            *c = RowCache { key, order: Some(order), expanded: self.expanded.clone(), rows: std::mem::take(&mut c.rows), parents };
+            *c = RowCache { key, order, expanded: self.expanded.clone(), rows: std::mem::take(&mut c.rows), parents };
         }
-        c.rows.iter().filter(|r| self.folder_drag.active.as_ref().is_none_or(|d| !d.started || !d.excluded.contains(&r.entry.id))).cloned().collect()
+        c.rows.iter().filter(|r| self.folder_drag.shared_rows.is_some() || !crate::web_shared_route(&r.entry.id))
+            .filter(|r| self.folder_drag.active.as_ref().is_none_or(|d| !d.started || !d.excluded.contains(&r.entry.id))).cloned().collect()
     }
 
     pub(crate) fn arm_folder_drag(&mut self, id: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -357,20 +385,22 @@ impl Workspace {
         let origin = bounds.origin + point(px(s.p[0]), px(s.p[1]));
         let share_root = rows[index].entry.meta.share_root.as_deref();
         let navigation_only = share_root.is_some_and(|root| self.folder_drag.shared_rows.is_some() || root != id);
+        let _ = cx;
         #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
-        let room = share_root.filter(|root| *root != id).and_then(|root| self.shared_drag_room(root, cx));
-        #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+        let room = share_root.filter(|root| *root != id).and_then(|root| self.shared_drag_room(root, cx)).map(SharedDragRoom::Native);
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let room = crate::browser_sync::sidebar_shared_drag(&rows[index].entry).map(|(source, root)| SharedDragRoom::Web { source, root });
+        #[cfg(not(any(all(target_os = "macos", feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
+        let room: Option<SharedDragRoom> = None;
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let navigation_only = navigation_only || self.folder_drag.shared_rows.is_some();
         let navigation_only = navigation_only && room.is_none();
         self.folder_drag.active = Some(Drag {
             id: id.to_string(), start: at, at, offset: at - origin, started: false,
             navigation_only,
-            #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
             room,
-            #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
             insertion: None,
-            #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
             shared_parent: rows[index].entry.meta.parent.clone(),
-            #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
             shared_slot: true,
             excluded: crate::tree::Tree::new(self.drag_entries()).subtree(id).into_iter().collect(),
             index, depth: rows[index].depth, initial_depth: rows[index].depth, parent: rows[index].entry.meta.parent.clone(),
@@ -412,15 +442,36 @@ impl Workspace {
             row.entry.meta.folder.is_some() && f32::from(pointer.y) > top + 5.
                 && f32::from(pointer.y) < top + 26. && f32::from(pointer.x) >= row.depth as f32 * INDENT
         };
-        #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
         if let Some(room) = &drag.room {
-            let slot = self.shared_sibling_slot(drag, &rows);
+            let available = match room {
+                #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+                SharedDragRoom::Native(_) => true,
+                #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                SharedDragRoom::Web { source, root } => crate::browser_sync::shared_move_root(std::slice::from_ref(source))
+                    .is_some_and(|(scope, _)| scope == *root),
+                #[cfg(not(any(all(target_os = "macos", feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
+                _ => false,
+            };
+            let slot = available.then(|| self.shared_sibling_slot(drag, &rows)).flatten();
             let in_slot = drag.insertion.is_some() && slot.is_some()
                 && (drag.index as f32 * PITCH..(drag.index + 1) as f32 * PITCH).contains(&f32::from(pointer.y));
-            let inside = self.list_scroll.bounds().contains(&drag.at) && bounds.contains(&drag.at);
+            let inside = available && self.list_scroll.bounds().contains(&drag.at) && bounds.contains(&drag.at);
             // Opening or closing a row slot can move the folder under a stationary
             // pointer. Keep the captured target until the pointer actually moves.
-            let allowed = |row: &Row| Self::shared_drop_allowed(self.drag_entries(), room, &drag.id, &row.entry.id);
+            let allowed = |row: &Row| {
+                let _ = row;
+                match room {
+                    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+                    SharedDragRoom::Native(room) => Self::shared_drop_allowed(self.drag_entries(), room, &drag.id, &row.entry.id),
+                    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                    SharedDragRoom::Web { source, root } => self.drag_entries().iter().find(|entry| entry.id == drag.id)
+                        .is_some_and(|entry| entry.meta.parent.as_ref() != Some(&row.entry.id))
+                        && crate::browser_sync::sidebar_shared_target(root, &row.entry)
+                            .is_some_and(|target| target != *source && crate::browser_sync::can_create_in_shared_folder(&target)),
+                    #[cfg(not(any(all(target_os = "macos", feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
+                    _ => false,
+                }
+            };
             let folder = inside.then(|| {
                 drag.hover.as_ref().filter(|hover| hover.at == drag.at)
                     .and_then(|hover| rows.iter().enumerate().find(|(_, row)| row.entry.id == hover.id && allowed(row)))
@@ -462,8 +513,26 @@ impl Workspace {
         d.index = index; d.depth = depth; d.parent = parent;
     }
 
-    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
-    fn shared_sibling_slot(&self, d: &Drag, rows: &[Row]) -> Option<(usize, crate::sharing::SharedFolderInsertion)> {
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    fn commit_web_sidebar_drop(&mut self, source: &str, root: &str, insertion: Option<SharedFolderInsertion>,
+        folder: Option<String>, cx: &mut Context<Self>) {
+        let result = (|| {
+            let resolve = |id: &str| self.entries.iter().find(|entry| entry.id == id)
+                .and_then(|entry| crate::browser_sync::sidebar_shared_target(root, entry))
+                .ok_or_else(|| anyhow::anyhow!("目标位置已改变，请重试"));
+            if let Some(slot) = insertion {
+                let parent = resolve(&slot.parent)?;
+                let before = slot.before.as_deref().map(resolve).transpose()?;
+                crate::browser_sync::reorder_shared_child(source, &parent, before.as_deref())
+            } else if let Some(folder) = folder {
+                crate::browser_sync::move_shared_children(&[source.to_owned()], &resolve(&folder)?)
+            } else { Ok(()) }
+        })();
+        if let Err(error) = result { self.show_toast_kind(crate::ui::ToastKind::Error, &error.to_string(), cx); }
+        else { self.refresh_web_library(cx); }
+    }
+
+    fn shared_sibling_slot(&self, d: &Drag, rows: &[Row]) -> Option<(usize, SharedFolderInsertion)> {
         let parent = d.shared_parent.as_ref()?;
         let bounds = self.folder_drag.bounds.get()?;
         if !self.list_scroll.bounds().contains(&d.at) || !bounds.contains(&d.at) { return None; }
@@ -483,7 +552,10 @@ impl Workspace {
             .map(|(i, row)| (first + i, Some(row.entry.id.clone())))
             .chain(std::iter::once((end, None)))
             .min_by_key(|(index, _)| index.abs_diff(projected))?;
-        Some((index, crate::sharing::SharedFolderInsertion { parent: parent.clone(), before }))
+        #[cfg(any(all(target_os = "macos", feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
+        { Some((index, SharedFolderInsertion { parent: parent.clone(), before })) }
+        #[cfg(not(any(all(target_os = "macos", feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
+        { let _ = before; Some((index, ())) }
     }
 
     /// Where something dragged in from outside the tree lands at `at`: into the
@@ -520,7 +592,6 @@ impl Workspace {
     }
 
     pub(crate) fn end_folder_drag(&mut self, cancel: bool, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
         if self.folder_drag.active.as_ref().is_some_and(Drag::moves_shared_item) {
             if let Some(d) = self.folder_drag.active.take() && d.started
                 && let Some(room) = d.room.clone() {
@@ -533,8 +604,16 @@ impl Workspace {
                     // The shared sidebar temporarily swaps its state during pointer dispatch.
                     let workspace = cx.weak_entity();
                     cx.defer(move |cx| { let _ = workspace.update(cx, |w, cx| {
-                        if let Some(position) = d.insertion { w.reorder_shared_drop(room, d.id, position, cx); }
-                        else if let Some(target) = d.parent { w.move_shared_drop(room, d.id, target, cx); }
+                        let _ = (&w, &cx, &d.insertion);
+                        match room {
+                            #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+                            SharedDragRoom::Native(room) => {
+                                if let Some(position) = d.insertion { w.reorder_shared_drop(room, d.id, position, cx); }
+                                else if let Some(target) = d.parent { w.move_shared_drop(room, d.id, target, cx); }
+                            }
+                            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                            SharedDragRoom::Web { source, root } => w.commit_web_sidebar_drop(&source, &root, d.insertion, d.parent, cx),
+                        }
                     }); });
                 }
             }
@@ -543,7 +622,7 @@ impl Workspace {
         }
         let rows = self.drag_rows();
         // 自动排序 decides the order among siblings: a drop that only reorders them springs back.
-        let sorted = self.drag_order().field != crate::home::HomeSort::Manual;
+        let sorted = self.drag_order().is_some_and(|order| order.field != crate::home::HomeSort::Manual);
         let held = self.folder_drag.active.as_ref().and_then(|d| self.entries.iter().find(|e| e.id == d.id)).map(|e| e.meta.parent.clone());
         let Some(d) = self.folder_drag.active.as_mut() else { return };
         if !d.started { self.folder_drag.active = None; cx.notify(); return; }
@@ -554,7 +633,7 @@ impl Workspace {
         let reorder = !cancel && sorted && held.as_ref() == Some(&d.parent);
         let cancel = cancel || reorder;
         let before = rows.get(d.index).filter(|r| r.entry.meta.parent == d.parent).map(|r| r.entry.id.clone());
-        let movement = PendingMove { id: d.id.clone(), parent: d.parent.clone(), before, history: 0, joined: false };
+        let movement = PendingMove { id: d.id.clone(), parent: d.parent.clone(), before, history: 0 };
         let depth = if cancel { d.original_depth } else { d.depth };
         let index = if cancel { d.original_index } else { d.index };
         let drag = self.folder_drag.active.take().expect("active drag");
@@ -583,35 +662,123 @@ impl Workspace {
 
     /// Put `id` last in `folder` (a drop on 主页's folder card), saved like a sidebar drop.
     pub(crate) fn move_into_folder(&mut self, id: &str, folder: &str, cx: &mut Context<Self>) {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        self.move_docs(&[id.into()], Some(folder.into()), cx);
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
         self.queue_tree_move(id,Some(folder.to_string()),None,cx);
     }
 
     pub(crate) fn queue_tree_move(&mut self, id: &str, parent: Option<String>, before: Option<String>, cx: &mut Context<Self>) {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if self.confirm_shared_move(&[id.into()], parent.as_deref(), cx) { return; }
-        let mut movement = PendingMove { id:id.to_string(),parent,before,history:0, joined:false };
-        if self.store.is_session() {
-            let changes = self.store.track_file_changes();
-            match self.store.move_in_tree(id, movement.parent.as_deref(), movement.before.as_deref()) {
-                Ok(()) => {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        {
+            use crate::tree::DropPosition;
+            if self.confirm_web_owner_move(&[id.into()], parent.as_deref(), cx) { return; }
+            let tail = parent.is_none().then(|| crate::tree::Tree::new(&self.entries)
+                .children(None).iter().rev().find(|entry| entry.id != id && !crate::web_shared_route(&entry.id))
+                .map(|entry| entry.id.clone())).flatten();
+            let result = if let Some(anchor) = before.as_deref() {
+                crate::browser_sync::reorder_personal(id, anchor, DropPosition::Before)
+            } else if let Some(folder) = parent.as_deref() {
+                crate::browser_sync::reorder_personal(id, folder, DropPosition::Into)
+            } else if let Some(anchor) = tail.as_deref() {
+                crate::browser_sync::reorder_personal(id, anchor, DropPosition::After)
+            } else {
+                crate::browser_sync::move_entries(&[id.into()], None)
+            };
+            match result {
+                Ok(changes) => {
                     self.entries.set(self.store.list());
                     self.sort();
                     self.sync_sub_pages(cx);
-                    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-                    self.publish_shared_folder_change(cx);
-                    self.remember_files(changes, crate::settings::tr("拖拽移动", "Drag move"));
+                    self.remember_file_changes(changes, crate::settings::tr("拖拽移动", "Drag move"));
+                    cx.notify();
                 }
-                Err(error) => self.show_toast_kind(crate::ui::ToastKind::Error, &error.to_string(), cx),
+                Err(e) => self.show_toast_kind(crate::ui::ToastKind::Error, &e.to_string(), cx),
             }
-            cx.notify();
             return;
         }
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        {
+        let mut movement = PendingMove { id:id.to_string(),parent,before,history:0 };
         let file_before = self.entries.to_vec();
-        self.apply_tree_move(&movement);
+        self.apply_sidebar_tree_move(&movement);
         movement.history = self.remember_tree_move(file_before, crate::settings::tr("拖拽移动", "Drag move"));
-        self.queue_tree_write(TreeWrite::Move(movement), cx);
+        self.folder_drag.pending.push_back(movement);
+        self.save_next_tree_move(cx);
         self.sync_sub_pages(cx);
         cx.notify();
+        }
+    }
+
+
+    pub(crate) fn reapply_pending_tree_moves(&mut self) {
+        for movement in self.folder_drag.pending.clone() { self.apply_sidebar_tree_move(&movement); }
+    }
+
+    fn apply_sidebar_tree_move(&mut self, movement: &PendingMove) {
+        let tree = crate::tree::Tree::new(&self.entries);
+        let mut siblings: Vec<String> = tree.children(movement.parent.as_deref()).iter()
+            .filter(|e| e.id != movement.id).map(|e| e.id.clone()).collect();
+        let pos = movement.before.as_ref().and_then(|id| siblings.iter().position(|key| key == id)).unwrap_or(siblings.len());
+        siblings.insert(pos, movement.id.clone());
+        for e in self.entries.edit() {
+            if e.id == movement.id { e.meta.parent = movement.parent.clone(); }
+            if let Some(i) = siblings.iter().position(|id| *id == e.id) {
+                if movement.parent.is_none() { e.meta.top_order = Some(i as u64 + 1); }
+                else { e.meta.order = i as u64 + 1; e.meta.top_order = None; }
+            }
+        }
+    }
+
+    pub(crate) fn folder_writes_pending(&self) -> bool { self.folder_drag.saving || !self.folder_drag.pending.is_empty() }
+
+    fn save_next_tree_move(&mut self, cx: &mut Context<Self>) {
+        if self.folder_drag.saving { return; }
+        let Some(movement) = self.folder_drag.pending.front().cloned() else { return self.run_after_tree_writes(cx) };
+        self.folder_drag.saving = true;
+        let history = movement.history;
+        let Some((key, mut writer)) = self.store.tree_writer(Some(&movement.id)) else { self.folder_drag.saving = false; self.folder_drag.pending.pop_front(); return; };
+        // Moves stay inside a top-level folder (W7); a top-level folder's row is its top level.
+        let allowed = self.store.same_top(&movement.id, movement.parent.as_deref());
+        let (parent, before) = (self.store.real_parent(movement.parent.as_deref()).map(str::to_string), self.store.real_parent(movement.before.as_deref()).map(str::to_string));
+        let task = cx.background_executor().spawn(async move {
+            let journal = writer.track_file_changes();
+            let result = allowed.and_then(|_| writer.move_in_tree(&movement.id, parent.as_deref(), before.as_deref()));
+            let restored = writer.list();
+            (result, restored, journal.take())
+        });
+        cx.spawn(async move |this, cx| {
+            let (result, restored, changes) = task.await;
+            let _ = this.update(cx, |w, cx| {
+                let restored = w.store.merge_entries(&key, restored);
+                w.store.adopt_listing(&restored);
+                w.folder_drag.pending.pop_front();
+                w.folder_drag.saving = false;
+                if let Err(ref e) = result {
+                    #[cfg(target_os = "ios")]
+                    if let Some(session) = &mut w.mobile_reorder { session.error = Some(crate::settings::diagnostic(&e.to_string())); }
+                    w.forget_file_change(history);
+                    // Restore only hierarchy, preserving edits made while the write was pending.
+                    {
+                        for entry in w.entries.edit() {
+                            if let Some(saved) = restored.iter().find(|e| e.id == entry.id) {
+                                entry.meta.parent = saved.meta.parent.clone();
+                                entry.meta.order = saved.meta.order;
+                                entry.meta.top_order = saved.meta.top_order;
+                            }
+                        }
+                    }
+                    w.reapply_pending_tree_moves();
+                    w.sync_sub_pages(cx);
+                    w.show_toast_kind(crate::ui::ToastKind::Error, &e.to_string(), cx);
+                }
+                if result.is_ok() { w.confirm_tree_history(history, changes); }
+                w.save_next_tree_move(cx);
+                cx.notify();
+            });
+        }).detach();
     }
 
     /// The row the selection pill sits on: the open doc, or the open folder.
@@ -989,9 +1156,9 @@ impl Workspace {
                 .when(hover > 0.005, |d| d.child(div().absolute().inset_0().rounded(radius).bg(crate::sidebar::hover().opacity(hover))))
                 .child({
                     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-                    if shared { self.shared_sidebar_row(&r.entry, cx).into_any_element() } else { self.doc_row(&r.entry, "doc", 0, r.entry.meta.folder.is_some(), cx).into_any_element() }
+                    if shared { self.shared_sidebar_row(&r.entry, cx).into_any_element() } else { self.doc_row(&r.entry, "doc", 0, cx).into_any_element() }
                     #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
-                    self.doc_row(&r.entry, "doc", 0, r.entry.meta.folder.is_some(), cx).into_any_element()
+                    self.doc_row(&r.entry, if shared { "web-shared" } else { "doc" }, 0, cx).into_any_element()
                 });
             // Revealed rows settle the last few pixels as they fade in.
             container = container.child(clipped(el, x, y - 4. * (1. - a), w, band));
@@ -1010,7 +1177,7 @@ impl Workspace {
     /// A click on a row. A folder opens its page and unfolds, like a page does;
     /// its chevron (or clicking the folder already shown) only folds and unfolds
     /// it, and ⌥ on the chevron does the same to every folder inside.
-    fn sidebar_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn sidebar_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let on_icon = std::mem::take(&mut self.folder_drag.icon_press) && self.folder_drag.has_children(id);
         let all = std::mem::take(&mut self.folder_drag.icon_alt);
         // A document with children opens; its chevron folds it.
@@ -1021,8 +1188,13 @@ impl Workspace {
             } else { self.open(&note, window, cx); }
             return;
         }
+        let section = if self.folder_drag.shared_rows.is_some() { crate::sidebar::SidebarSection::Shared } else { crate::sidebar::SidebarSection::Personal };
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if section == crate::sidebar::SidebarSection::Shared {
+            self.home.tab = crate::home::HomeTab::Shared;
+        }
         if self.drag_entries().iter().any(|e| e.id == id && e.meta.folder.is_some()) {
-            let shown = self.view == crate::app::View::Folder && self.sidebar_row_selected(crate::sidebar::SidebarSection::Personal, id);
+            let shown = self.view == crate::app::View::Folder && self.sidebar_row_selected(section, id);
             if on_icon || shown {
                 let opening = !self.expanded.contains(id);
                 let folders: Vec<String> = if on_icon && all {
@@ -1031,10 +1203,19 @@ impl Workspace {
                         .filter(|k| entries.iter().any(|e| &e.id == k && e.meta.folder.is_some())).collect()
                 } else { vec![id.to_string()] };
                 for f in folders { if opening { self.expanded.insert(f); } else { self.expanded.remove(&f); } }
-            } else if !self.open_personal_sidebar_item(id, crate::sidebar::SidebarSection::Personal, window, cx) { return; }
+            } else if !self.open_sidebar_tree_item(section, id, window, cx) { return; }
             self.folder_drag.kick(id, 3.5);
             cx.notify();
-        } else { self.open_personal_sidebar_item(id, crate::sidebar::SidebarSection::Personal, window, cx); }
+        } else { self.open_sidebar_tree_item(section, id, window, cx); }
+    }
+
+    fn open_sidebar_tree_item(&mut self, section: crate::sidebar::SidebarSection, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if section == crate::sidebar::SidebarSection::Shared {
+            self.crumb_menu = None;
+            return self.try_open(id, window, cx);
+        }
+        self.open_personal_sidebar_item(id, section, window, cx)
     }
 
     pub(crate) fn track_sidebar_press(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {

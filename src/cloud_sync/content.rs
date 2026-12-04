@@ -243,14 +243,14 @@ fn first_occurrence(doc: &LoroDoc, tree: &LoroTree, ids: &mut HashMap<BlockId, T
         let shape = value(&tree.get_meta(node)?, "shape").context("Missing block payload")?;
         let previous = value(&tree.get_meta(first)?, "shape");
         if previous.as_deref() != Some(shape.as_str()) {
-            use super::diagnostics::RecoveryReason;
             let error = anyhow::Error::new(ConflictingBlockShapes);
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             if let Some(previous) = previous
                 && let Ok(Some(left)) = super::table::branch_ids(doc, id, &previous)
                 && let Ok(Some(right)) = super::table::branch_ids(doc, id, &shape)
                 && !left.is_disjoint(&right)
             {
-                return Err(error.context(RecoveryReason::OverlappingTableCellIds));
+                return Err(error.context(super::diagnostics::RecoveryReason::OverlappingTableCellIds));
             }
             return Err(error);
         }
@@ -278,6 +278,7 @@ fn visible_ids(doc: &LoroDoc, tree: &LoroTree, aliases: &TableAliases) -> Result
 
 pub fn render(doc: &LoroDoc) -> Result<Document> { Ok(project(doc)?.0) }
 
+#[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
 pub(crate) fn block_authors(doc: &LoroDoc, body: &Document, spans: Vec<crate::block_authors::Span>, local: Option<&str>) -> crate::block_authors::View {
     let tree = doc.get_tree("blocks");
     let nodes = table_aliases(doc, &tree).and_then(|aliases| visible_ids(doc, &tree, &aliases)).unwrap_or_default();

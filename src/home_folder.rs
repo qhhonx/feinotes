@@ -20,7 +20,8 @@ use crate::store::Entry;
 use crate::theme::{self, Theme, craft, ca};
 use crate::ui::{TipExt, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Instant};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use web_time::Instant;
 
 /// The tab's share of a folder card's height: the folder's body is a document
 /// card's size, the tab rises above it (`home.rs` lowers the cards beside it).
@@ -43,6 +44,8 @@ pub(crate) struct HomeFolders {
     bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// The folder cards' papers and counts, kept while the entries hold (`Entries::generation`).
     papers: RefCell<Papers>,
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) web_drop_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
 }
 
 /// Each folder's children (indices into the entries, in their order), and
@@ -318,7 +321,7 @@ impl Workspace {
         let hot = self.home.folders.hovered.as_ref() == Some(&id) && self.home.folders.drag.is_none();
         let over = self.home.folders.drag.as_ref().is_some_and(|d| d.started && !d.returning && d.over.as_ref() == Some(&id)) || self.file_drop_over(&id);
         let front = self.home.folders.fx.get(&id).and_then(|f| f.front.clone());
-        let entries = &self.entries[..];
+        let entries = &*self.entries;
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         let private_tree = id.starts_with("collection-").then(|| self.organized_shared_entries(cx));
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -366,9 +369,14 @@ impl Workspace {
         let pose = Pose { w, h, lift, open: o, yl: 0.49 * h + lean, yr: 0.54 * h + lean, inset: -(3. * o + 7. * m), papers };
 
         // ---- Elements: back canvas, the front paper's title, the glass, the labels.
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let web_record = (self.home.folders.web_drop_bounds.clone(), id.clone());
         // The front paper is never tilted, so it carries the document's real first page.
         let front_face = if kids.first().is_some_and(|k| k.meta.folder.is_none()) { Face::Content } else { Face::Titled };
-        let back = { let pose = pose.clone(); canvas(|_, _, _| {}, move |b, _, window, _| {
+        let back = { let pose = pose.clone(); canvas(move |_bounds, _, _| {
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            web_record.0.borrow_mut().insert(web_record.1.clone(), _bounds);
+        }, move |b, _, window, _| {
             back_plate(b.origin, &pose, window);
             for (i, p) in pose.papers.iter().enumerate().rev() { p.paint(b.origin, if i == 0 { front_face } else { Face::Sketch }, window); }
         }).absolute().inset_0() };
@@ -391,23 +399,35 @@ impl Workspace {
         let reveal = if menu_on { 1. } else { (o - m).clamp(0., 1.) };
         let (open_id, menu_id, new_id) = (id.clone(), id.clone(), id.clone());
         let hover_id = id.clone();
+        let can_create = !id.starts_with("collection-");
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let can_create = can_create && if crate::web_shared_route(&id) {
+            crate::browser_sync::can_create_in_shared_folder(&id)
+        } else { crate::browser_sync::can_manage(&id) };
         let label = div().absolute().left(px(16.)).right(px(14.)).bottom(px(14. - lift)).flex().items_end().gap(px(8.))
             .child(div().flex_1().min_w_0().flex().flex_col()
-                .child(div().text_size(px(15.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text())
-                    .flex().items_center().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(display_title(&e.title))).when(e.meta.pinned && (self.view==crate::app::View::Folder || self.home.tab==crate::home::HomeTab::Recent), |d|d.child(crate::ui::icon("pin-filled",12.,Theme::pinned()).ml(px(4.)))))
+                .child(div().flex().min_w_0().items_center().gap(px(5.))
+                    .child(div().min_w_0().text_size(px(15.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text())
+                        .flex().items_center().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(display_title(&e.title))).when(e.meta.pinned && (self.view==crate::app::View::Folder || self.home.tab==crate::home::HomeTab::Recent), |d|d.child(crate::ui::icon("pin-filled",12.,Theme::pinned()).ml(px(4.))))))
                 .child(div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption())
                     .child(crate::localized_count!(count, "{} 项", "{} item", "{} items", count))))
-            .when(self.batch.is_none(), |d| d.when(!id.starts_with("collection-"), |d| d
+            .when(self.batch.is_none() && (hot || menu_on || reveal > 0.01), |d| d.when(can_create, |d| d
                 // Outline buttons floating on the tile, round.
                 .child(crate::design::Button::outline(SharedString::from(format!("home-fnew-{id}"))).sized(crate::design::ButtonSize::Tool).rounded_full().opacity(reveal)
                     .tip(crate::settings::tr("新建文档", "New document"), None)
                     .child(crate::design::icon("plus", 16., crate::design::color::muted_foreground()).with_transformation(Transformation::scale(size(0.7 + 0.3 * reveal, 0.7 + 0.3 * reveal))))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |w, _, window, cx| { cx.stop_propagation();
+                        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                        if crate::web_shared_route(&new_id) {
+                            w.create_doc(false, Some(new_id.clone()), window, cx);
+                            return;
+                        }
                         w.new_child(&new_id, window, cx); }))))
                 .child(self.home_more(e, format!("home-fmore-{id}"), cx).variant(crate::design::ButtonVariant::Outline).sized(crate::design::ButtonSize::Tool).rounded_full().opacity(reveal)));
+        let check = self.home_check(e);
         div().id(SharedString::from(format!("home-folder-{id}"))).relative().w_full().min_w_0().h(px(h)).cursor_pointer()
-            .when(self.batch.is_some(), |d| d.opacity(0.45))
+            .when(self.batch.is_some() && check.is_none(), |d| d.opacity(0.45))
             .on_hover(cx.listener(move |w, on: &bool, _, cx| {
                 if *on { w.home.folders.hovered = Some(hover_id.clone()); }
                 else if w.home.folders.hovered.as_ref() == Some(&hover_id) { w.home.folders.hovered = None; }
@@ -418,13 +438,15 @@ impl Workspace {
                 if let Some(f) = w.home.folders.fx.get_mut(&id) { f.dip.v += 2.2; }
                 cx.notify();
             }}))
-            .when(self.batch.is_none(), |d| d
-                .on_click(cx.listener(move |w, _, window, cx| { w.home_click(&open_id, window, cx); }))
-                .on_mouse_down(MouseButton::Right, cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
+            .when(self.batch.is_none() || check.is_some(), |d| d.on_click(cx.listener(move |w, _, window, cx| {
+                w.home_click(&open_id, window, cx);
+            })))
+            .when(self.batch.is_none(), |d| d.on_mouse_down(MouseButton::Right, cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
                     w.row_menu = Some(RowMenu { id: menu_id.clone(), pos: ev.position, corner: Anchor::TopLeft, sub: false, batch: false, from: None });
                     cx.notify();
                 })))
             .child(self.record_home_card(&id)).child(back).children(title).child(front_glass).child(label)
+            .when_some(check, |d, check| d.child(div().absolute().left(px(16.)).top(px(18.)).child(check)))
             .into_any_element()
     }
 
@@ -491,6 +513,8 @@ impl Workspace {
         let room = self.shared_home_drag_room(_cx);
         #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
         if self.is_shared() && room.is_none() { return; }
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if !crate::browser_sync::can_manage(id) && crate::browser_sync::shared_move_root(&[id.to_owned()]).is_none() { return; }
         let Some(home) = self.home.folders.bounds.borrow().get(id).copied() else { return };
         let grab = (((at.x - home.left()) / home.size.width).clamp(0., 1.), ((at.y - home.top()) / home.size.height).clamp(0., 1.));
         let r = [f32::from(home.left()), f32::from(home.top()), f32::from(home.size.width), f32::from(home.size.height)];
@@ -521,7 +545,11 @@ impl Workspace {
         let Some(drag) = self.home.folders.drag.as_ref().filter(|d| d.started && !d.returning) else { return };
         // Only folders on the page now: bounds linger for cards of pages left behind.
         let shown = if self.view == crate::app::View::Folder { self.level_entries(self.folder_current.as_deref()) } else { self.home_entries(cx) };
-        let over = shown.iter().filter(|e| e.meta.folder.is_some() && e.note.is_none())
+        let folders = shown.iter().filter(|e| e.meta.folder.is_some() && e.note.is_none());
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let folders = folders.filter(|e| crate::browser_sync::can_move_into_folder(&drag.id, e)
+            && !self.ancestors(&e.id).iter().any(|parent| parent.id == drag.id));
+        let over = folders.into_iter()
             .find(|e| self.home.folders.bounds.borrow().get(&e.id).is_some_and(|b| b.contains(&at)));
         #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
         let over = over.filter(|entry| self.grid_drop_allowed(drag, entry, cx));

@@ -175,12 +175,6 @@ fn in_scope<R>(rows: Shared, f: impl FnOnce() -> R) -> R {
 fn scope() -> Option<Shared> { SCOPE.with(|s| s.borrow().clone()) }
 
 struct MenuScope { id: ElementId, child: AnyElement }
-#[cfg(target_os = "ios")]
-impl IntoElement for MenuScope {
-    type Element = Self;
-    fn into_element(self) -> Self { self }
-}
-
 impl Element for MenuScope {
     type RequestLayoutState = ();
     type PrepaintState = bool;
@@ -325,13 +319,14 @@ impl RenderOnce for MenuItem {
         let hover_fill = if danger { color::destructive_soft() } else { color::accent() };
         let fill = interface_fill.unwrap_or(hover_fill);
         let two_lines = self.description.is_some();
+        let font_offset = crate::theme::ui_font_offset();
         let MenuItem { base, icon: ic, editor_icon, leading, label: lab, description, extra, shortcut, checked, switch, submenu, inset, .. } = self;
         let key = id.clone();
         let probe = lab.clone().and_then(crate::devtools::row_probe);
         under(base, |d| {
             d.relative().children(probe).flex_none().when(!two_lines, |d| d.h(px(g.menu_row_h))).when(two_lines, |d| d.min_h(px(g.menu_row_h)).py(px(6.)))
                 .mx(px(g.menu_pad)).px(px(g.menu_row_px)).flex().items_center().gap(px(g.menu_gap)).rounded(px(g.menu_row_r))
-                .text_size(px(g.text)).line_height(px(super::text::SM_LINE)).text_color(fg)
+                .text_size(px(g.text + font_offset)).line_height(px(super::text::SM_LINE + font_offset)).text_color(fg)
                 .when(off, |d| d.opacity(0.5)).when(!off, |d| d.cursor_pointer())
                 .when_some(id.filter(|_| scoped), |d, id| d.child(lit_fill(id, sel, open, off, fill, g.menu_row_r)))
                 .when(!scoped && !off, |d| d.hover(move |s| s.bg(if lit { fill } else { hover_fill })).when(lit, |d| d.bg(fill)))
@@ -342,7 +337,7 @@ impl RenderOnce for MenuItem {
                     let text = div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label(s));
                     match description {
                         Some(desc) => d.child(div().flex_1().min_w_0().flex().flex_col().child(text)
-                            .child(div().text_size(px(g.text_xs)).line_height(px(super::text::XS_LINE)).text_color(caption).child(label(desc)))),
+                            .child(div().text_size(px(g.text_xs + font_offset)).line_height(px(super::text::XS_LINE + font_offset)).text_color(caption).child(label(desc)))),
                         None => d.child(text),
                     }
                 })

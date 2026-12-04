@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>飞记 · CloudKit 授权检查</title>
+<style>
+body{font:16px/1.7 system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 24px;color:#252525;background:#fafafa}h1{font-size:24px}#state{padding:16px;background:white;border:1px solid #ddd;border-radius:8px}#apple-sign-in-button{margin:24px 0}#apple-sign-out-button{display:none}li{margin:8px 0}a{color:#2457a7}small{color:#666}pre{font:13px/1.6 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;border:1px solid #ddd;background:white}
+</style>
+<h1>CloudKit 授权检查</h1>
+<p><small>检查版本 4 · 会话同值、首次使用与授权回调核对</small></p>
+<p>使用 Apple 官方登录组件，只确认开发容器的账号授权，不读取或修改文档。</p>
+<p id="state" role="status" aria-live="polite">正在加载 Apple 登录组件…</p>
+<div id="apple-sign-in-button" aria-label="使用 Apple 账号登录"></div>
+<div id="apple-sign-out-button" hidden></div>
+<ol id="steps" aria-label="检查进度"></ol>
+<details><summary>脱敏诊断报告</summary><pre id="diagnostic-report" role="region" aria-label="脱敏诊断报告"></pre></details>
+<p><small>报告只包含时间、状态码、凭据是否存在及是否相同等诊断元数据，不包含密码、账号、令牌、完整请求地址或响应正文。核对仅覆盖本页观察到的身份请求，UUID 不可读取时会明确标注。</small></p>
+<p><small>此检查页不加载编辑器，不保存授权到本地存储。大陆账号的 iCloud 官网入口是 <a href="https://www.icloud.com.cn/" target="_blank" rel="noreferrer noopener">iCloud.com.cn</a>；官网登录和 CloudKit 授权是两个会话。</small></p>
+<p><a href="./">返回飞记</a></p>
+<script type="module" src="./auth-check.js?v=4"></script>
+</html>

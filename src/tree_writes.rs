@@ -67,7 +67,7 @@ fn rename_failed(e: &anyhow::Error) -> String { crate::localized_format!("重命
 fn name_not_followed(e: &anyhow::Error) -> String { crate::localized_format!("未能按标题重命名文件：{}", "Could not rename the file after its title: {}", crate::settings::diagnostic(&e.to_string())) }
 
 impl Workspace {
-    pub(crate) fn tree_writes_pending(&self) -> bool { self.tree_writes.saving || !self.tree_writes.pending.is_empty() }
+    pub(crate) fn tree_writes_pending(&self) -> bool { self.folder_writes_pending() || self.tree_writes.saving || !self.tree_writes.pending.is_empty() }
 
     /// Whether a pending write moves `id`'s file: itself, or a folder above
     /// it. Where it is on disk is not known here until that write has landed.
@@ -92,7 +92,7 @@ impl Workspace {
     }
 
     /// The next of `after`, with nothing pending: one at a time, as each may queue a write of its own.
-    fn run_after_tree_writes(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn run_after_tree_writes(&mut self, cx: &mut Context<Self>) {
         if self.tree_writes_pending() || self.tree_writes.after.is_empty() { return; }
         let window = self.window;
         cx.spawn(async move |this, cx| {

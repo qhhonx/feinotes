@@ -13,6 +13,10 @@ use crate::ui::{ROW_RADIUS, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
 use std::collections::{HashMap, HashSet};
 
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+#[derive(Clone, Copy)]
+pub(crate) enum DropPosition { Before, After, Into }
+
 /// Children of every page, keyed by parent (`None`: the top level, in list
 /// order); siblings oldest first. A page whose parent is gone, or that sits
 /// in a parent cycle, is shown at the top level.
@@ -21,6 +25,27 @@ pub(crate) struct Tree<'a> {
     kids: HashMap<&'a str, Vec<&'a Entry>>,
     /// Folder → its 正文 (#357), shown as the folder's own row, not among its children.
     notes: HashMap<&'a str, &'a str>,
+}
+
+pub(crate) fn sibling_order(a: &Entry, b: &Entry) -> std::cmp::Ordering {
+    let a_place = a.meta.place();
+    let b_place = b.meta.place();
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    if a_place.0 && b_place.0 && a_place.1 == b_place.1 {
+        let (a_shared, b_shared) = (crate::web_organizer::can_reorder(a), crate::web_organizer::can_reorder(b));
+        if a_shared && b_shared {
+            return crate::web_organizer::rank_identity(a).cmp(&crate::web_organizer::rank_identity(b)).then_with(|| a.id.cmp(&b.id));
+        }
+        if a_shared != b_shared { return b_shared.cmp(&a_shared); }
+    }
+    (a_place, &a.id).cmp(&(b_place, &b.id))
+}
+
+pub(crate) fn shared_rank_key(entry: &Entry) -> (std::borrow::Cow<'_, str>, &str) {
+    let id = entry.id.as_str();
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    let id = if crate::web_shared_route(id) { id.rsplit(':').next().unwrap_or(id) } else { id };
+    (entry.meta.shared_place(id), id)
 }
 
 impl<'a> Tree<'a> {
@@ -68,19 +93,20 @@ impl<'a> Tree<'a> {
         roots.extend(lifted.into_iter().filter(|(_, p)| !seen[*p]).map(|(e, _)| e));
         // `Meta::place`, then the id: the list is re-read often (each time the
         // window comes back) and must come out the same every time.
-        let place = |a: &Entry, b: &Entry| (a.meta.place(), &a.id).cmp(&(b.meta.place(), &b.id));
         // `sort_by` hands out `&&Entry`; the comparisons take `&Entry`.
         let cmp = |a: &&Entry, b: &&Entry| match order {
             Some(o) => o.cmp(a, b),
-            None => place(a, b),
+            None => sibling_order(a, b),
         };
         roots.sort_by(cmp);
         if pin_root && order.is_some() { roots.sort_by_key(|e|!e.meta.pinned); }
         let kids = kids.into_iter().enumerate().filter(|(f, v)| seen[*f] && !v.is_empty())
             .map(|(f, mut v)| {
                 if v.iter().all(|entry| entry.meta.share_root.as_deref().is_some_and(|root| root != entry.id)) {
-                    v.sort_by_cached_key(|entry| (entry.meta.shared_place(&entry.id), entry.id.as_str()));
-                } else { v.sort_by(cmp); }
+                    v.sort_by_cached_key(|entry| shared_rank_key(entry));
+                } else {
+                    v.sort_by(cmp);
+                }
                 if order.is_some() { v.sort_by_key(|e| !e.meta.pinned); }
                 (fids[f], v)
             }).collect();
@@ -96,8 +122,11 @@ impl<'a> Tree<'a> {
 
     /// Pre-order rows with their depth, descending into pages `open` says yes to.
     pub fn rows(&self, open: impl Fn(&str) -> bool) -> Vec<(&'a Entry, usize)> {
+        self.walk(self.children(None).iter().rev().map(|entry| (*entry, 0)).collect(), open)
+    }
+
+    fn walk(&self, mut stack: Vec<(&'a Entry, usize)>, open: impl Fn(&str) -> bool) -> Vec<(&'a Entry, usize)> {
         let mut out = vec![];
-        let mut stack: Vec<(&Entry, usize)> = self.children(None).iter().rev().map(|e| (*e, 0)).collect();
         while let Some((e, d)) = stack.pop() {
             out.push((e, d));
             if open(&e.id) {
@@ -207,6 +236,8 @@ impl Workspace {
 
     /// Expand the sidebar down to `id`.
     pub(crate) fn reveal_in_tree(&mut self, id: &str) {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if crate::web_shared_route(id) { self.web_shared_folded = false; }
         let ids: Vec<String> = self.ancestors(id).iter().map(|e| e.id.clone()).collect();
         self.expanded.extend(ids);
     }
@@ -291,6 +322,17 @@ impl Workspace {
         cx.notify();
     }
 
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) fn confirm_web_owner_move(&mut self, ids: &[String], destination: Option<&str>, cx: &mut Context<Self>) -> bool {
+        if ids.is_empty() || ids.iter().any(|id| crate::web_shared_route(id) || !crate::browser_sync::can_manage(id)) { return false; }
+        let Some(target) = destination else { return false; };
+        let Some(route) = crate::browser_sync::owned_share_move_target(target) else { return false; };
+        let title = self.entries.iter().find(|entry| entry.id == target).map(|entry| display_title(&entry.title)).unwrap_or_default();
+        self.confirm = Some(crate::app::Confirm::MoveIntoOwnedShare { ids: ids.to_vec(), route, title });
+        cx.notify();
+        true
+    }
+
     /// 移动到: hang each page under `target` (`None`: top level), skipping
     /// moves into its own subtree.
     /// Shown at once and written off the window's thread, as a drop in the
@@ -301,6 +343,32 @@ impl Workspace {
     }
 
     pub(crate) fn move_docs_with_feedback(&mut self, ids: &[String], target: Option<String>, show_success: bool, cx: &mut Context<Self>) {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        {
+            if self.confirm_web_owner_move(ids, target.as_deref(), cx) { return; }
+            let result = if let Some(target) = target.as_deref().filter(|target| crate::web_shared_route(target) && !crate::browser_sync::is_collection(target)) {
+                crate::browser_sync::move_shared_children(ids, target).map(|()| vec![])
+            } else if ids.iter().any(|id| crate::web_shared_route(id)) {
+                crate::browser_sync::move_collections(ids, target.as_deref()).map(|()| vec![])
+            } else { crate::browser_sync::move_entries(ids, target.as_deref()) };
+            match result {
+                Err(error) => self.show_toast_kind(crate::ui::ToastKind::Error, &error.to_string(), cx),
+                Ok(changes) => {
+                    self.entries.set(self.store.list());
+                    if let Some(target) = target {
+                        self.expanded.insert(target.clone());
+                        self.reveal_in_tree(&target);
+                    }
+                    self.sort();
+                    self.remember_file_changes(changes, crate::settings::tr("移动", "Move"));
+                    self.batch = None;
+                    if show_success { self.show_toast(crate::settings::text("移动成功"), cx); }
+                }
+            }
+            return;
+        }
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if self.confirm_shared_move(ids, target.as_deref(), cx) { return; }
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -314,62 +382,86 @@ impl Workspace {
                     && self.entries.iter().any(|entry| &entry.id == target && entry.meta.folder.is_some()))
                 || ids.iter().any(|id| *id == room.scope.note || !items.contains(id)) { return; }
         }
-        if self.store.is_session() {
-            let file_before = self.store.track_file_changes();
-            let mut failed = false;
-            let ids: Vec<String> = ids.iter().map(|id| self.row_of(id)).collect();
-            for id in &ids {
-                let inside = target.as_ref().is_some_and(|t| Tree::new(&self.entries).subtree(id).contains(t));
-                if inside {
-                    continue;
-                }
-                match self.store.set_parent(id, target.as_deref()) {
-                    Ok(meta) => {
-                        if let Some(e) = self.entries.edit().iter_mut().find(|e| &e.id == id) {
-                            e.meta = meta;
-                        }
-                    }
-                    Err(e) => { failed = true; self.status = crate::app::SaveStatus::Failed(crate::localized_format!("移动失败：{}", "Could not move document: {}", crate::settings::diagnostic(&e.to_string()))); },
-                }
-            }
-            if let Some(t) = &target {
-                self.expanded.insert(t.clone());
-                self.reveal_in_tree(&t.clone());
-            }
-            self.sync_sub_pages(cx);
-            self.entries.set(self.store.list()); self.sort();
-            if !failed && show_success { self.show_toast(crate::settings::text("移动成功"), cx); }
-            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-            self.publish_shared_folder_change(cx);
+        if !self.store.is_session() {
+            use crate::tree_writes::{PendingMove, TreeWrite};
+            let ids: Vec<_> = ids.iter().map(|id| self.row_of(id))
+                .filter(|id| !target.as_ref().is_some_and(|t| Tree::new(&self.entries).subtree(id).contains(t))).collect();
+            if ids.is_empty() { return; }
+            let before = self.entries.to_vec();
+            let moves: Vec<_> = ids.iter().map(|id| PendingMove { id: id.clone(), parent: target.clone(), before: None, history: 0, joined: ids.len() > 1 }).collect();
+            for movement in &moves { self.apply_tree_move(movement); }
             let label = if show_success { crate::settings::tr("移动", "Move") } else { crate::settings::tr("拖拽移动", "Drag move") };
-            self.remember_files(file_before, label);
+            let history = self.remember_tree_move(before, label);
+            for mut movement in moves {
+                movement.history = history;
+                self.queue_tree_write(TreeWrite::Move(movement), cx);
+            }
+            if let Some(target) = &target { self.expanded.insert(target.clone()); self.reveal_in_tree(target); }
+            self.sync_sub_pages(cx);
+            self.sort();
+            if show_success { self.show_toast(crate::settings::text("移动成功"), cx); }
             cx.notify();
             return;
         }
-        use crate::tree_writes::{PendingMove, TreeWrite};
+        let file_before = self.store.track_file_changes();
+        let mut failed = false;
         let ids: Vec<String> = ids.iter().map(|id| self.row_of(id)).collect();
-        let ids: Vec<String> = ids.into_iter().filter(|id| !target.as_ref().is_some_and(|t| Tree::new(&self.entries).subtree(id).contains(t))).collect();
-        if ids.is_empty() { return; }
-        let file_before = self.entries.to_vec();
-        let mut moves: Vec<PendingMove> = ids.iter().map(|id| PendingMove { id: id.clone(), parent: target.clone(), before: None, history: 0, joined: ids.len() > 1 }).collect();
-        for m in &moves { self.apply_tree_move(m); }
-        // One step of the file history for all of them.
-        let history = self.remember_tree_move(file_before, crate::settings::tr("移动", "Move"));
-        for mut m in moves.drain(..) { m.history = history; self.queue_tree_write(TreeWrite::Move(m), cx); }
+        for id in &ids {
+            let inside = target.as_ref().is_some_and(|t| Tree::new(&self.entries).subtree(id).contains(t));
+            if inside {
+                continue;
+            }
+            match self.store.set_parent(id, target.as_deref()) {
+                Ok(meta) => {
+                    if let Some(e) = self.entries.edit().iter_mut().find(|e| &e.id == id) {
+                        e.meta = meta;
+                    }
+                }
+                Err(e) => {
+                    failed = true;
+                    let message = crate::localized_format!("移动失败：{}", "Could not move document: {}", crate::settings::diagnostic(&e.to_string()));
+                    if crate::WEB_LIBRARY { self.show_toast_kind(crate::ui::ToastKind::Error, &message, cx); }
+                    else { self.status = crate::app::SaveStatus::Failed(message); }
+                }
+            }
+        }
         if let Some(t) = &target {
             self.expanded.insert(t.clone());
             self.reveal_in_tree(&t.clone());
         }
         self.sync_sub_pages(cx);
-        self.sort();
-        self.show_toast(crate::settings::text("移动成功"), cx);
+        self.entries.set(self.store.list()); self.sort();
+        if !failed && show_success { self.show_toast(crate::settings::text("移动成功"), cx); }
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        self.publish_shared_folder_change(cx);
+        let label = if show_success { crate::settings::tr("移动", "Move") } else { crate::settings::tr("拖拽移动", "Drag move") };
+        self.remember_files(file_before, label);
         cx.notify();
+        }
     }
 
     /// The 移动到 dialog: 我的文档 on the left, its page tree on the right.
     /// Quiet selection fills, a 30pt search field, the modal buttons.
     pub(crate) fn render_move_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dlg = self.move_dlg.as_ref()?;
+        let shared = dlg.ids.iter().any(|id| crate::web_shared_route(id));
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let room = crate::browser_sync::shared_move_root(&dlg.ids);
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        let room: Option<(String, String)> = None;
+        let scope = room.as_ref().map(|(_, title)| title.as_str()).unwrap_or_else(|| {
+            if shared { crate::settings::tr("共享文档", "Shared documents") } else { crate::settings::text("我的文档") }
+        });
+        let can_pick = |entry: &Entry| {
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            {
+                if let Some((root, _)) = &room {
+                    return entry.meta.share_root.as_ref() == Some(root) && crate::browser_sync::can_create_in_shared_folder(&entry.id);
+                } else if shared { return crate::browser_sync::is_collection(&entry.id); }
+                if !crate::web_shared_route(&entry.id) && crate::browser_sync::owned_share_move_target(&entry.id).is_some() { return true; }
+            }
+            entry.meta.folder.is_some() && self.store.can_manage(&entry.id)
+        };
         let tree = Tree::new(&self.entries);
         let hidden: HashSet<String> = dlg.ids.iter().flat_map(|id| tree.subtree(id)).collect();
         let q = dlg.search.read(cx).text.trim().to_lowercase();
@@ -407,8 +499,9 @@ impl Workspace {
                     .items_center()
                     .rounded(px(9.))
                     .bg(Theme::fill_hover_strong())
-                    .child(icon(if self.is_shared() { "folder-shared" } else { "library" }, 15., Theme::icon()))
-                    .child(div().ml(px(8.)).min_w_0().text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(library))),
+                    .child(icon(if room.is_some() { "folder-shared" } else { "folder" }, 15., Theme::icon()))
+                    .child(div().ml(px(8.)).min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
+                        .text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).child(scope.to_owned())),
             );
 
         let row = |key: String, selected: bool| {
@@ -426,17 +519,17 @@ impl Workspace {
         };
         let title = |t: String| div().ml(px(9.)).flex_1().min_w_0().text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(t));
         let page_icon = |e: &Entry| match &e.icon {
-            _ if e.meta.folder.is_some() && e.note.is_none() => icon("folder", 16., Theme::icon()).into_any_element(),
+            _ if let Some(glyph) = crate::sidebar::folder_glyph(e, false, true, cx) => icon(glyph, 16., Theme::icon()).into_any_element(),
             Some(em) => div().size(px(16.)).flex_none().flex().items_center().justify_center().text_size(px(14.)).child(em.clone()).into_any_element(),
             None => icon(crate::search::file_glyph(&e.meta), 16., Theme::icon()).into_any_element(),
         };
         let mut list = div().id("move-tree").flex_1().min_w_0().px(px(8.)).py(px(12.)).overflow_y_scroll().track_scroll(&dlg.scroll);
         if q.is_empty() {
-            list = list.when(!self.is_shared(), |list| list.child(
+            list = list.when(room.is_none(), |list| list.child(
                 row("move-root".into(), dlg.target == Some(None))
                     .pl(px(16.))
                     .child(icon("folder", 16., Theme::icon()))
-                    .child(title(crate::settings::text("我的文档").into()))
+                    .child(title(scope.into()))
                     .on_click(cx.listener(|w, _, _, cx| {
                         if let Some(d) = w.move_dlg.as_mut() {
                             d.target = Some(None);
@@ -444,11 +537,16 @@ impl Workspace {
                         cx.notify();
                     })),
             ));
-            for (e, depth) in tree.rows(|id| dlg.expanded.contains(id)) {
-                if hidden.contains(&e.id) || e.meta.folder.is_none() {
+            let rows = if let Some((root, _)) = &room {
+                let first = self.entries.iter().find(|entry| &entry.id == root);
+                tree.walk(first.into_iter().map(|entry| (entry, 0)).collect(), |id| id == root || dlg.expanded.contains(id))
+            } else { tree.rows(|id| dlg.expanded.contains(id)) };
+            for (e, depth) in rows {
+                if hidden.contains(&e.id) || !can_pick(e) {
                     continue;
                 }
-                let kids = tree.children(Some(&e.id)).iter().any(|c| !hidden.contains(&c.id));
+                let kids = e.id != room.as_ref().map(|(root, _)| root.as_str()).unwrap_or("")
+                    && tree.children(Some(&e.id)).iter().any(|c| !hidden.contains(&c.id) && (!shared || can_pick(c)));
                 let open = dlg.expanded.contains(&e.id);
                 let (pick, toggle) = (e.id.clone(), e.id.clone());
                 list = list.child(
@@ -486,7 +584,7 @@ impl Workspace {
                 );
             }
         } else {
-            let hits: Vec<&Entry> = self.entries.iter().filter(|e| e.meta.folder.is_some() && !hidden.contains(&e.id) && display_title(&e.title).to_lowercase().contains(&q)).collect();
+            let hits: Vec<&Entry> = self.entries.iter().filter(|e| !hidden.contains(&e.id) && can_pick(e) && display_title(&e.title).to_lowercase().contains(&q)).collect();
             if hits.is_empty() {
                 list = list.child(div().pt(px(80.)).flex().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text_caption()).child(crate::settings::text("无搜索结果")));
             }

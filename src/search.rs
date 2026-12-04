@@ -357,6 +357,7 @@ pub(crate) fn result_info(e: &Entry, shared: bool, received_share: bool, q: &str
                 .child(crate::ui::document_title(&title).text_size(px(13.)).line_height(px(20.))
                     .font_weight(FontWeight::SEMIBOLD).text_color(Theme::text())
                     .child(ui_text(title).hit(title_hit, crate::design::color::foreground())))
+                .children(crate::sidebar::web_entry_badge(e)).children(crate::sidebar::web_entry_pin(e.meta.pinned))
                 .when(shared && e.meta.folder.is_none(), |d| d.child(crate::sidebar::shared_document_badge())),
         )
         .children(summary.map(|(text, hits)| div().text_size(px(12.)).line_height(px(20.)).child(summary_text(text, hits, width, window))))
@@ -400,8 +401,14 @@ impl Workspace {
     }
 
     pub(crate) fn pick_search(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.search_results(cx).get(row).map(|e| e.id.clone()) else { return };
+        self.open_search_result(id, window, cx);
+    }
+
+    fn open_search_result(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let q = self.query(cx);
-        let Some((id, body_hit)) = self.search_results(cx).get(row).map(|e| (e.id.clone(), body_hit(e, &q))) else { return };
+        let Some(entry) = self.searchable_entries(cx).into_iter().find(|e| e.id == id) else { return };
+        let body_hit = body_hit(&entry, &q);
         self.close_search(window, cx);
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if let Some(room) = self.shared_list_room(&id, cx) { self.open_shared_note(&room, window, cx); return; }
@@ -430,13 +437,17 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Title hits first, then body hits; with no query, 最近浏览.
-    fn searchable_entries(&self, cx: &App) -> Vec<Entry> {
-        let entries = self.personal_navigation_entries(cx);
+    fn searchable_entries(&self, _cx: &App) -> Vec<Entry> {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let entries = self.entries.iter().filter(|entry| {
+            crate::web_shared_route(&entry.id) || crate::browser_sync::owned_original_route(entry).is_none()
+        }).cloned().collect::<Vec<_>>();
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        let entries = self.personal_navigation_entries(_cx);
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         {
             let mut entries = entries;
-            let shared = self.shared_entries(cx);
+            let shared = self.shared_entries(_cx);
             let shared_ids: std::collections::HashSet<_> = shared.iter().map(|e| &e.id).collect();
             entries.retain(|e| !shared_ids.contains(&e.id));
             entries.extend(shared);
@@ -493,16 +504,20 @@ impl Workspace {
         heights
     }
 
-    /// Result `ix`, the entry at `i`.
     fn search_row(&self, e: &Entry, i: usize, ix: usize, q: &str, info_w: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let summary = match self.search_cache.borrow().docs.get(i) {
-            Some(d) if d.holds(e) => snippet_folded(&d.body, d.body_l(), q),
-            _ => snippet(&e.body, q),
-        };
+        let summary = snippet(&e.body, q);
+        let result_id = e.id.clone();
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let (shared, received_share) = (e.meta.share_root.is_some(),
+            crate::web_shared_route(&e.id) && !crate::browser_shared::is_owned(&e.id));
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        let (shared, received_share) = self.shared_list_room(&e.id, cx).map_or((false, false), |room| (true, room.scope.owner.is_some()));
+        #[cfg(not(any(all(target_family = "wasm", feature = "web-sync"), all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))))]
+        let (shared, received_share) = (false, false);
         // Result indices match keyboard selection.
         let row = ix;
         div()
-            .id(("search-hit", ix))
+            .id(("search-hit", i))
             .flex_none()
             .pt(px(8.))
             .pr(px(8.))
@@ -519,19 +534,9 @@ impl Workspace {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |w, _, window, cx| w.pick_search(row, window, cx)))
+            .on_click(cx.listener(move |w, _, window, cx| w.open_search_result(result_id.clone(), window, cx)))
             .child(entry_icon(e, cx))
-            .child(result_info(e, {
-                #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-                { self.document_has_shared_status(e, cx) || self.shared_list_room(&e.id, cx).is_some() }
-                #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
-                { false }
-            }, {
-                #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-                { self.shared_list_room(&e.id, cx).is_some_and(|room| room.scope.owner.is_some()) }
-                #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
-                { false }
-            }, q, summary, info_w, window))
+            .child(result_info(e, shared, received_share, q, summary, info_w, window))
     }
 
     pub(crate) fn render_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -646,6 +651,11 @@ impl Workspace {
             }
         }
 
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let partial_search = crate::browser_sync::cloud_cached();
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        let partial_search = false;
+        let keys = crate::settings::tr("支持 ↑↓ 键选择、Enter 键打开", "Use ↑↓ to select, Enter to open");
         let footer = div()
             .flex_none()
             .h(px(36.))
@@ -653,6 +663,8 @@ impl Workspace {
             .pr(px(8.))
             .flex()
             .items_center()
+            .justify_between()
+            .gap(px(8.))
             // GPUI clips children to the dialog's rect, not its rounded corners.
             .rounded_b(px(crate::design::geo().dialog_r))
             .border_t_1()
@@ -663,7 +675,9 @@ impl Workspace {
             .text_color(Theme::text_caption())
             .whitespace_nowrap()
             .overflow_hidden()
-            .child(ui_text(crate::settings::tr("支持 ↑↓ 键选择、Enter 键打开", "Use ↑↓ to select, Enter to open")));
+            .when(partial_search, |d| d.child(div().min_w_0().truncate().child(ui_text(crate::settings::tr(
+                "搜索标题和已加载的正文", "Search titles and loaded document text")))))
+            .when(!partial_search || width >= px(DIALOG_W - 20.), |d| d.child(div().flex_none().child(ui_text(keys))));
 
         let modal = Dialog::new("search-dialog")
             .w(width)

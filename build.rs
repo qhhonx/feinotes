@@ -191,8 +191,11 @@ fn embed(project: &Path, source: &str, output: &str, skip: &[&str]) {
     println!("cargo:rerun-if-changed={}", root.display());
     let mut files = vec![];
     collect(&root, &root, &mut files);
-    let fei_notes = matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("macos" | "ios"))
+    let apple_product = matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("macos" | "ios"))
         && std::env::var_os("CARGO_FEATURE_CLOUDKIT_SYNC").is_some();
+    let web_product = std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32")
+        && std::env::var_os("CARGO_FEATURE_WEB_SYNC").is_some();
+    let fei_notes = apple_product || web_product;
     if source == "assets" && fei_notes {
         for (path, file) in files.iter().filter(|(path, _)| path.starts_with("icons/")) {
             assert!(path != "icons/LICENSE-nucleo" && (!path.ends_with(".svg")

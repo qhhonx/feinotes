@@ -400,6 +400,23 @@ pub trait TitleBarExt: InteractiveElement + Sized {
 impl<E: InteractiveElement> TitleBarExt for E {}
 
 pub(crate) const WINDOW_CONTROLS_W: f32 = if cfg!(any(target_os = "windows", target_os = "linux")) { 163. } else { 0. };
+/// The Web library reflows by CSS-pixel width, independent of the host device.
+pub(crate) const WEB_COMPACT_WIDTH: f32 = 760.;
+
+thread_local! {
+    static WEB_COMPACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn web_compact() -> bool {
+    crate::WEB_LIBRARY && WEB_COMPACT.with(|compact| compact.get())
+}
+
+pub(crate) fn update_web_compact(window: &Window) {
+    if crate::WEB_LIBRARY {
+        WEB_COMPACT.with(|compact| compact.set(window.viewport_size().width < px(WEB_COMPACT_WIDTH)));
+    }
+}
+
 pub(crate) fn header_right_inset() -> f32 {
     if cfg!(any(target_os = "windows", target_os = "linux")) { WINDOW_CONTROLS_W } else { (crate::app::HEADER_H - crate::app::HEADER_ACTIONS_H) / 2. }
 }
@@ -442,6 +459,11 @@ pub fn doc_tip(text: &str, keys: Option<&str>, md: Option<&str>) -> String {
         s.push_str(crate::settings::text(m));
     }
     s
+}
+
+pub(crate) fn web_focus_button(button: Stateful<Div>) -> Stateful<Div> {
+    button.when(crate::WEB_LIBRARY, |d| d.focusable().tab_stop(true)
+        .focus_visible(|style| style.bg(Theme::fill_hover_strong())))
 }
 
 impl TipExt for Stateful<Div> {
@@ -561,14 +583,15 @@ pub fn is_cjk_punct(ch: char) -> bool {
 pub const CJK_PUNCT_FONT: &str = "PingFang SC";
 #[cfg(target_os = "windows")]
 pub const CJK_PUNCT_FONT: &str = "Microsoft YaHei";
-#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows", target_family = "wasm")))]
 pub const CJK_PUNCT_FONT: &str = "Noto Sans CJK SC";
+#[cfg(target_family = "wasm")]
+pub const CJK_PUNCT_FONT: &str = crate::theme::SYSTEM_FONT;
 
 /// `CJK_PUNCT_FONT`, unless this system was found not to have it
 /// (`fonts::check_cjk_punct`): then that text keeps its own family, as
 /// before there was one.
 pub fn cjk_punct_font() -> Option<&'static str> { crate::fonts::cjk_punct_installed().then_some(CJK_PUNCT_FONT) }
-
 /// Single-line UI text that keeps full-width punctuation at full width,
 /// with an optional colored range (search hits). Inherits the parent text
 /// style; honours `text_ellipsis()` against the final width (StyledText
@@ -891,7 +914,7 @@ pub(crate) fn grouped_toolbar_control(d: Stateful<Div>, base_radius: f32, hover:
     paint_toolbar_control(d, base_radius, hover, active, toolbar_color("toolbar.group.bg").is_some())
 }
 
-fn paint_toolbar_control(d: Stateful<Div>, base_radius: f32, hover: fn() -> Hsla, active: Option<fn() -> Hsla>, grouped: bool) -> Stateful<Div> {
+fn paint_toolbar_control<E: Styled + StatefulInteractiveElement + ParentElement + FluentBuilder>(d: E, base_radius: f32, hover: fn() -> Hsla, active: Option<fn() -> Hsla>, grouped: bool) -> E {
     let radius = px(crate::themes::interface_chrome().num_override("toolbar.button.radius").unwrap_or(base_radius));
     d.rounded(radius)
         .when_some((!grouped).then(|| toolbar_color("toolbar.button.bg")).flatten(), |d, c| d.bg(c))
@@ -908,9 +931,11 @@ pub(crate) fn toolbar_group(d: Div) -> Div {
         .when_some(toolbar_color("toolbar.group.border"), |d, c| d.child(div().absolute().inset_0().rounded(radius).border_1().border_color(c)))
 }
 
-pub(crate) fn grouped_header_icon(id: &'static str, name: &'static str) -> Stateful<Div> {
-    grouped_toolbar_control(div().id(id).no_drag().size(px(crate::app::HEADER_ACTIONS_H)).flex_none().flex().items_center().justify_center().cursor_pointer(),
-        8., Theme::fill_hover, Some(Theme::fill_pressed)).child(toolbar_icon(name, 18.))
+pub(crate) fn grouped_header_icon(id: &'static str, name: &'static str) -> crate::design::Button {
+    let grouped = toolbar_color("toolbar.group.bg").is_some();
+    let button = crate::design::Button::ghost(id).no_drag().size(px(crate::app::HEADER_ACTIONS_H)).flex_none()
+        .child(toolbar_icon(name, 18.));
+    paint_toolbar_control(button, 8., Theme::fill_hover, Some(Theme::fill_pressed), grouped)
 }
 
 pub(crate) fn toolbar_icon(name: &str, size: f32) -> Svg {
@@ -963,4 +988,221 @@ impl IntoElement for UiText {
 impl IntoElement for UiPara {
     type Element = Self;
     fn into_element(self) -> Self { self }
+}
+
+#[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"),
+    all(target_family = "wasm", feature = "web-sync")))]
+pub(crate) fn collaborator_badge_ink(color: Hsla) -> Hsla {
+    let rgb = color.to_rgb();
+    let linear = |value: f32| if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) };
+    let luminance = 0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b);
+    if luminance > 0.179 { gpui::black() } else { gpui::white() }
+}
+
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+fn web_collaborator_badge(person: &crate::browser_sync::OnlineCollaborator) -> (SharedString, SharedString, Hsla) {
+    use unicode_segmentation::UnicodeSegmentation;
+    let initials = person.name.graphemes(true).next().map(str::to_owned).unwrap_or_else(|| person.alias.to_string());
+    (person.display_name(), initials.into(), crate::browser_sync::online_color(person.alias))
+}
+
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+impl crate::app::Workspace {
+    pub(crate) fn web_presence_access(&self, route: &str, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let people = crate::browser_sync::online_collaborators(route);
+        if !crate::settings::feishu() || people.is_empty() || self.preview.is_some() { return None; }
+        let cap = if window.viewport_size().width < px(500.) { 0 } else { 2 };
+        let route = route.to_owned();
+        Some(grouped_toolbar_control(div().id("web-online-collaborators").no_drag().flex_none()
+            .min_w(px(crate::app::HEADER_ACTIONS_H)).h(px(crate::app::HEADER_ACTIONS_H))
+            .px(px(5.)).flex().items_center().justify_center().gap(px(8.)).cursor_pointer(), 8., Theme::fill_hover, Some(Theme::fill_pressed))
+            .child(self.home.track("web-online-collaborators"))
+            .when(self.web_presence_panel.as_deref() == Some(&route), |d| d.bg(Theme::fill_hover()))
+            .when(cap == 0, |d| d.child(div().size(px(7.)).rounded_full().bg(crate::editor_theme::text_color("green").unwrap_or_else(Theme::primary))))
+            .children(people.iter().take(cap).enumerate().map(|(index, person)| {
+                let (name, initials, color) = web_collaborator_badge(person);
+                div().id(("web-shared-avatar", index)).relative().size(px(32.)).rounded_full()
+                    .flex().items_center().justify_center().bg(color.opacity(0.14)).text_color(Theme::text()).text_size(px(13.)).child(initials)
+                    .child(div().absolute().right(px(-1.)).bottom(px(-1.)).size(px(8.)).rounded_full().bg(color).border_1().border_color(Theme::bg_body()))
+                    .tip(&name, None)
+            }))
+            .when(people.len() > cap, |d| d.child(div().min_w(px(32.)).h(px(32.)).px(px(4.)).rounded_full()
+                .flex().items_center().justify_center().bg(Theme::fill_hover()).text_size(px(13.))
+                .child(if cap == 0 { people.len().to_string() } else { format!("+{}", people.len() - cap) })))
+            .tip(crate::settings::tr("在线协作者", "Online collaborators"), None)
+            .on_click(cx.listener(move |w, _, _, cx| {
+                let was_open = w.web_presence_panel.take().as_deref() == Some(&route);
+                w.web_share_panel = None;
+                w.close_doc_menu(cx);
+                if !was_open { w.web_presence_panel = Some(route.clone()); }
+                cx.notify();
+            })))
+    }
+
+    pub(crate) fn render_web_presence_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::{app::View, settings::tr};
+        let route = self.web_presence_panel.clone()?;
+        let people = crate::browser_sync::online_collaborators(&route);
+        if self.view != View::Doc || self.current.as_deref() != Some(&route) || self.preview.is_some() || people.is_empty() {
+            self.web_presence_panel = None;
+            return None;
+        }
+        let anchor = self.home.anchor("web-online-collaborators")?;
+        let owner = crate::browser_shared::is_owned(&route);
+        let caption = |value: SharedString| div().text_size(px(13.)).text_color(Theme::text_caption()).child(value).truncate();
+        let room = self.entries.iter().find(|entry| entry.id == route).and_then(|entry| entry.meta.share_root.as_ref())
+            .and_then(|root| self.entries.iter().find(|entry| entry.id == *root));
+        let access = if crate::browser_shared::can_edit(&route) { tr("可编辑", "Can edit") } else { tr("只读", "Read-only") };
+        let members = route.clone();
+        let mut content = div().flex().flex_col().p(px(14.)).gap(px(8.))
+            .child(div().flex().items_center().gap(px(8.))
+                .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(tr("在线协作者", "Online collaborators")))
+                .child(div().px(px(5.)).rounded(px(4.)).bg(Theme::fill_hover()).text_size(px(12.)).child(people.len().to_string())))
+            .children(room.map(|entry| caption(crate::model::display_title(&entry.title).into())))
+            .child(caption(access.into()))
+            .children(people.iter().map(|person| {
+                let (name, initials, color) = web_collaborator_badge(person);
+                div().flex().items_center().gap(px(9.))
+                    .child(div().size(px(30.)).rounded_full().flex_none().flex().items_center().justify_center().bg(color.opacity(0.14)).child(initials))
+                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    .child(div().flex_none().text_size(px(12.)).text_color(Theme::text_caption()).child(tr("在线", "Online")))
+            }))
+            .child(div().h(px(1.)).bg(Theme::line_divider()))
+            .child(crate::settings::button("web-presence-members", if owner { tr("成员与权限…", "Members and access…") }
+                else { tr("查看共享权限…", "View sharing access…") }).on_click(cx.listener(move |w, _, _, cx| {
+                    w.web_presence_panel = None; cx.notify(); crate::browser_sync::show_share_members(&members);
+                })));
+        if crate::browser_sync::can_leave_share(&route) {
+            content = content.child(crate::settings::button("web-presence-leave", tr("离开共享…", "Leave share…"))
+                .on_click(cx.listener(move |w, _, _, cx| {
+                    w.web_presence_panel = None; cx.notify(); crate::browser_sync::confirm_leave_share(&route);
+                })));
+        }
+        Some(deferred(anchored().anchor(Anchor::TopRight).position(point(anchor.right(), anchor.bottom() + px(4.)))
+            .snap_to_window_with_margin(px(8.)).child(crate::design::Popover::new("web-presence-panel")
+                .w((window.viewport_size().width - px(16.)).min(px(if crate::settings::feishu() { 340. } else { 300. })))
+                .max_h((window.viewport_size().height - anchor.bottom() - px(12.)).max(px(100.)))
+                .overflow_y_scroll().child(content).on_mouse_down_out(cx.listener(move |w, event: &MouseDownEvent, _, cx| {
+                    if !anchor.contains(&event.position) { w.web_presence_panel = None; cx.notify(); }
+                })))).with_priority(2).into_any_element())
+    }
+
+    pub(crate) fn web_shared_access(&self, id: &'static str, route: String, window: &Window, save_failed: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let feishu = crate::settings::feishu();
+        let label = crate::settings::tr("已共享", "Shared");
+        let open = self.web_share_panel.as_ref().is_some_and(|(open, _)| open == &route);
+        let button = div().id(id).no_drag().h(px(crate::app::HEADER_ACTIONS_H)).min_w(px(crate::app::HEADER_ACTIONS_H))
+            .flex_none().flex().items_center().justify_center().gap(px(5.)).cursor_pointer();
+        let button = if feishu {
+            use crate::feishu_theme::ud;
+            button.rounded(px(6.)).bg(rgb(if open { ud::B700 } else { ud::B600 })).text_color(white())
+                .text_size(px(14.)).font_weight(FontWeight::NORMAL).line_height(px(20.))
+                .hover(|s| s.bg(rgb(ud::B700))).active(|s| s.bg(rgb(ud::B800)))
+                .child(icon("shared-document", 16., white()))
+                .when(self.header_action_labels(window), |d| d.px(px(10.)).whitespace_nowrap().child(label))
+        } else {
+            grouped_toolbar_control(button, 8., Theme::fill_hover, Some(Theme::fill_pressed))
+                .when(open, |d| d.bg(Theme::fill_hover()))
+                .child(icon("shared-document", 20., toolbar_color("toolbar.button.color").unwrap_or_else(Theme::icon)))
+        };
+        button
+            .child(self.home.track(id))
+            .when(save_failed, |d| {
+                // Approved Mac badge colors for the two built-in themes.
+                let (fill, ink): (Hsla, Hsla) = match (feishu, crate::theme::dark()) {
+                    (true, false) => (rgb(0x9a4a00).into(), white()),
+                    (false, false) => (rgb(0xa3412b).into(), white()),
+                    (true, true) => (rgb(0xf4b56b).into(), rgb(0x241813).into()),
+                    (false, true) => (rgb(0xf1a184).into(), rgb(0x241813).into()),
+                };
+                d.relative().child(div().absolute().right(px(1.)).top(px(1.)).size(px(14.)).rounded_full()
+                    .bg(fill).text_color(ink).text_size(px(10.)).line_height(px(11.)).font_weight(FontWeight::BOLD)
+                    .border_1().border_color(Theme::bg_body()).flex().items_center().justify_center().child("!"))
+            })
+            .tip(if save_failed { crate::settings::tr("保存需要处理", "Saving needs attention") }
+                else { crate::settings::tr("成员、权限与同步状态", "Members, access and sync status") }, None)
+            .on_click(cx.listener(move |w, _, _, cx| {
+                let open = w.web_share_panel.take().is_some_and(|(open, _)| open == route);
+                w.web_presence_panel = None;
+                w.close_doc_menu(cx);
+                if !open { w.web_share_panel = Some((route.clone(), false)); }
+                cx.notify();
+            }))
+    }
+
+    pub(crate) fn render_web_share_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::{app::{SaveStatus, View}, settings::tr};
+        let (route, sync) = self.web_share_panel.clone()?;
+        let (current, key) = match self.view {
+            View::Doc => (self.current.as_deref(), "web-member-toolbar"),
+            View::Folder => (self.folder_current.as_deref(), "web-folder-members"),
+            _ => (None, ""),
+        };
+        if current != Some(route.as_str()) || crate::browser_shared::meta(&route).is_none() {
+            self.web_share_panel = None;
+            return None;
+        }
+        let anchor = self.home.anchor(key)?;
+        let owner = crate::browser_shared::is_owned(&route);
+        let failed = self.view == View::Doc && matches!(self.status, SaveStatus::Failed(_));
+        let caption = |text: SharedString| div().text_size(px(13.)).line_height(px(20.)).text_color(Theme::text_caption()).child(text);
+        let action = crate::settings::button;
+        let heading = if sync { tr("同步状态", "Sync status") } else if owner { tr("成员与权限", "Members and access") }
+            else { tr("共享权限", "Sharing access") };
+        let mut body = div().flex().flex_col().p(px(14.)).gap(px(8.))
+            .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(heading));
+        if let Some(entry) = self.entries.iter().find(|entry| entry.id == route) {
+            body = body.child(caption(crate::model::display_title(&entry.title).into()).truncate());
+        }
+        if sync {
+            let detail = if failed { tr("本地保存失败，请返回文档重试。", "Local save failed. Return to the document to retry.") }
+                else if !crate::browser_sync::cloud_online() { tr("当前离线。", "Offline.") }
+                else if crate::browser_shared::can_edit(&route) { tr("改动保存在此浏览器。", "Changes are saved in this browser.") }
+                else { tr("当前显示已读取的共享内容。", "Showing the shared content that was loaded.") };
+            body = body.child(caption(detail.into()).when(failed, |d| d.text_color(Theme::danger())))
+                .when(crate::browser_sync::restored_library().is_none(), |d| d.child(
+                    action("web-share-icloud-settings", tr("查看 iCloud 设置", "View iCloud Settings"))
+                        .on_click(cx.listener(move |w, _, _, cx| {
+                            w.web_share_panel = None;
+                            w.open_settings(crate::settings::Page::Cloud, cx);
+                            if w.view == View::Settings { w.web_settings_share_return = Some(route.clone()); }
+                        }))))
+                .child(action("web-share-status-back", tr("返回", "Back")).on_click(cx.listener(|w, _, _, cx| {
+                    if let Some((_, sync)) = &mut w.web_share_panel { *sync = false; }
+                    cx.notify();
+                })));
+        } else {
+            let members = route.clone();
+            let online = crate::browser_sync::online_collaborators(&route);
+            body = body.child(caption(if owner { tr("所有者 · 你", "Owner · You").into() } else { tr("与你共享", "Shared with you").into() }))
+                .when(!crate::settings::feishu() && !online.is_empty(), |d| d
+                    .child(caption(tr("在线协作者", "Online collaborators").into()))
+                    .children(online.iter().take(5).map(|person| caption(person.display_name()))))
+                .child(div().h(px(1.)).bg(Theme::line_divider()))
+                .child(action("web-share-open-members", if owner { tr("成员与权限…", "Members and access…") } else { tr("查看共享权限…", "View sharing access…") })
+                    .on_click(cx.listener(move |w, _, _, cx| {
+                        w.web_share_panel = None; cx.notify(); crate::browser_sync::show_share_members(&members);
+                    })))
+                .child(action("web-share-open-status", tr("同步状态", "Sync status"))
+                    .when(failed, |d| d.child(div().ml(px(6.)).text_color(Theme::danger()).child(tr("需处理", "Needs attention"))))
+                    .on_click(cx.listener(|w, _, _, cx| {
+                        if let Some((_, sync)) = &mut w.web_share_panel { *sync = true; }
+                        cx.notify();
+                    })));
+            if crate::browser_sync::can_leave_share(&route) {
+                body = body.child(div().h(px(1.)).bg(Theme::line_divider()))
+                    .child(action("web-share-open-leave", tr("离开共享…", "Leave share…"))
+                        .on_click(cx.listener(move |w, _, _, cx| {
+                            w.web_share_panel = None; cx.notify(); crate::browser_sync::confirm_leave_share(&route);
+                        })));
+            }
+        }
+        Some(deferred(anchored().anchor(Anchor::TopRight).position(point(anchor.right(), anchor.bottom() + px(4.)))
+            .snap_to_window_with_margin(px(8.)).child(crate::design::Popover::new("web-share-panel")
+                .w((window.viewport_size().width - px(16.)).min(px(if crate::settings::feishu() { 340. } else { 300. })))
+                .max_h((window.viewport_size().height - anchor.bottom() - px(12.)).max(px(100.)))
+                .overflow_y_scroll().child(body).on_mouse_down_out(cx.listener(move |w, event: &MouseDownEvent, _, cx| {
+                    if !anchor.contains(&event.position) { w.web_share_panel = None; cx.notify(); }
+                })))).with_priority(2).into_any_element())
+    }
 }

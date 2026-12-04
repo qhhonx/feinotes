@@ -161,46 +161,23 @@ impl Store {
 
     #[cfg(feature = "sqlite-store")]
     fn place_shared_item(&mut self, root: &str, id: &str, parent: &str, before: Option<&str>) -> Result<()> {
-        use crate::board::fractional_index::{generate_key_between, generate_n_keys_between};
-
         let mut ancestor = parent;
         while ancestor != root {
             ancestor = self.index.get(ancestor).and_then(|meta| meta.parent.as_deref())
                 .ok_or_else(|| anyhow::anyhow!("Target is outside the shared folder"))?;
         }
-        if before == Some(id) { return Ok(()); }
-        let mut siblings: Vec<_> = self.index.iter().filter(|(key, meta)| key.as_str() != id && meta.parent.as_deref() == Some(parent))
-            .map(|(key, meta)| (meta.shared_place(key).into_owned(), key.clone())).collect();
-        siblings.sort_unstable();
-        let position = match before {
-            Some(anchor) => siblings.iter().position(|(_, key)| key == anchor)
-                .ok_or_else(|| anyhow::anyhow!("目标位置已改变，请重试 / The folder changed. Try again"))?,
-            None => siblings.len(),
-        };
-        let moved = self.index[id].parent.as_deref() != Some(parent);
-        let relative = |index: usize| siblings.get(index).map(|(rank, _)| rank.as_str());
-        let left = position.checked_sub(1).and_then(relative);
-        let right = relative(position);
-        let current = (self.index[id].shared_place(id).into_owned(), id.to_owned());
-        if !moved && siblings.partition_point(|sibling| sibling < &current) == position { return Ok(()); }
+        let siblings = || self.index.iter().filter(|(key, meta)| key.as_str() != id && meta.parent.as_deref() == Some(parent))
+            .map(|(key, meta)| (key.as_str(), meta));
+        let source = &self.index[id];
+        let moved = source.parent.as_deref() != Some(parent);
+        let ranks = shared_folder_rank_changes(id, source, siblings(), before, moved)?;
+        if ranks.is_empty() { return Ok(()); }
+        let append = siblings().map(|(_, meta)| meta.order).fold(source.order, u64::max).saturating_add(1);
         let previous = self.index.clone();
-        if let (Some(left), Some(right)) = (left, right) && left == right {
-            // Concurrent inserts can select the same key. Space only the tied rows.
-            let first = siblings.partition_point(|(rank, _)| rank.as_str() < left);
-            let last = siblings.partition_point(|(rank, _)| rank.as_str() <= right);
-            let ranks = generate_n_keys_between(first.checked_sub(1).and_then(relative), relative(last), last - first + 1)
-                .map_err(anyhow::Error::msg)?;
-            let mut keys: Vec<_> = siblings[first..last].iter().map(|(_, key)| key.as_str()).collect();
-            keys.insert(position - first, id);
-            for (key, rank) in keys.into_iter().zip(ranks) { self.index.get_mut(key).unwrap().shared_order = Some(rank); }
-        } else {
-            self.index.get_mut(id).unwrap().shared_order = Some(generate_key_between(left, right).map_err(anyhow::Error::msg)?);
-        }
+        for (key, rank) in ranks { self.index.get_mut(&key).unwrap().shared_order = Some(rank); }
         if moved {
             // Keep the legacy location different even if two moves leave and
             // return to the same folder before the journal takes a snapshot.
-            let append = siblings.iter().map(|(_, key)| self.index[key].order)
-                .fold(self.index[id].order, u64::max).saturating_add(1);
             let meta = self.index.get_mut(id).unwrap();
             meta.parent = Some(parent.to_owned());
             meta.order = append;
@@ -210,4 +187,36 @@ impl Store {
         self.record_tree_changes(&previous);
         Ok(())
     }
+}
+
+/// Fractional ranks for placing one shared item among its destination siblings.
+/// The caller verifies permissions and applies the returned ranks atomically.
+pub fn shared_folder_rank_changes<'a>(id: &'a str, source: &Meta, siblings: impl Iterator<Item = (&'a str, &'a Meta)>,
+    before: Option<&str>, moved: bool) -> Result<Vec<(String, String)>> {
+    use crate::board::fractional_index::{generate_key_between, generate_n_keys_between};
+
+    if before == Some(id) { return Ok(vec![]); }
+    let mut siblings: Vec<_> = siblings.map(|(key, meta)| (meta.shared_place(key).into_owned(), key)).collect();
+    siblings.sort_unstable();
+    let position = match before {
+        Some(anchor) => siblings.iter().position(|(_, key)| *key == anchor)
+            .ok_or_else(|| anyhow::anyhow!("目标位置已改变，请重试 / The folder changed. Try again"))?,
+        None => siblings.len(),
+    };
+    let current = (source.shared_place(id).into_owned(), id);
+    if !moved && siblings.partition_point(|sibling| sibling < &current) == position { return Ok(vec![]); }
+    let relative = |index: usize| siblings.get(index).map(|(rank, _)| rank.as_str());
+    let left = position.checked_sub(1).and_then(relative);
+    let right = relative(position);
+    if let (Some(left), Some(right)) = (left, right) && left == right {
+        // Concurrent inserts can select the same key. Space only the tied rows.
+        let first = siblings.partition_point(|(rank, _)| rank.as_str() < left);
+        let last = siblings.partition_point(|(rank, _)| rank.as_str() <= right);
+        let ranks = generate_n_keys_between(first.checked_sub(1).and_then(relative), relative(last), last - first + 1)
+            .map_err(anyhow::Error::msg)?;
+        let mut keys: Vec<_> = siblings[first..last].iter().map(|(_, key)| *key).collect();
+        keys.insert(position - first, id);
+        return Ok(keys.into_iter().map(str::to_owned).zip(ranks).collect());
+    }
+    Ok(vec![(id.to_owned(), generate_key_between(left, right).map_err(anyhow::Error::msg)?)])
 }

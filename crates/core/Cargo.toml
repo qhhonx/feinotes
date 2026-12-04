@@ -30,6 +30,7 @@ sha1_smol = "1.0"
 url = "2.5"
 
 [features]
+sync-model = []
 sqlite-store = []
 
 # Use the same SQLite binding for the product library and standalone table files.

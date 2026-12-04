@@ -97,7 +97,14 @@ impl Editor {
         }
         if *l.docs != docs {
             let titles = docs.iter().map(|d| (d.id.clone(), (d.title.clone(), d.icon.clone()))).collect();
-            super::text::DOC_TITLES.with(|t| *t.borrow_mut() = titles);
+            super::text::DOC_TITLES.with(|t| {
+                let mut t = t.borrow_mut();
+                *t = titles;
+                #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                if let Some((prefix, _)) = self.web_shared_route.as_deref().and_then(|route| route.rsplit_once(':')) {
+                    t.extend(docs.iter().map(|d| (format!("{prefix}:{}", d.id), (d.title.clone(), d.icon.clone()))));
+                }
+            });
             l.docs = Rc::new(docs);
             l.generation += 1;
         }
@@ -110,7 +117,15 @@ impl Editor {
     pub(super) fn doc_refs(&mut self) -> &[String] {
         if self.links.refs.0 != Some(self.core.generation) {
             let mut seen = HashSet::new();
-            let refs = self.core.doc.doc_links().into_iter().map(|l| l.target).filter(|t| seen.insert(t.clone())).collect();
+            let refs = self.core.doc.doc_links().into_iter().map(|link| {
+                #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                if let Some(route) = self.web_shared_route.as_deref() {
+                    if let Some(id) = crate::browser_shared::link_id(route, &link.target) {
+                        return id.to_owned();
+                    }
+                }
+                link.target
+            }).filter(|target| seen.insert(target.clone())).collect();
             self.links.refs = (Some(self.core.generation), refs);
         }
         &self.links.refs.1

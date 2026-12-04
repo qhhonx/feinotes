@@ -24,7 +24,7 @@ pub(super) struct R<'a> {
     pub focused: bool,
     pub selected: Rc<HashSet<BlockId>>,
     pub targets: RefCell<Vec<BlockId>>,
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
     pub cursor_texts: RefCell<Vec<BlockId>>,
     /// A block whose children are list rows of their own (not drawn inside it).
     pub flat: Option<BlockId>,
@@ -309,7 +309,7 @@ impl R<'_> {
         let sel = core.sel;
         spec.link_underline = !bm && self.focused && sel.head.block == id;
         let selection = if bm || sel.is_collapsed() { None } else { core.range_in(id, &self.units) };
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
         if !self.ghost && !self.ed.remote_selections.is_empty() { self.cursor_texts.borrow_mut().push(id); }
         let caret_here = !bm && core.cell_sel.is_none() && sel.head.block == id && sel.is_collapsed();
         RichTextElement {
@@ -321,14 +321,19 @@ impl R<'_> {
             placeholder_color: None,
             placeholder_dx: 0.,
             selection,
-            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"),
+                all(target_family = "wasm", feature = "web-sync")))]
             remote: if self.ghost { vec![] } else {
                 self.ed.remote_selections.iter().filter_map(|device| {
                     let sel = device.selection;
                     let range = if sel.is_collapsed() { None } else { core.range_for(sel, id, &self.units) };
                     let caret = (sel.head.block == id).then_some(sel.head.offset);
                     if range.is_none() && caret.is_none() { return None; }
-                    Some(super::text::RemoteMark { range, caret, color: device.collaborator.color(), local_here: caret_here && self.editing_caret() && caret == Some(core.sel.head.offset) })
+                    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+                    let color = device.collaborator.color();
+                    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                    let color = crate::browser_sync::online_color(device.alias);
+                    Some(super::text::RemoteMark { range, caret, color, local_here: caret_here && self.editing_caret() && caret == Some(core.sel.head.offset) })
                 }).collect()
             },
             caret: caret_here.then_some(sel.head.offset),
@@ -1541,7 +1546,7 @@ impl Editor {
             focused: self.frame.focused,
             selected: self.frame.selected.clone(),
             targets: RefCell::new(vec![]),
-            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
             cursor_texts: RefCell::default(),
             flat: None,
             cache: self.cache.clone(),
@@ -1549,7 +1554,7 @@ impl Editor {
             ghost: false,
         };
         let mut cover = None;
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
         let mut margin_owner = (TITLE, TITLE);
         let content = match item {
             Item::Header => {
@@ -1565,7 +1570,9 @@ impl Editor {
                 div()
                     .relative()
                     .group("doc-header")
-                    .pt(px(if cfg!(target_os = "ios") { (f32::from(window.viewport_size().height) - spec.line_height - 8.).clamp(0.,32.) } else { theme::style().num("page.top").max(32.) }))
+                    .pt(px(if crate::ui::web_compact() { 18. }
+                        else if cfg!(target_os = "ios") { (f32::from(window.viewport_size().height) - spec.line_height - 8.).clamp(0.,32.) }
+                        else { theme::style().num("page.top").max(32.) }))
                     .pb(px(theme::title_gap_for(theme::style())))
                     .children(self.header_entries(cx))
                     .children(self.author_legend())
@@ -1612,7 +1619,7 @@ impl Editor {
                 let root_ix = path[0];
                 let root = self.core.doc.blocks[root_ix].id;
                 let last_row = !matches!(self.items.get(ix + 1), Some(Item::Block { path: next, .. }) if next.first() == Some(&root_ix));
-                #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+                #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
                 { margin_owner = (root, b.id); }
                 let author_margin = self.author_margin(root, b.id, depth == 0, last_row, gap, cx);
                 // 版本历史 显示改动: this block is new or was rewritten here.
@@ -1663,7 +1670,7 @@ impl Editor {
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_click_below))
                 .into_any_element(),
         };
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
         let content = match self.cursor_margin(margin_owner, r.cursor_texts.into_inner(), cx) {
             Some(margin) => div().relative().child(content).child(margin).into_any_element(),
             None => content,
@@ -2268,7 +2275,7 @@ impl Render for Editor {
         #[cfg(target_os = "ios")]
         { self.publish_native_find(cx); self.publish_native_comments(window, cx); }
         self.refresh_comment_groups();
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         // A board open over the whole window covers the note: only the board
         // renders (the note would otherwise be laid out again on every frame
         // the board draws, and its keys and pointer handlers sit under it).

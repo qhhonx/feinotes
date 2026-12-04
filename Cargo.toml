@@ -20,6 +20,7 @@ devtools = ["embed-xiaolai"]
 # screenshots never depend on the network; off in shipped builds.
 embed-xiaolai = []
 datatable = []
+web-sync = ["fdl_core/sync-model", "dep:loro", "dep:sha2"]
 cloudkit-restore = []
 cloudkit-sync = ["cloudkit-restore", "dep:async-channel", "dep:flate2", "dep:loro", "dep:rusqlite", "fdl_core/sqlite-store"]
 
@@ -82,6 +83,9 @@ wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = ["Window", "Navigator", "Location", "Document", "Element", "Request", "Response", "Url", "UrlSearchParams"] }
 js-sys = "0.3"
 wasm-bindgen-futures = "0.4"
+console_error_panic_hook = "0.1"
+loro = { version = "1.18.0", default-features = false, optional = true }
+sha2 = { version = "0.10.9", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.24"

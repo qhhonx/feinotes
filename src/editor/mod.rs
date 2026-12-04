@@ -15,7 +15,7 @@ pub use fdl_core::editor::core;
 mod drag;
 pub mod emoji;
 mod emoji_picker;
-mod file;
+pub(crate) mod file;
 mod comments;
 mod find;
 #[cfg(target_os = "ios")]

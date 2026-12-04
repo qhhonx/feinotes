@@ -18,7 +18,13 @@ The PolyForm license applies to these Fei Notes files in this release:
 - `src/settings/sync_status.rs`, `src/editor/comments.rs`, `packaging/ios/Comments.swift`
 - `src/handoff.rs`, `packaging/macos/DocumentHandoff.swift`
 - `packaging/macos/CloudRestore.swift`, `CloudSync.swift`, `CloudShare.swift`, `CloudTrial.swift`, `CloudSubscription.swift`, `CloudSubscriptionSheet.swift`, `TestFlightInstall.swift`
+- `packaging/web/www/object-link.js`, `website/o/entry.js`
+- `src/web_conflict.rs`, `src/web_legacy.rs`, `src/web_share_move.rs`
+- `packaging/macos/CloudRestore.swift`, `CloudSync.swift`, `CloudShare.swift`, `CloudTrial.swift`, `CloudSubscription.swift`, `TestFlightInstall.swift`
 - `packaging/macos/apple-release.py`, `run-apple-release.sh`, `test-apple-release.py`, `build-cloud-app.sh`, `build-upstream-preview.py`, `brand-app.sh`, `test-testflight-install.sh`
+- `packaging/web/www/backup-export.js`, `packaging/web/www/shared-presence.js`
+- `packaging/web/www/shared-write.js`, `packaging/web/tests/shared-write.test.mjs`
+- `website/w/apple-upload-ticket.js`, `website/w/release-access.js`, `services/asset-upload/worker.mjs`, `packaging/web/tests/asset-upload-relay.test.mjs`
 - `scripts/check-cloud-sync.sh`, `scripts/fei-release-licenses.py`
 - `website/w/apple-upload-ticket.js`, `website/w/release-access.js`, `services/asset-upload/worker.mjs`
 - `.github/workflows/fei-apple-release.yml`, `.github/workflows/fei-website.yml`, `.github/workflows/fei-beta-status.yml`

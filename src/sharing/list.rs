@@ -139,7 +139,7 @@ impl Workspace {
             .child(row("shared-child-star", if starred { "star-off" } else { "star" }, star_label(starred))
                 .on_click(cx.listener(move |w, _, _, cx| { w.toggle_shared_child_organization(&star, false, cx); })))
             .child(MenuSeparator::new())
-            .child(self.row_download_item("shared-child-download", export_title, menu.sub, cx))
+            .child(self.row_download_item(MenuItem::new("shared-child-download").icon("export").label(export_title), menu.sub, cx))
             .when(writable, |d| d.child(row("shared-child-rename", "square-pen", tr("重命名", "Rename"))
                 .on_click(cx.listener(move |w, _, window, cx| {
                     let section = rename.section;
@@ -264,8 +264,8 @@ impl Workspace {
             .child(row("shared-row-star", if entry.meta.starred > 0 { "star-off" } else { "star" }, star_label(entry.meta.starred > 0))
                 .on_click(cx.listener(move |w, _, _, cx| w.toggle_shared_organization(&star, false, cx))))
             .child(MenuSeparator::new())
-            .when(!folder, |d| d.child(self.row_download_item("shared-row-download",
-                crate::docmenu::export_title(entry.meta.kind == crate::store::DocKind::Board), menu.sub, cx))
+            .when(!folder, |d| d.child(self.row_download_item(MenuItem::new("shared-row-download").icon("export")
+                .label(crate::docmenu::export_title(entry.meta.kind == crate::store::DocKind::Board)), menu.sub, cx))
                 .children(rename).child(MenuSeparator::new()))
             .child(row("shared-row-manage", "shared-document", if owner { tr("成员与权限…", "Members and access…") } else { tr("查看共享权限…", "View sharing access…") })
                 .on_click(cx.listener(move |w, _, window, cx| w.open_row_sharing_access(manage.clone(), window, cx))))

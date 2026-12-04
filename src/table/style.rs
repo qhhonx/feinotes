@@ -4,7 +4,7 @@
 //! 飞书 多维表格's (docs/design/feishu-research/REPORT.md).
 
 pub use crate::design::icon;
-use crate::design::{Button, ButtonSize, Checkbox, Field, FieldSize, Label, MenuItem, MenuLabel, MenuSeparator, Segment, Segmented, Switch, Badge, chip, color, geo, shadow};
+use crate::design::{Button, Checkbox, Field, FieldSize, Label, MenuItem, MenuLabel, MenuSeparator, Segment, Segmented, Switch, Badge, chip, color, geo, shadow};
 use crate::table::FieldType;
 use fdl_core::table::RowHeight;
 use gpui::prelude::FluentBuilder;
@@ -134,7 +134,7 @@ pub fn tag(name: &str, slot: u8) -> Badge {
 }
 
 /// A small square tool: a glyph on a ghost button (`icon-xs`, 24).
-pub fn mini_btn(id: impl Into<ElementId>, glyph: &str) -> Button { Button::ghost(id).icon(glyph.to_string()).sized(ButtonSize::Xs) }
+pub fn mini_btn(id: impl Into<ElementId>, glyph: &str) -> Button { Button::ghost(id).icon(glyph.to_string()).sized(crate::design::ButtonSize::Xs) }
 
 /// A 人员 chip: initial in a circle, then the name, on a `secondary` pill.
 pub fn person(name: &str, slot: u8) -> Div {

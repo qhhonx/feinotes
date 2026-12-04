@@ -219,6 +219,7 @@ const GROUPS: [(&str, &str); 5] = [("应用与窗口", "App & windows"), ("文�
 fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
     Some(match name.rsplit("::").next().unwrap_or(name) {
         "NewDoc" => (0, "新建文档", "New document"),
+        "QuickNew" if crate::WEB_LIBRARY => return None,
         "QuickNew" => (0, "新建文档窗口", "New document window"),
         "CloseWindow" if cfg!(target_os = "ios") => (0, "返回上一级", "Go back"),
         "CloseWindow" => (0, "关闭窗口", "Close window"),

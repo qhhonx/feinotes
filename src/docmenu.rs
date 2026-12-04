@@ -1,8 +1,12 @@
 //! The header "…" menu: page width, find & replace, move, pin, star,
 //! 新建子文档, duplicate, 下载为 PDF / Markdown, 复制为 Markdown, 打印, document info,
-//! 阅读模式, 显示引用列表 and 窗口保持在最前 switches, delete.
+//! 阅读模式 and 显示引用列表 switches, delete.
+
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+use crate::theme::Theme;
 
 use crate::app::Workspace;
+#[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
 use crate::settings::display_title;
 use crate::store::PageWidth;
 use crate::design::{MenuItem, MenuSeparator, Popover, Switch, menu};
@@ -16,16 +20,13 @@ pub enum DocSub {
     Download,
 }
 
-const MENU_W: f32 = 200.;
-/// The menu's padding; a row's and a separator's heights (`design::menu`).
-const ROW_H: f32 = menu::ROW_H;
-const DIV_H: f32 = menu::SEP_H;
-const PAD: f32 = menu::PAD;
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+mod items;
 
-/// Offset of item `k`'s row from the menu's top with `dividers` divider rows above it.
-fn item_top(k: usize, dividers: usize) -> f32 {
-    PAD + ROW_H * k as f32 + DIV_H * dividers as f32
-}
+const MENU_W: f32 = 200.;
+/// Gap between the "…" button and the menu.
+const MENU_GAP: f32 = 6.;
+const PAD: f32 = menu::PAD;
 
 /// A row; one whose submenu is open stays lit (`open`).
 fn menu_item(id: &'static str, ic: &'static str, label: impl Into<SharedString>, sub: bool, open: bool) -> MenuItem {
@@ -65,6 +66,8 @@ impl Workspace {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if self.library_switching || self.is_shared() && (crate::cloud_sync::shared::editing_paused(&self.store, cx)
             || !self.sharing_access(cx).is_some_and(crate::cloud_sync::shared::Access::can_write)) { return false; }
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if self.current.as_ref().zip(self.editor.as_ref()).is_none_or(|(id, ed)| !crate::browser_sync::can_edit(id, &ed.read(cx).core.doc)) { return false; }
         true
     }
 
@@ -83,7 +86,8 @@ impl Workspace {
         self.close_doc_menu(cx);
     }
 
-    fn close_doc_menu(&mut self, cx: &mut Context<Self>) {
+
+    pub(crate) fn close_doc_menu(&mut self, cx: &mut Context<Self>) {
         self.doc_menu = false;
         self.doc_sub = None;
         cx.notify();
@@ -91,10 +95,17 @@ impl Workspace {
 
     pub fn set_page_width(&mut self, width: PageWidth, cx: &mut Context<Self>) {
         let Some(id) = self.current.clone() else { return };
+        let shared = crate::web_shared_route(&id);
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if shared && crate::browser_sync::writable()
+            && let Err(error) = crate::browser_sync::set_shared_page_width(&id, width) {
+            self.show_toast_kind(crate::ui::ToastKind::Error, &error.to_string(), cx);
+            return;
+        }
         if let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == id) {
             e.meta.width = width;
         }
-        let _ = self.store.set_width(&id, width);
+        if !shared { let _ = self.store.set_width(&id, width); }
         if let Some(ed) = &self.editor {
             ed.update(cx, |e, cx| {
                 e.page_width = width;
@@ -115,6 +126,15 @@ impl Workspace {
 
     /// 创建副本: "<标题> 副本", opened right away.
     pub fn duplicate_doc(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        {
+            if let Some(copies) = self.copy_web_entries(&[id.to_owned()], cx)
+                && let Some(copy) = copies.first()
+                && !crate::web_shared_route(id) { self.open(copy, window, cx); }
+            return;
+        }
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        {
         let file_before = self.store.track_file_changes();
         self.close_doc_menu(cx);
         self.row_menu = None;
@@ -127,10 +147,13 @@ impl Workspace {
         }
         self.remember_files(file_before, crate::settings::tr("创建副本", "Duplicate"));
         cx.notify();
+        }
     }
 
     /// Write "<标题> 副本" of `id` to the library; the caller refreshes the list.
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub(crate) fn copy_doc(&mut self, id: &str, cx: &mut Context<Self>) -> Option<String> {
+        if crate::web_shared_route(id) { return None; }
         let entry = self.entries.iter().find(|e| e.id == id);
         let row = self.row_of(id);
         let parent = self.entries.iter().find(|e| e.id == row).filter(|e| !e.meta.local()).and_then(|e| e.meta.parent.clone());
@@ -175,10 +198,14 @@ impl Workspace {
         }
     }
 
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
     pub(crate) fn recover_cloud_version(&mut self, id: String, cx: &mut Context<Self>) {
         self.close_doc_menu(cx);
-        let versions = match crate::cloud_sync::versions(self.store.root(), &id, cx) {
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        let available = crate::cloud_sync::versions(self.store.root(), &id, cx);
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let available = crate::browser_sync::cloud_versions(&id);
+        let versions = match available {
             Ok(versions) if !versions.is_empty() => versions,
             Ok(_) => {
                 self.show_toast(crate::settings::tr("暂无 iCloud 历史版本", "No iCloud versions yet"), cx);
@@ -193,8 +220,14 @@ impl Workspace {
         cx.notify();
     }
 
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
     pub(crate) fn restore_cloud_version(&mut self, id: &str, sequence: i64, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let made = {
+            if !self.flush(cx) { return; }
+            crate::browser_sync::restore_cloud_version(id, sequence)
+        };
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         let made = crate::cloud_sync::version(self.store.root(), id, sequence, cx).and_then(|(mut doc, front)| {
             let title = crate::localized_format!("{} · 恢复副本", "{} · recovered", display_title(&doc.title.text));
             doc.title = crate::model::RichText::plain(title);
@@ -245,10 +278,178 @@ impl Workspace {
         }
     }
 
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    fn render_web_doc_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        use items::{Item, Page, items};
+        use crate::settings::{text, tr};
+        let Some(entry) = self.current.as_ref().and_then(|id| self.entries.iter().find(|entry| &entry.id == id)) else { return vec![]; };
+        let editor = self.editor.as_ref().map(|ed| ed.read(cx));
+        let page = editor.map_or(Page::Doc, |ed| {
+            if ed.table_file { Page::Table } else if ed.board_file { Page::BoardFile } else if ed.board_open() { Page::Board } else { Page::Doc }
+        });
+        let shared = crate::web_shared_route(&entry.id);
+        let manageable = self.store.can_manage(&entry.id);
+        let readonly = editor.is_some_and(|ed| ed.read_only);
+        let has_editor = editor.is_some();
+        let refs_editable = crate::browser_sync::reference_target(entry).is_some();
+        let width = (page == Page::Doc && (shared || manageable)).then(|| editor.map_or(entry.meta.width, |ed| ed.page_width));
+        let show_width = width.is_some() && self.doc_sub == Some(DocSub::Width);
+        let show_download = self.doc_sub == Some(DocSub::Download);
+        let reading_toggle = !crate::settings::feishu() && self.web_can_switch_shared_mode(cx);
+        let cloud_history = !shared && page == Page::Doc && crate::browser_sync::cloud_cached()
+            && (manageable || crate::browser_sync::cloud_read_only());
+        let history = matches!(page, Page::Doc | Page::Table)
+            && if shared { !readonly && crate::browser_sync::can_use_history(&entry.id) } else { manageable };
+        let mut share_actions = if shared { self.web_share_actions(entry, false, cx) } else { vec![] };
+        let sub = |target| cx.listener(move |w, hovered: &bool, _, cx| {
+            if *hovered && w.doc_sub != target { w.doc_sub = target; cx.notify(); }
+        });
+        let action = |id, icon, label| menu_item(id, icon, label, false, false).on_hover(sub(None));
+        let mut rows: Vec<AnyElement> = vec![];
+        let mut rule = false;
+        let child = manageable && !shared && self.takes_children(&entry.id);
+        for item in items(page, child, entry.meta.folder.is_none(), false) {
+            let id = entry.id.clone();
+            let mut group = vec![];
+            match item {
+                Item::Rule => { rule = true; continue; }
+                Item::Width if width.is_some() => group.push(menu_item("dm-width", "page-width", text("页宽设置"), true, show_width)
+                    .child(self.home.track("doc-menu-width")).on_hover(sub(Some(DocSub::Width)))
+                    .on_click(cx.listener(|w, _, _, cx| { w.doc_sub = Some(DocSub::Width); cx.notify(); }))),
+                Item::Read if reading_toggle => group.push(action("dm-shared-reading", "eye-open", tr("阅读模式", "Reading mode"))
+                    .switch(self.reading()).on_click(cx.listener(|w, _, window, cx| w.set_mode(!w.reading(), window, cx)))),
+                Item::Refs if refs_editable => {
+                    let shown = !entry.meta.refs_hidden;
+                    group.push(action("dm-refs", "list", text("显示引用列表")).switch(shown)
+                        .on_click(cx.listener(move |w, _, _, cx| w.ask_refs(!shown, cx))));
+                }
+                Item::Find => group.push(action("dm-find", "text-search", if readonly { tr("查找", "Find") } else { tr("查找和替换", "Find and replace") })
+                    .on_click(cx.listener(|w, _, window, cx| w.find_in_doc(false, window, cx)))),
+                Item::Move if shared => {
+                    if !share_actions.is_empty() && std::mem::take(&mut rule) && !rows.is_empty() { rows.push(divider().into_any_element()); }
+                    rows.append(&mut share_actions);
+                    if self.can_view_block_authors(cx) {
+                        rows.push(action("dm-block-authors", "shared-document", self.block_author_action_label())
+                            .child(self.home.track("doc-menu-block-authors"))
+                            .on_click(cx.listener(|w, _, _, cx| {
+                                w.close_doc_menu(cx);
+                                w.toggle_block_authors(cx);
+                            })).into_any_element());
+                    }
+                    continue;
+                }
+                Item::Move if manageable => group.push(action("dm-move", "folder-input", text("移动到"))
+                    .on_click(cx.listener(move |w, _, window, cx| { w.close_doc_menu(cx); w.open_move(vec![id.clone()], window, cx); }))),
+                Item::Pin if manageable && !shared => {
+                    let (icon, label) = if entry.meta.pinned { ("pin-off", text("从“置顶”移除")) } else { ("pin", text("添加到“置顶”")) };
+                    group.push(action("dm-pin", icon, label).on_click(cx.listener(move |w, _, _, cx| { w.toggle_pin(&id, cx); w.close_doc_menu(cx); })));
+                }
+                Item::Star if manageable && !shared => {
+                    let (icon, label) = if entry.meta.starred > 0 { ("star-off", text("取消收藏")) } else { ("star", text("添加到收藏")) };
+                    group.push(action("dm-star", icon, label).on_click(cx.listener(move |w, _, _, cx| w.toggle_star(&id, cx))));
+                }
+                Item::Copy if manageable && !shared => group.push(action("dm-copy", "copy", text("创建副本"))
+                    .on_click(cx.listener(move |w, _, window, cx| w.duplicate_doc(&id, window, cx)))),
+                Item::Child if child => group.push(action("dm-child", "plus", tr("新建子文档", "New child page"))
+                    .on_click(cx.listener(move |w, _, window, cx| { w.close_doc_menu(cx); w.new_child(&id, window, cx); }))),
+                Item::Download if !shared || page == Page::Doc => {
+                    group.push(menu_item("dm-download", "export", text("下载为"), true, show_download)
+                        .child(self.home.track("doc-menu-download")).on_hover(sub(Some(DocSub::Download)))
+                        .on_click(cx.listener(|w, _, _, cx| { w.doc_sub = Some(DocSub::Download); cx.notify(); })));
+                    if !shared {
+                        if crate::browser_sync::cloud_connected() {
+                            let object = id.clone();
+                            group.push(action("dm-copy-object-link", "copy", tr("复制链接", "Copy Link"))
+                                .on_click(cx.listener(move |w, _, _, cx| { w.close_doc_menu(cx); crate::browser_sync::copy_object_link(&object); })));
+                        }
+                        group.push(action("dm-recovery", "export", tr("导出恢复副本", "Export recovery copy"))
+                            .on_click(cx.listener(|w, _, _, cx| { w.close_doc_menu(cx); crate::browser_sync::action("recovery"); })));
+                    }
+                }
+                Item::CopyMd if has_editor => group.push(action("dm-copy-md", "doc-md", text("复制为 Markdown"))
+                    .on_click(cx.listener(|w, _, _, cx| {
+                        w.close_doc_menu(cx);
+                        if let Some(ed) = w.editor.clone() {
+                            ed.update(cx, |ed, cx| ed.copy_markdown(cx));
+                            w.show_toast(text("已复制为 Markdown"), cx);
+                        }
+                    }))),
+                Item::Print => group.push(action("dm-print", "printer", text("打印"))
+                    .on_click(cx.listener(move |w, _, _, cx| w.print_web_document(&id, cx)))),
+                Item::Info => group.push(action("dm-info", "info", text("文档信息"))
+                    .on_click(cx.listener(|w, _, window, cx| w.open_doc_info(window, cx)))),
+                Item::History => {
+                    if history {
+                        let target = id.clone();
+                        group.push(action("dm-history", "restore", tr("版本历史", "Version history"))
+                            .on_click(cx.listener(move |w, _, window, cx| w.open_history(&target, window, cx))));
+                    }
+                    if cloud_history {
+                        group.push(action("dm-sync-history", "restore", tr("iCloud 历史版本", "iCloud Version History"))
+                            .on_click(cx.listener(move |w, _, _, cx| w.recover_cloud_version(id.clone(), cx))));
+                    }
+                }
+                Item::Delete if manageable && !shared => group.push(action("dm-delete", "bin", text("删除"))
+                    .text_color(Theme::danger()).on_click(cx.listener(move |w, _, _, cx| w.ask_delete(&id, cx)))),
+                Item::Shortcuts => group.push(action("dm-shortcuts", "keyboard", text("快捷键"))
+                    .on_click(cx.listener(|w, _, _, cx| { w.close_doc_menu(cx); w.shortcuts = true; cx.notify(); }))),
+                _ => {}
+            }
+            if item == Item::Width && self.can_set_document_theme(cx) {
+                group.push(menu_item("dm-theme", "type", tr("文档主题", "Document theme"), true, self.doc_sub == Some(DocSub::Theme))
+                    .child(self.home.track("doc-menu-theme")).on_hover(sub(Some(DocSub::Theme)))
+                    .on_click(cx.listener(|w, _, _, cx| { w.doc_sub = Some(DocSub::Theme); cx.notify(); })));
+            }
+            if group.is_empty() { continue; }
+            if std::mem::take(&mut rule) && !rows.is_empty() { rows.push(divider().into_any_element()); }
+            rows.extend(group.into_iter().map(IntoElement::into_any_element));
+        }
+
+        let scrolled = window.use_keyed_state("web-doc-menu-scroll", cx, |_, _| ScrollHandle::new()).read(cx).clone();
+        let sub_bounds = self.doc_sub_bounds.clone();
+        sub_bounds.set(None);
+        let menu_w = self.doc_menu_w.clone();
+        let record_w = menu_w.clone();
+        let menu = Popover::new("doc-menu").menu().min_w(px(MENU_W))
+            .child(canvas(move |b, _, _| record_w.set(Some(f32::from(b.size.width))), |_, _, _, _| {}).absolute().inset_0())
+            .on_mouse_down_out(cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
+                if sub_bounds.get().is_none_or(|b| !b.contains(&ev.position)) { w.close_doc_menu(cx); }
+            }))
+            .children(rows);
+        let anchor = self.more_btn_bounds.get();
+        let right = anchor.map_or(window.viewport_size().width - px(8.), |b| b.right());
+        let top = anchor.map_or(px(crate::app::HEADER_H), |b| b.bottom() + px(MENU_GAP));
+        let pos = point(right, top);
+        let mut out = vec![deferred(anchored().anchor(Anchor::TopRight).position(pos)
+            .snap_to_window_with_margin(px(menu::EDGE))
+            .child(menu.fit(crate::design::room(pos, Anchor::TopRight)).scroll(&scrolled)))
+            .with_priority(2).into_any_element()];
+        let submenu = if let Some(width) = width.filter(|_| show_width) {
+            self.home.anchor("doc-menu-width").map(|row| (row.top() - px(PAD), self.width_panel(width, cx).into_any_element()))
+        } else if self.doc_sub == Some(DocSub::Theme) && self.can_set_document_theme(cx) {
+            self.home.anchor("doc-menu-theme").map(|row| (row.top() - px(PAD), self.document_theme_panel(cx).into_any_element()))
+        } else if show_download && let Some(row) = self.home.anchor("doc-menu-download") {
+            let (markdown, xml) = (entry.id.clone(), entry.id.clone());
+            Some((row.top() - px(PAD), Popover::new("dm-download-menu").menu().min_w(px(152.))
+                .when(page == Page::Doc, |d| d.child(sub_item("dm-md", "Markdown").on_click(cx.listener(move |w, _, _, cx| w.open_export_md(&markdown, cx)))))
+                .child(sub_item("dm-xml", "DocxXML").on_click(cx.listener(move |w, _, _, cx| w.download_docxml(&xml, cx))))
+                .into_any_element()))
+        } else { None };
+        if let Some((y, panel)) = submenu {
+            let record = self.doc_sub_bounds.clone();
+            let panel = div().relative().child(panel).child(canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {}).absolute().inset_0());
+            out.push(deferred(anchored().anchor(Anchor::TopRight).position(point(right - px(menu_w.get().unwrap_or(MENU_W) + 4.), y))
+                .snap_to_window_with_margin(px(8.)).child(panel)).with_priority(2).into_any_element());
+        }
+        out
+    }
+
     pub(crate) fn render_doc_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if !self.doc_menu {
             return vec![];
         }
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if crate::WEB_LIBRARY { return self.render_web_doc_menu(window, cx); }
         let Some(id) = self.current.clone() else { return vec![] };
         let entry = self.entries.iter().find(|e| e.id == id);
         let shared = self.is_shared();
@@ -262,12 +463,8 @@ impl Workspace {
         let movable = movable || editable && self.current_room(cx).is_some_and(|room| room.scope.folder);
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         let show_share = !shared && !crate::cloud_restore::local_only() && entry.is_some_and(|entry| !entry.meta.local());
-        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
-        let show_share = false;
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         let show_local_copy = show_share && !self.is_shared() && crate::cloud_trial::available();
-        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
-        let show_local_copy = false;
         let pinned = entry.is_some_and(|e| e.meta.pinned);
         let starred = entry.is_some_and(|e| e.meta.starred > 0);
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -277,14 +474,13 @@ impl Workspace {
                 .unwrap_or((pinned,starred))
         } else { (pinned,starred) };
         let width = entry.map(|e| e.meta.width).unwrap_or_default();
+        let on_top = self.on_top;
         let refs_shown = !entry.is_some_and(|e| e.meta.refs_hidden);
         // An open board isn't the page: no page width, find in its text or
         // editor shortcuts; a standalone board file has no Markdown or
         // references either
         let (board, board_file) = self.editor.as_ref().map_or((false, false), |e| { let e = e.read(cx); (e.board_open(), e.board_file) });
         let reading = self.reading();
-        let on_top = self.on_top;
-        let allow_theme = self.can_set_document_theme(cx);
         let sub = self.doc_sub;
         let hover_sub = |s: Option<DocSub>| {
             cx.listener(move |w: &mut Workspace, hovered: &bool, _, cx| {
@@ -320,15 +516,43 @@ impl Workspace {
             }))
             .when(!board, |d| d.child(
                 menu_item("dm-width", "page-width", crate::settings::text("页宽设置"), true, sub == Some(DocSub::Width))
+                    .child(self.home.track("doc-menu-width"))
                     .on_hover(hover_sub(Some(DocSub::Width))),
-            )
-            .when(allow_theme, |d| d.child(
+            ))
+            .when(self.can_set_document_theme(cx), |d| d.child(
                 menu_item("dm-theme", "type", crate::settings::tr("文档主题", "Document theme"), true, sub == Some(DocSub::Theme))
-                    .on_hover(hover_sub(Some(DocSub::Theme)))
+                    .child(self.home.track("doc-menu-theme")).on_hover(hover_sub(Some(DocSub::Theme)))
                     .on_click(cx.listener(|w, _, _, cx| { w.doc_sub = Some(DocSub::Theme); cx.notify(); })),
             ))
-            .child(divider())
-            .child(
+            // (a board file has no reading mode or references)
+            .when(!crate::FEI_NOTES && !board_file && editable, |d| d.child(
+                menu_item("dm-read", "eye-open", crate::settings::text("阅读模式"), false, false)
+                    .switch(reading)
+                    .on_hover(hover_sub(None))
+                    .on_click(cx.listener(move |w, _, window, cx| {
+                        #[cfg(target_os = "ios")]
+                        w.close_doc_menu(cx);
+                        w.set_mode(!reading, window, cx);
+                    })),
+            ).child(
+                menu_item("dm-refs", "list", crate::settings::text("显示引用列表"), false, false)
+                    .switch(refs_shown)
+                    .on_hover(hover_sub(None))
+                    .on_click(cx.listener(move |w, _, _, cx| {
+                        #[cfg(target_os = "ios")]
+                        w.close_doc_menu(cx);
+                        w.ask_refs(!refs_shown, cx);
+                    })),
+            ))
+            .when(crate::on_top::SUPPORTED, |d| d.child(
+                menu_item("dm-on-top", crate::on_top::ICON, crate::settings::tr("窗口保持在最前", "Keep Window on Top"), false, false)
+                    .description(crate::settings::tr("窗口会一直显示在其他应用的窗口之上", "Keep this window above other apps"))
+                    .switch(self.on_top)
+                    .on_hover(hover_sub(None))
+                    .on_click(cx.listener(|w, _, window, cx| w.set_on_top(!w.on_top, window, cx))),
+            ))
+            .when(crate::on_top::SUPPORTED || !board || !board_file && editable, |d| d.child(divider()))
+            .when(!board, |d| d.child(
                 menu_item("dm-find", "text-search", if editable && !reading { crate::settings::text("查找和替换") } else { crate::settings::tr("查找", "Find") }, false, false)
                     .on_hover(hover_sub(None))
                     .on_click(cx.listener(|w, _, window, cx| w.find_in_doc(false, window, cx))),
@@ -456,6 +680,7 @@ impl Workspace {
                 menu_item("dm-download", "export",
                     if crate::FEI_NOTES { export_title(board_file) } else { crate::settings::text("下载为") },
                     true, sub == Some(DocSub::Download))
+                    .child(self.home.track("doc-menu-download"))
                     .on_hover(hover_sub(Some(DocSub::Download))),
             )
             .when(!board_file, |d| d.child(
@@ -547,22 +772,18 @@ impl Workspace {
                         cx.notify();
                     })),
             ));
-        // hung from the measured button; not yet measured: not drawn yet
-        let Some(b) = self.more_btn_bounds.get() else { return vec![] };
-        let (at, _) = crate::design::hang(b, crate::design::Align::End, None);
-        let (right, menu_top) = (at.x, at.y);
-        // the menu scrolls when the window is short: submenus level with their rows where they are now
-        let scrolled = window.use_keyed_state("doc-menu-scroll", cx, |_, _| ScrollHandle::new()).read(cx).clone();
+        let vw = window.viewport_size().width;
+        let btn = self.more_btn_bounds.get();
+        let right = btn.map_or(vw - px(120.), |b| b.right());
+        let menu_top = btn.map_or(px(60.), |b| b.bottom() + px(MENU_GAP));
         let mut out = vec![
-            deferred(anchored().anchor(Anchor::TopRight).position(point(right, menu_top)).child(menu.fit(crate::design::room(point(right, menu_top), Anchor::TopRight)).scroll(&scrolled)))
+            deferred(anchored().anchor(Anchor::TopRight).position(point(right, menu_top))
+                .child(menu.fit(crate::design::room(point(right, menu_top), Anchor::TopRight))))
                 .with_priority(2)
                 .into_any_element(),
         ];
         // Submenus open to the left, 4px from the menu, level with their item.
         let sub_at = point(right - px(self.doc_menu_w.get().unwrap_or(MENU_W) + 4.), px(0.));
-        let item_top = |k: usize, d: usize| f32::from(menu_top) + f32::from(scrolled.offset().y) + item_top(k, d);
-        let extra_rows = usize::from(allow_theme) + usize::from(show_share) + usize::from(show_local_copy) + usize::from(marker_setting.is_some());
-        let hidden_actions = usize::from(!movable || reading) + usize::from(shared && (!editable || reading));
         let record = self.doc_sub_bounds.clone();
         record.set(None);
         let recorder = move || {
@@ -570,17 +791,11 @@ impl Workspace {
             canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {}).absolute().inset_0()
         };
         // the items and dividers above a submenu's item that aren't shown
-        let hidden = if board { (2, 2) } else { (0, 0) };
         let sub_el = match sub {
-            Some(DocSub::Width) => Some((item_top(0, 0) - PAD, self.width_panel(width, cx).child(recorder()).into_any_element())),
-            Some(DocSub::Theme) if allow_theme => {
-                let panel = self.document_theme_panel(cx).child(recorder());
-                Some((item_top(1, 0) - PAD, panel.into_any_element()))
-            }
-            Some(DocSub::Theme) => None,
-            // Align the first export format with its parent row.
-            Some(DocSub::Download) => Some((
-                item_top(6 + extra_rows + usize::from(child) - hidden.0 - hidden_actions, 3 - hidden.1) - PAD,
+            Some(DocSub::Theme) => self.home.anchor("doc-menu-theme").map(|row| (row.top() - px(PAD), self.document_theme_panel(cx).child(recorder()).into_any_element())),
+            Some(DocSub::Width) => self.home.anchor("doc-menu-width").map(|row| (row.top() - px(PAD), self.width_panel(width, cx).child(recorder()).into_any_element())),
+            Some(DocSub::Download) => self.home.anchor("doc-menu-download").map(|row| (
+                row.top() - px(PAD),
                 {
                     let pdf = id.clone();
                     Popover::new("dm-download-menu")
@@ -596,7 +811,7 @@ impl Workspace {
         };
         if let Some((top, el)) = sub_el {
             out.push(
-                deferred(anchored().anchor(Anchor::TopRight).position(point(sub_at.x, px(top))).snap_to_window_with_margin(px(8.)).child(el))
+                deferred(anchored().anchor(Anchor::TopRight).position(point(sub_at.x, top)).snap_to_window_with_margin(px(8.)).child(el))
                     .with_priority(2)
                     .into_any_element(),
             );

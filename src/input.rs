@@ -597,7 +597,8 @@ impl Render for TextField {
             placeholder_color: Some(self.placeholder_color),
             placeholder_dx: 0.,
             selection: (focused && !self.sel.is_empty()).then(|| self.sel.clone()),
-            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"),
+                all(target_family = "wasm", feature = "web-sync")))]
             remote: vec![],
             caret: Some(self.cursor()),
             caret_row_end: false,

@@ -649,7 +649,7 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
     let confirmation = workspace.confirmation_text(cx).map(|(title,message,action,danger)| {
         use crate::app::Confirm;
         let (choice,choice_on) = match &workspace.confirm {
-            Some(Confirm::Refs { show:false,no_ask })=>(Some(tr("不再提示","Don’t ask again")),*no_ask),
+            Some(Confirm::Refs { show:false,no_ask,.. })=>(Some(tr("不再提示","Don’t ask again")),*no_ask),
             #[cfg(feature = "cloudkit-sync")]
             Some(Confirm::SwitchCloudLibrary { cloud:true,copy_local })=>(Some(tr("同时复制本机文档到 iCloud","Also copy local documents to iCloud")),*copy_local),
             _=>(None,false),
@@ -1005,7 +1005,7 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                                 "cancel-confirm"=>{ workspace.confirm = None; workspace.after_save = None; cx.notify(); }
                                 "confirm-option"=>{
                                     match &mut workspace.confirm {
-                                        Some(crate::app::Confirm::Refs { show:false,no_ask })=>*no_ask = !*no_ask,
+                                        Some(crate::app::Confirm::Refs { show:false,no_ask,.. })=>*no_ask = !*no_ask,
                                         #[cfg(feature = "cloudkit-sync")]
                                         Some(crate::app::Confirm::SwitchCloudLibrary { cloud:true,copy_local })=>*copy_local = !*copy_local,
                                         _=>return,

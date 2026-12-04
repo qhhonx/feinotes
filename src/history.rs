@@ -49,7 +49,9 @@ pub struct Preview {
     pub core: Core,
     pub reading: bool,
     pub name: String,
-    #[cfg(target_os = "ios")]
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    cloud_time: Option<String>,
+    #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
     scroll: ListOffset,
 }
 
@@ -96,6 +98,8 @@ fn delta_text(name: &str, delta: &HashMap<String, (usize, usize)>) -> String {
 
 impl Workspace {
     pub fn open_history(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if !crate::browser_sync::can_use_history(id) { return; }
         if !self.flush(cx) { return; }
         self.hide_block_authors(cx);
         let versions = self.store.versions(id);
@@ -145,6 +149,7 @@ impl Workspace {
     /// the editor held so 返回当前 can put it back untouched.
     pub fn preview_version(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let _ = window;
+        if self.preview.is_none() && !self.flush(cx) { return; }
         let Some(h) = self.history.as_ref() else { return };
         let id = h.id.clone();
         let marks_on = h.marks;
@@ -162,13 +167,24 @@ impl Workspace {
                 .unwrap_or_default().into_iter().collect(),
             None => HashMap::new(),
         };
+        self.show_version_preview(doc, name, marks, cx);
+        if let Some(h) = self.history.as_mut() {
+            h.selected = Some(name.to_string());
+            h.error = None;
+        }
+        cx.notify();
+    }
+
+    fn show_version_preview(&mut self, doc: fdl_core::model::Document, name: &str, marks: HashMap<BlockId, Change>, cx: &mut Context<Self>) {
         if self.preview.is_none()
             && let Some(ed) = &self.editor
         {
             let e = ed.read(cx);
             self.preview = Some(Preview {
                 core: e.core.clone(), reading: e.read_only, name: name.to_string(),
-                #[cfg(target_os = "ios")]
+                #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                cloud_time: None,
+                #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
                 scroll: e.list.logical_scroll_top(),
             });
         }
@@ -186,9 +202,25 @@ impl Workspace {
             });
         }
         if let Some(p) = self.preview.as_mut() { p.name = name.to_string() }
-        if let Some(h) = self.history.as_mut() {
-            h.selected = Some(name.to_string());
-            h.error = None;
+    }
+
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) fn showing_cloud_version(&self) -> bool {
+        self.preview.as_ref().is_some_and(|p| p.cloud_time.is_some())
+    }
+
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) fn preview_cloud_version(&mut self, id: &str, sequence: i64, time: String, cx: &mut Context<Self>) {
+        if self.view != crate::app::View::Doc || self.current.as_deref() != Some(id) || self.editor.is_none() || !self.flush(cx) { return; }
+        match crate::browser_sync::cloud_version(id, sequence) {
+            Ok(doc) => {
+                if self.history.is_some() { self.close_history(cx); }
+                self.show_version_preview(doc, &sequence.to_string(), HashMap::new(), cx);
+                if let Some(preview) = self.preview.as_mut() { preview.cloud_time = Some(time); }
+                crate::browser_sync::body_opened(id, self);
+            }
+            Err(_) => self.show_toast_kind(crate::editor_ui::ToastKind::Error,
+                crate::settings::tr("此 iCloud 版本已不可用", "This iCloud version is no longer available"), cx),
         }
         cx.notify();
     }
@@ -201,6 +233,8 @@ impl Workspace {
                 if e.table_file { e.reset_tables(); }
                 #[cfg(not(target_os = "ios"))]
                 e.receive_document(&p.core, cx);
+                #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                e.list.scroll_to(p.scroll);
                 #[cfg(target_os = "ios")]
                 {
                     e.receive_document_at(&p.core, p.core.sel, cx);
@@ -344,16 +378,19 @@ impl Workspace {
         let core = Core::new(doc.clone());
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         let result = crate::cloud_sync::save(&mut self.store, &id, &core, cx);
-        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
+        #[cfg(not(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
         let result = self.store.save(&id, &doc).map(|meta| (meta, false));
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
         if let Err(error) = result {
             self.set_history_error(crate::settings::diagnostic(&error.to_string()), cx);
             return;
         }
-        if table && let Some(p) = self.store.file_path(&id) { crate::table::reload(&p, cx); }
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        { self.web_saved_group = None; }
         self.exit_preview(cx);
         self.history = None;
         self.mark_history_drawer(false, cx);
+        if crate::DATATABLE && table && let Some(path) = self.store.file_path(&id) { crate::table::reload(&path, cx); }
         if let Some(ed) = &self.editor {
             ed.update(cx, |e, cx| { if e.table_file { e.reset_tables(); } e.receive_document(&Core::new(doc), cx) });
         }
@@ -368,6 +405,7 @@ impl Workspace {
     pub fn version_as_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_shared() { return; }
         let Some((id, name)) = self.history.as_ref().and_then(|h| h.selected.clone().map(|n| (h.id.clone(), n))) else { return };
+        if crate::web_shared_route(&id) { return; }
         let meta = self.history.as_ref().and_then(|h| h.versions.iter().find(|v| v.name == name)).map(|v| (v.label.clone(), v.ms));
         if self.is_table(&id) {
             let (label, ms) = meta.unwrap_or_default();
@@ -441,8 +479,7 @@ impl Workspace {
 
     fn finish_version_rename(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = self.version_rename.take() else { return };
-        let text = if save { r.field.read(cx).text.clone() } else { String::new() };
-        self.set_history_label(&r.name,&text,cx);
+        if save { self.set_history_label(&r.name, &r.field.read(cx).text.clone(), cx); }
         crate::gpui_compat::focus(window,&self.focus,cx);
         cx.notify();
     }
@@ -467,11 +504,29 @@ impl Workspace {
 
     /// The mode bar above the page while a snapshot is on screen.
     pub(crate) fn render_history_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if let Some(time) = self.preview.as_ref().and_then(|p| p.cloud_time.as_ref())
+            && let Some(id) = &self.current
+        {
+            let id = id.clone();
+            return Some(div().id("cloud-history-preview").flex_none().min_h(px(BANNER_H)).px(px(16.)).py(px(4.))
+                .flex().flex_wrap().items_center().gap(px(8.))
+                .bg(theme::ca(crate::theme::craft::O50, 0.6)).border_b_1().border_color(Theme::line_divider())
+                .child(div().flex_1().text_size(px(12.)).text_color(Theme::text())
+                    .child(crate::localized_format!("正在查看 iCloud 版本 · {}", "Viewing iCloud version · {}", time)))
+                .child(crate::design::Button::outline("cloud-history-choose").sized(crate::design::ButtonSize::Sm).label(crate::settings::tr("选择版本", "Choose Version"))
+                    .on_click(cx.listener(move |w, _, _, cx| w.recover_cloud_version(id.clone(), cx))))
+                .child(crate::design::Button::outline("cloud-history-back").sized(crate::design::ButtonSize::Sm).label(crate::settings::tr("返回当前", "Back to now"))
+                    .on_click(cx.listener(|w, _, _, cx| w.exit_preview(cx))))
+                .into_any_element());
+        }
         let h = self.history.as_ref()?;
         let p = self.preview.as_ref()?;
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         let writable = !self.reading() && !crate::cloud_sync::shared::editing_paused(&self.store, cx) && crate::cloud_sync::shared::access(&self.store, cx).is_none_or(|a| a.can_write());
-        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let writable = !self.reading() && crate::browser_sync::can_use_history(&h.id);
+        #[cfg(not(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
         let writable = !self.reading();
         let v = h.versions.iter().find(|v| v.name == p.name);
         let when = v.map_or_default(|v| format_time(v.ms / 1000));
@@ -592,10 +647,10 @@ impl Workspace {
                 .on_click(cx.listener(|w, _, window, cx| w.save_version_now(window, cx)))))
             .child(div().flex_1())
             // these act on the version being previewed: shown only while there is one
-            .when(has_sel, |d| d
-                .child(act("history-copy", crate::settings::tr("另存副本", "Save as copy"), Theme::text()).on_click(cx.listener(|w, _, window, cx| w.version_as_copy(window, cx))))
-                .when(writable, |d| d.child(act("history-delete", crate::settings::tr("删除", "Delete"), Theme::danger())
-                    .on_click(cx.listener(|w, _, window, cx| w.delete_selected_version(window, cx))))));
+            .when(has_sel && !crate::web_shared_route(&h.id), |d| d
+                .child(act("history-copy", crate::settings::tr("另存副本", "Save as copy"), Theme::text()).on_click(cx.listener(|w, _, window, cx| w.version_as_copy(window, cx)))))
+            .when(has_sel && writable, |d| d.child(act("history-delete", crate::settings::tr("删除", "Delete"), Theme::danger())
+                    .on_click(cx.listener(|w, _, window, cx| w.delete_selected_version(window, cx)))));
         Some(
             Popover::new("history-drawer").absolute().top(px(HEADER_H + 8.)).right(px(8.)).bottom(px(8.)).w(px(DRAWER_W))
                 .flex().flex_col().overflow_hidden()

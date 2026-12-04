@@ -42,9 +42,7 @@ pub use field::{Field, FieldSize, Label, Textarea};
 #[allow(unused_imports)]
 pub use scroll::ScrollBar;
 pub use menu::{Align, MenuItem, MenuLabel, MenuSeparator, Popover, hang, room};
-pub use toolbar::{ButtonGroup, ButtonGroupSeparator, Toggle, Toolbar};
-#[cfg(not(any(target_os = "ios", target_family = "wasm")))]
-pub use toolbar::ToggleSize;
+pub use toolbar::{ButtonGroup, ButtonGroupSeparator, Toggle, ToggleSize, Toolbar};
 
 use crate::theme::{dark, rgbaf};
 use gpui::{BoxShadow, Hsla, point, px, rgb};
@@ -101,14 +99,25 @@ pub mod color {
     pub fn primary_foreground() -> Hsla { pick(N50, N900) }
     /// Fei Notes' interface preference is independent of the open document's colors.
     pub fn interface_accent() -> Option<Hsla> {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if crate::FEI_NOTES { return Some(hex(crate::web_accent::current().fill)); }
         crate::FEI_NOTES.then(|| if crate::settings::interface_feishu() {
             hex(crate::feishu_theme::ud::B600)
         } else {
             crate::themes::interface().token("primary_500")
         })
     }
+    pub fn interface_ink() -> Option<Hsla> {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if crate::FEI_NOTES { return Some(hex(crate::web_accent::current().ink)); }
+        interface_accent()
+    }
     pub fn control_fill() -> Hsla { interface_accent().unwrap_or_else(primary) }
-    pub fn control_foreground() -> Hsla { if crate::FEI_NOTES { hex(N0) } else { primary_foreground() } }
+    pub fn control_foreground() -> Hsla {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if crate::FEI_NOTES { return hex(crate::web_accent::current().foreground); }
+        if crate::FEI_NOTES { hex(N0) } else { primary_foreground() }
+    }
     pub fn accent_tint() -> Hsla {
         interface_accent().map_or_else(secondary, |accent| alpha(accent, 0.20))
     }

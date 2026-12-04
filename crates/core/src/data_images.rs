@@ -51,7 +51,7 @@ pub fn absorb(blocks: &mut [Block], root: &Path) -> usize {
 }
 
 /// The bytes and extension of a `data:image/…;base64,…` source.
-fn inline_image(src: &str) -> Option<(Vec<u8>, &'static str)> {
+pub fn inline_image(src: &str) -> Option<(Vec<u8>, &'static str)> {
     let data = src.strip_prefix("data:image/")?;
     let (head, payload) = data.split_once(',')?;
     if !head.ends_with(";base64") {

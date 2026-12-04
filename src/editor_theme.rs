@@ -9,7 +9,20 @@ fn mobile_metric_for(style: &crate::themes::Style, key: &str, value: f32, floor:
     #[cfg(target_os = "ios")]
     { style.num_override(key).unwrap_or(value.max(floor)) * (unsafe { fei_ios_type_scale() }).clamp(0.8, 3.5) }
     #[cfg(not(target_os = "ios"))]
-    { let _ = (key,floor); crate::themes::doc_len_in(style, value) }
+    {
+        let value = if crate::ui::web_compact() {
+            // Match the default native mobile document metrics unless the theme overrides them.
+            match key {
+                "mobile.page.size" => crate::themes::doc_base_size(style),
+                "mobile.page.line" => style.num_override(key).unwrap_or(24.),
+                "mobile.title.size" => style.num_override(key).unwrap_or(26.),
+                "mobile.title.line" => style.num_override(key).unwrap_or(32.),
+                _ => value,
+            }
+        } else { value };
+        let _ = floor;
+        crate::themes::doc_len_in(style, value)
+    }
 }
 fn mobile_metric(key: &str, value: f32, floor: f32) -> f32 { mobile_metric_for(style(),key,value,floor) }
 fn page_metric(s: &crate::themes::Style, key: &str, web_key: &str) -> f32 {

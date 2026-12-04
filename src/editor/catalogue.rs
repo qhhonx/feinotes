@@ -66,6 +66,10 @@ pub fn page_layout(o: f32, max: Option<f32>, has_cat: bool, pinned: bool) -> Pag
         return PageLayout { ml, mr: margin, content: (o - ml - margin).max(1.),
             cat: CatMode::None };
     }
+    if crate::ui::web_compact() {
+        let edge = if o <= 360. { 16. } else { 20. };
+        return PageLayout { ml: edge, mr: edge, content: (o - 2. * edge).max(1.), cat: CatMode::None };
+    }
     page_layout_with_padding(o, max, has_cat, pinned, padding())
 }
 

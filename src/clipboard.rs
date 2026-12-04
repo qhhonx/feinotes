@@ -120,7 +120,7 @@ pub fn clipboard_html() -> Option<String> {
     Some(html)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", all(target_family = "wasm", feature = "web-sync"))))]
 pub fn clipboard_html() -> Option<String> {
     None
 }

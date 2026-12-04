@@ -778,14 +778,14 @@ pub fn serialize_header(doc: &Document) -> String {
     s
 }
 
-#[cfg(feature = "sqlite-store")]
+#[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
 pub fn serialize_block(block: &Block) -> String {
     let mut xml = String::new();
     write_blocks(std::slice::from_ref(block), &mut xml, 0);
     xml
 }
 
-#[cfg(feature = "sqlite-store")]
+#[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
 pub fn parse_single_block(xml: &str) -> Result<Block> {
     let columns = xml.starts_with("<column ");
     let mut blocks = if columns { parse(&format!("<grid>{xml}</grid>"))?.blocks.remove(0).children }

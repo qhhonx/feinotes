@@ -5,7 +5,8 @@
 
 use anyhow::{Context, Result, ensure};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
-use loro::{ExportMode, Frontiers, LoroDoc, VersionVector};
+use loro::{ExportMode, LoroDoc, VersionVector};
+use crate::cloud_checkpoint::{RECENT_VERSIONS, archive_frontiers};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use rusqlite::types::{Value, ValueRef};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -320,7 +321,6 @@ fn attachment_warnings(db: &Connection, id: &str, count: usize) -> Result<bool> 
     Ok(count > previous.unwrap_or(0))
 }
 
-pub(super) const RECENT_VERSIONS: i64 = 6;
 
 pub(super) fn archive(db: &Connection, id: &str, doc: &Document, front: &str, recovery: bool) -> Result<i64> {
     let xml = crate::docxml::serialize(doc);
@@ -367,29 +367,6 @@ fn normalize_checkpoint(db: &Connection, record: &str, scope: &str, data: &mut V
     }
     if header_size != 0 { data.drain(..header_size); }
     Ok(())
-}
-
-fn archive_frontiers(loro: &LoroDoc, before: &VersionVector, updates: &[Vec<u8>]) -> Result<(Vec<Frontiers>, bool)> {
-    let mut tips = updates.iter().map(|update| {
-        let version = LoroDoc::decode_import_blob_meta(update, false)?.partial_end_vv;
-        let tips = loro.vv_to_frontiers(&version);
-        let tips = loro.minimize_frontiers(&tips).map_err(|_| anyhow::anyhow!("Missing iCloud history"))?;
-        let full = loro.frontiers_to_vv(&tips).context("Missing iCloud history")?;
-        Ok((tips, full))
-    }).collect::<Result<Vec<_>>>()?;
-    // Classify the full causal versions, not the partial vectors in the
-    // payloads. A single update can rely on operations from other peers.
-    tips.retain(|(_, version)| !before.includes_vv(version));
-    tips.sort_by_cached_key(|(_, version)| version.values().map(|counter| i64::from(*counter)).sum::<i64>());
-    let has_fork = tips.windows(2).any(|pair| !pair[1].1.includes_vv(&pair[0].1))
-        || tips.iter().any(|(_, version)| !version.includes_vv(before));
-    if !has_fork {
-        let latest = loro.oplog_frontiers();
-        tips.retain(|(tips, _)| *tips != latest);
-        tips.dedup_by(|a, b| a.0 == b.0);
-        tips.drain(..tips.len().saturating_sub(RECENT_VERSIONS as usize));
-    }
-    Ok((tips.into_iter().map(|(tips, _)| tips).collect(), has_fork))
 }
 
 fn archived_document(body: ValueRef<'_>) -> Result<Document> {

@@ -180,6 +180,8 @@ struct Cached {
 #[derive(Default)]
 pub struct Painter {
     pub library_root: Option<std::path::PathBuf>,
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) web_shared_route: Option<String>,
     scene: Scene,
     version: Option<u64>,
     cache: FxHashMap<String, Cached>,
@@ -319,6 +321,19 @@ impl Painter {
     #[allow(clippy::too_many_arguments)]
     pub fn paint_scene(&mut self, scene: &Scene, files: &BTreeMap<String, FileData>, canvas: Hsla, dim: &FxHashMap<String, f32>, view: View, clip: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let scoped;
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let files = if files.values().any(|file| file.path.is_some()) {
+            scoped = files.iter().map(|(id, file)| {
+                let mut file = file.clone();
+                if let Some(data) = file.path.as_deref().and_then(|src| crate::browser_sync::asset_base64(src, self.web_shared_route.as_deref())) {
+                    file.data_url = Some(format!("data:{};base64,{data}", file.mime_type));
+                }
+                file.path = None;
+                (id.clone(), file)
+            }).collect();
+            &scoped
+        } else { files };
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
         let files = if let Some(root) = &self.library_root {
             scoped = files.iter().map(|(id, file)| {
                 let mut file = file.clone();
@@ -458,6 +473,8 @@ impl Painter {
         for (id, f) in dim { (id, f.to_bits()).hash(&mut k); }
         crop_preview.map(|p| (&p.id, p.origin[0].to_bits(), p.origin[1].to_bits(), p.angle.to_bits())).hash(&mut k);
         self.sources.progress().hash(&mut k);
+        #[cfg(target_family = "wasm")]
+        for file in files.values() { Sources::available(file).hash(&mut k); }
         let key = k.finish();
         let v = self.vello.get_or_insert_with(|| Box::new(vello::Vello::new()));
         if self.vello_key != Some(key) {
@@ -727,7 +744,7 @@ fn crop_preview(e: &Element, scene: &Scene, m: &dyn Measure) -> Option<ElementDi
 }
 
 /// Image file pixels for resampling and for vello, by file id, with the
-/// long-edge cap they were decoded at, decoded off the main thread. A board
+/// long-edge cap they were decoded at. Native hosts decode off the main thread. A board
 /// view decodes each file once (at most 4096 px); a thumbnail only as large
 /// as it is drawn, rounded up to a power of two, and again when it grows
 /// past that or shrinks to under a quarter.
@@ -748,18 +765,20 @@ impl Sources {
         let want = (need.clamp(64., 4096.).ceil() as u32).next_power_of_two();
         match have { Some(h) if h >= want && h <= want * 4 => h, _ => want }
     }
-    /// Starts decoding `fd` at `cap` unless that is under way; its result
-    /// once there.
+    #[cfg(target_family = "wasm")]
+    fn available(fd: &FileData) -> bool {
+        fd.data_url.is_some() || fd.path.as_deref().and_then(crate::store::image_path).is_some_and(|p| p.fs_exists())
+    }
+
+    #[cfg(target_family = "wasm")]
     fn poll(&mut self, fd: &FileData, cap: u32) -> Option<Option<geom::Src>> {
-        // The web build has no threads: it decodes here, once the picture has
-        // been fetched (asked again on the redraw its arrival brings; the
-        // count moves either way, so that redraw isn't served from the cache).
-        if cfg!(target_family = "wasm") {
-            self.map.entry(fd.id.clone()).or_default();  // where `get` keeps the result
-            self.jobs.fetch_add(2, std::sync::atomic::Ordering::Relaxed);
-            if fd.path.as_deref().and_then(crate::store::image_path).is_some_and(|p| fdl_core::vfs::pending(&p)) { return None }
-            return Some(source_of(fd, cap));
-        }
+        // Keep unresolved assets retryable when the browser delivers their bytes.
+        Self::available(fd).then(|| source_of(fd, cap))
+    }
+
+    /// Starts decoding `fd` at `cap` unless that is under way; its result once there.
+    #[cfg(not(target_family = "wasm"))]
+    fn poll(&mut self, fd: &FileData, cap: u32) -> Option<Option<geom::Src>> {
         let slot = self.map.entry(fd.id.clone()).or_default();
         if slot.job.as_ref().is_none_or(|(c, _)| *c != cap) {
             let out: Job = Arc::default();
@@ -778,7 +797,7 @@ impl Sources {
         let have = self.map.get(&fd.id).filter(|s| s.cap > 0).map(|s| s.cap);
         let cap = self.cap(need, have);
         if have != Some(cap) && let Some(r) = self.poll(fd, cap) {
-            let slot = self.map.get_mut(&fd.id)?;
+            let slot = self.map.entry(fd.id.clone()).or_default();
             (slot.cap, slot.src) = (cap, r.map(Arc::new));
         }
         self.map.get(&fd.id)?.src.clone()
@@ -811,7 +830,7 @@ pub fn need_px(img: &ImageItem, zoom: f64) -> f64 {
     fw.max(fh) * zoom
 }
 
-/// An image file's pixels, the long edge at most `cap` (on a worker thread).
+/// An image file's pixels, with the long edge at most `cap`.
 fn source_of(fd: &FileData, cap: u32) -> Option<geom::Src> {
     let t = web_time::Instant::now();
     let r = decode_source(fd, cap);

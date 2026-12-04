@@ -121,7 +121,9 @@ impl Editor {
     pub(super) fn can_comment(&self, _cx: &App) -> bool {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         let writable = crate::cloud_sync::shared::can_edit_in(&self.library_root, _cx);
-        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let writable = self.web_document_id.as_deref().map_or(!self.read_only, |id| crate::browser_sync::can_edit(id, &self.core.doc));
+        #[cfg(not(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
         let writable = !self.read_only;
         self.comments_available() && self.shared_read_only_hint.is_none() && writable
     }
@@ -155,7 +157,7 @@ impl Editor {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         { crate::store::Store::sqlite_session() }
         #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
-        { false }
+        { crate::WEB_LIBRARY }
     }
 
     pub(crate) fn start_selection_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {

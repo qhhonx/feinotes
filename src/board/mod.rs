@@ -18,6 +18,8 @@
 pub mod action;
 pub mod canvas;
 pub mod chrome;
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+mod download;
 pub mod fonts;
 pub mod font_hint;
 pub mod frame_name;
@@ -123,6 +125,9 @@ pub(crate) fn lctx<'a>(app: &AppState, hooks: &'a Hooks<'a>, new: bool) -> linea
 
 pub struct BoardView {
     pub(crate) library_root: std::path::PathBuf,
+    pub(crate) read_only: bool,
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) export_name: String,
     /// The live scene, deleted elements included (history needs them).
     pub scene: Scene,
     pub files: BTreeMap<String, FileData>,
@@ -230,6 +235,9 @@ impl BoardView {
         let bd = Arc::unwrap_or_clone(board);
         let mut v = BoardView {
             library_root: library_root.clone(),
+            read_only: false,
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            export_name: String::new(),
             scene: Scene::new(bd.elements), files: bd.files, app, height: bd.height, store: Store::new(), history: History::new(),
             m: render::measure(window), painter: Rc::new(RefCell::new({ let mut p = render::Painter::default(); p.screen_frame_names = true; p.library_root = Some(library_root); p })), focus: cx.focus_handle(), bounds: Rc::default(), gesture: None, space: false, fitted: false,
             view_only: false,
@@ -257,6 +265,11 @@ impl BoardView {
     /// stays as saved), and the cached shapes go.
     fn fonts_arrived(&mut self, cx: &mut Context<Self>) {
         use fdl_core::board::text::{redraw_text_bounding_box, refresh_text_dimensions};
+        if self.read_only {
+            self.painter.borrow_mut().clear();
+            cx.notify();
+            return;
+        }
         let m = self.m.clone();
         let stale: Vec<Element> = self.scene.non_deleted_elements().filter(|e| e.text().is_some_and(|t| fonts::needs_xiaolai(&t.original_text, t.font_family))).filter(|e| {
             let t = e.text().unwrap();
@@ -408,6 +421,7 @@ impl BoardView {
         Canvas { offset_left: f32::from(b.origin.x) as f64, offset_top: f32::from(b.origin.y) as f64, width: f32::from(b.size.width) as f64, height: f32::from(b.size.height) as f64 }
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn layout_canvas(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) -> bool {
         if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) { return false; }
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -477,6 +491,18 @@ impl BoardView {
         if !self.fitted { self.fitted = true; self.zoom_to_fit(cx); }
     }
 
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn resize_canvas(&mut self, previous: Size<Pixels>, size: Size<Pixels>, cx: &mut Context<Self>) {
+        if previous == size { return; }
+        // A cached chrome view still needs the new width. Keep the same point
+        // under the canvas center when the browser or sidebar resizes.
+        self.chrome_quiet.set(false);
+        let mut viewport = self.viewport();
+        viewport.scroll_x += f64::from(f32::from(size.width - previous.width)) / (2. * viewport.zoom);
+        viewport.scroll_y += f64::from(f32::from(size.height - previous.height)) / (2. * viewport.zoom);
+        self.set_viewport(viewport, cx);
+    }
+
     /// The selection's line editor follows `app.selected_linear_element`
     /// (undo, actions and selection changes set only that).
     pub(crate) fn sync_linear(&mut self) {
@@ -523,6 +549,7 @@ impl BoardView {
     /// (None: `Eventually`), increments recorded, a save asked for when the
     /// elements changed.
     pub(crate) fn commit(&mut self, action: Option<CaptureUpdateAction>, cx: &mut Context<Self>) {
+        if self.read_only { return; }
         if let Some(a) = action { self.store.schedule_action(a); }
         let incs = self.store.commit(Some(self.scene.elements_including_deleted()), Some(&self.app));
         self.history.record_increments(&incs);
@@ -577,11 +604,12 @@ impl BoardView {
 
 impl Render for BoardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.read_only { return self.render_preview(cx).into_any_element(); }
         if self.view_only {
             return div().id("board").track_focus(&self.focus).occlude().relative().size_full()
                 .bg(render::color(color::color_or_black(&self.app.view_background_color), 1.))
                 .cursor(canvas::cursor(self)).map(|d| canvas::view_only_listeners(d, cx))
-                .child(canvas::canvas_element(self, cx)).children(canvas::capture_layer(self, cx));
+                .child(canvas::canvas_element(self, cx)).children(canvas::capture_layer(self, cx)).into_any_element();
         }
         text_editor::restyle(self, window, cx);
         if std::mem::take(&mut self.refocus) && self.text.is_none() && self.frame_name.is_none() { self.focus(window, cx); }
@@ -612,6 +640,55 @@ impl Render for BoardView {
             .child(AnyView::from(chrome).cached(StyleRefinement::default().absolute().top_0().left_0().size_full()))
             .child(hint)
             .children(canvas::capture_layer(self, cx))
+            .into_any_element()
     }
 }
 
+impl BoardView {
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) fn replace_preview(&mut self, board: &Board, cx: &mut Context<Self>) {
+        self.scene = Scene::new(board.elements.clone());
+        self.files = board.files.clone();
+        self.app.apply_exported(&board.app);
+        self.height = board.height;
+        self.painter.borrow_mut().clear();
+        cx.notify();
+    }
+
+    fn render_preview(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::settings::{button, tr};
+        let canvas = canvas::canvas_element(self, cx).into_any_element();
+        let tools = div().flex().justify_end().flex_wrap().gap(px(6.))
+            .child(button("preview-board-zoom-out", tr("缩小", "Zoom out")).on_click(cx.listener(|view, _, _, cx| view.zoom_out(cx))))
+            .child(button("preview-board-zoom-in", tr("放大", "Zoom in")).on_click(cx.listener(|view, _, _, cx| view.zoom_in(cx))))
+            .child(button("preview-board-fit", tr("适合窗口", "Fit to window")).on_click(cx.listener(|view, _, _, cx| view.zoom_to_fit(cx))))
+            .child(button("preview-board-close", tr("关闭画板", "Close board")).on_click(cx.listener(|view, _, window, cx| view.close(window, cx))));
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let tools = tools
+            .child(button("preview-board-export-svg", download::Format::Svg.label()).on_click(cx.listener(|view, _, window, cx| view.download_board(download::Format::Svg, window, cx))))
+            .child(button("preview-board-export-scene", download::Format::Excalidraw.label()).on_click(cx.listener(|view, _, window, cx| view.download_board(download::Format::Excalidraw, window, cx))));
+        div().id("board-preview").track_focus(&self.focus).occlude().relative().size_full()
+            .bg(render::color(color::color_or_black(&self.app.view_background_color), 1.))
+            .on_scroll(cx.listener(|view, ev, window, cx| {
+                cx.stop_propagation();
+                canvas::wheel(view, ev, window, cx);
+            }))
+            .on_key_down(cx.listener(|view, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    view.close(window, cx);
+                }
+            }))
+            .child(canvas)
+            .child(div().absolute().top(px(12.)).left(px(12.)).right(px(12.)).flex().justify_end().child(chrome::eat(tools)))
+    }
+
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    fn download_board(&mut self, format: download::Format, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.read_only { self.finish_pending(window, cx); }
+        let route = self.painter.borrow().web_shared_route.clone();
+        format.save(self, self.board(), |file| {
+            crate::html::browser_board_image(file, &|src| crate::browser_sync::asset_base64(src, route.as_deref()))
+        }, cx);
+    }
+}

@@ -51,6 +51,10 @@ export function invitationAppURL(value) {
   return APP + V2 + encodeApple(apple);
 }
 
+export function invitationWebURL(value) {
+  return WEB + V2 + encodeApple(cloudInvitationURL(value));
+}
+
 export function invitation(location) {
   if (!location.startsWith(WEB)) throw new Error('Invalid invitation');
   return {web:location, app:invitationAppURL(location), browser:'/w/#' + location.slice(WEB.length)};

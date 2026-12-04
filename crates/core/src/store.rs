@@ -38,8 +38,14 @@ pub use session::SessionLease;
 static SESSION: session::Registry = session::Registry::new();
 #[cfg(feature = "sqlite-store")]
 mod sqlite;
-#[cfg(feature = "sqlite-store")]
+#[cfg(any(feature = "sqlite-store", all(target_family = "wasm", feature = "sync-model")))]
+mod legacy;
+#[cfg(all(target_family = "wasm", feature = "sync-model"))]
+pub use legacy::LegacyItem;
+#[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
 pub mod blocks;
+#[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
+pub mod sqlite_format;
 #[cfg(feature = "sqlite-store")]
 pub use sqlite::SQLITE_FILE;
 
@@ -311,6 +317,10 @@ pub struct Settings {
     /// 升序 / 降序 for `home_sort`; absent in settings from before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_sort_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_shared_sort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_shared_sort_dir: Option<String>,
     #[serde(default)]
     pub home_folders_first: bool,
     #[serde(default)]
@@ -624,6 +634,7 @@ pub const ASSETS: &str = ".assets";
 
 #[path = "folders.rs"]
 mod folders;
+pub use folders::shared_folder_rank_changes;
 #[path = "subdocs.rs"]
 mod subdocs;
 
@@ -3953,6 +3964,9 @@ impl Store {
     /// snapshot first, then the chosen version is parsed for `save` to write.
     pub fn restore_version(&self, id: &str, name: &str) -> Result<Document> {
         // a 数据表: its file now kept as a version, then the version's file put in its place
+        #[cfg(target_family = "wasm")]
+        anyhow::ensure!(self.kind(id) != DocKind::Table, "Data table history is unavailable in the browser");
+        #[cfg(not(target_family = "wasm"))]
         if self.kind(id) == DocKind::Table {
             let bytes = crate::versions::read_bytes(&self.history_base(), id, name, false)?;
             let _ = self.snapshot_table(id, true);
@@ -3970,6 +3984,9 @@ impl Store {
     /// `false` means the text matched the newest snapshot, so nothing was
     /// written — the caller can say so instead of silently doing nothing.
     pub fn save_version_now(&self, id: &str) -> Result<bool> {
+        #[cfg(target_family = "wasm")]
+        anyhow::ensure!(self.kind(id) != DocKind::Table, "Data table history is unavailable in the browser");
+        #[cfg(not(target_family = "wasm"))]
         if self.kind(id) == DocKind::Table { return self.snapshot_table(id, true); }
         let text = self.read_body(id)?;
         let ext = if self.is_markdown(id) { "md" } else { "xml" };

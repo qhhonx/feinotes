@@ -144,17 +144,20 @@ impl Workspace {
         }
     }
 
-    /// A `Dialog` laid out edge to edge: the title with a close button, the
-    /// one selected nav item and soft tiles.
-    pub(crate) fn render_doc_info(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The modal (white, radius 16): a 15pt semibold title with the grey
+    /// close disc, a quiet selected nav item and soft tiles.
+    pub(crate) fn render_doc_info(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if cfg!(target_os = "ios") { return None; }
         let info = self.doc_info.clone()?;
+        let viewport = window.viewport_size();
+        let compact = crate::WEB_LIBRARY && viewport.width < px(872.);
         let section = |title: &'static str| {
             div().text_size(px(13.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).text_color(crate::design::color::foreground()).child(title)
         };
         let tile = |label: &'static str, value: String, big: bool| {
             div()
                 .w(px(278.))
+                .when(crate::WEB_LIBRARY, |d| d.max_w_full())
                 .h(px(if big { 44. } else { 40. }))
                 .pl(px(16.))
                 .flex()
@@ -203,22 +206,25 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(
+                    .when(!compact, |d| d.child(
                         div().flex_none().w(px(224.)).h_full().pt(px(12.)).px(px(12.)).border_r_1().border_color(crate::design::color::border()).child(
                             // The one nav item, selected.
                             crate::design::Button::ghost("doc-info-nav").sized(crate::design::ButtonSize::Sm).w_full().justify_start().icon("list").label(crate::settings::text("信息与数据")).selected(true),
                         ),
-                    )
+                    ))
                     .child(
                         div()
+                            .id("doc-info-content")
                             .flex_1()
+                            .min_w_0()
+                            .when(crate::WEB_LIBRARY, |d| d.overflow_y_scroll())
                             .p(px(24.))
                             .flex()
                             .flex_col()
                             .child(section(crate::settings::text("概览")))
                             .child(grid(vec![
-                                tile(crate::settings::text("创建时间"), format_date(info.created), false),
-                                tile(crate::settings::text("最近修改"), format_relative(info.modified), false),
+                                tile(crate::settings::text("创建时间"), if info.created == 0 { "—".into() } else { format_date(info.created) }, false),
+                                tile(crate::settings::text("最近修改"), if info.modified == 0 { "—".into() } else { format_relative(info.modified) }, false),
                             ]))
                             .child(div().mt(px(24.)).child(section(crate::settings::text("文档统计"))))
                             .child(grid(vec![

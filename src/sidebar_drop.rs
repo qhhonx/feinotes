@@ -71,7 +71,7 @@ impl Workspace {
     }
 
     /// 是否导入: asked before anything from outside comes into the library.
-    fn ask_import(&mut self, what: crate::app::DropImport, target: SidebarDropAt, cx: &mut Context<Self>) {
+    pub(crate) fn ask_import(&mut self, what: crate::app::DropImport, target: SidebarDropAt, cx: &mut Context<Self>) {
         if self.is_shared() { return; }
         self.row_menu = None;
         self.confirm = Some(crate::app::Confirm::Import { what, target });
@@ -90,6 +90,12 @@ impl Workspace {
         match what {
             crate::app::DropImport::Files(paths) => self.import_dropped_files(paths, target, window, cx),
             crate::app::DropImport::Local(id) => self.import_dropped_local(&id, target, window, cx),
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            crate::app::DropImport::Browser { accept, .. } => {
+                if crate::browser_sync::writable() {
+                    let _ = accept.call0(&wasm_bindgen::JsValue::UNDEFINED);
+                }
+            }
         }
     }
 

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self' https://ckdatabasews.icloud.com.cn; base-uri 'none'; form-action 'none'">
+<title>飞记 · 中国区 CloudKit 身份检查</title>
+<style>
+:root{color-scheme:light dark}
+body{max-width:680px;margin:36px auto;padding:0 20px;font:16px/1.65 system-ui,sans-serif}
+h1{font-size:25px;line-height:1.25}code,pre{overflow-wrap:anywhere}
+button{font:inherit;padding:7px 12px;border:1px solid GrayText;border-radius:6px}
+dl{display:grid;grid-template-columns:8em 1fr;gap:8px 16px;margin:24px 0}dd{margin:0}
+summary{cursor:pointer}pre{white-space:pre-wrap;font:13px/1.55 ui-monospace,monospace}
+</style>
+<h1>中国区 CloudKit 身份检查</h1>
+<p><code>ckdatabasews.icloud.com.cn</code> · Development</p>
+<p id="state" role="status">正在准备 Apple 登录挑战…</p>
+<button id="authorize" type="button" disabled>使用大陆 Apple 账号授权</button>
+<dl aria-label="身份检查结果">
+  <dt>登录前挑战</dt><dd id="challenge-result">等待检查</dd>
+  <dt>授权后身份</dt><dd id="identity-result">等待授权</dd>
+</dl>
+<p>授权后的会话只向同一个中国区主机发送一次。此页只检查身份。</p>
+<details><summary>脱敏诊断</summary><pre id="diagnostic-report" aria-label="脱敏诊断"></pre></details>
+<script type="module" src="./auth-region-check.mjs?v=1"></script>
+</html>

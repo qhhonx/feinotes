@@ -9,34 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use super::{Bytes, Edit, assets, catalogue, content};
 
-const MAGIC: &[u8] = b"FeiNotes-Checkpoint-1\0";
-#[derive(Clone, Serialize, Deserialize)]
-pub(super) struct Anchor { pub version: VersionVector, pub recovery: bool }
-
-#[derive(Default, Serialize, Deserialize)]
-pub(super) struct Index {
-    pub versions: Vec<Anchor>,
-    pub records: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub authors: Vec<crate::block_authors::Span>,
-}
-
-pub(super) fn unpack(bytes: &[u8]) -> Result<(Index, &[u8])> {
-    let Some(data) = bytes.strip_prefix(MAGIC) else { return Ok((Index::default(),bytes)); };
-    let size = u32::from_le_bytes(data.get(..4).ok_or_else(|| anyhow::anyhow!("Incomplete checkpoint"))?.try_into()?) as usize;
-    let (history,body) = data[4..].split_at_checked(size).ok_or_else(|| anyhow::anyhow!("Invalid checkpoint size"))?;
-    Ok((serde_json::from_slice(history)?,body))
-}
-
-pub(super) fn pack(index: &Index, snapshot: &[u8]) -> Result<Vec<u8>> {
-    let history=serde_json::to_vec(index)?;
-    let mut bytes=Vec::with_capacity(MAGIC.len()+4+history.len()+snapshot.len());
-    bytes.extend_from_slice(MAGIC);
-    bytes.extend_from_slice(&u32::try_from(history.len())?.to_le_bytes());
-    bytes.extend_from_slice(&history);
-    bytes.extend_from_slice(snapshot);
-    Ok(bytes)
-}
+pub(super) use crate::cloud_checkpoint::{Anchor, Index, pack, unpack};
 
 #[derive(Serialize)]
 pub(super) struct Maintenance { pub snapshot: Option<Edit>, pub remove: Vec<String> }
@@ -180,7 +153,7 @@ pub(super) fn compact(db: &Connection, scope: &str, doc: &LoroDoc) -> Result<Opt
         }
     }
     merged.sort_by_cached_key(|a| a.version.values().map(|n| i64::from(*n)).sum::<i64>());
-    let mut drop_linear=merged.iter().filter(|a| !a.recovery).count().saturating_sub(super::journal::RECENT_VERSIONS as usize);
+    let mut drop_linear=merged.iter().filter(|a| !a.recovery).count().saturating_sub(crate::cloud_checkpoint::RECENT_VERSIONS as usize);
     merged.retain(|a| {
         if !a.recovery && drop_linear>0 { drop_linear-=1; false } else { true }
     });

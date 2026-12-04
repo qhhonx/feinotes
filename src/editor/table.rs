@@ -871,7 +871,7 @@ impl R<'_> {
             #[cfg(target_os = "ios")]
             super::touch::record_horizontal_viewport(super::touch::HorizontalScroll::Table,
                 Bounds::new(point(b.left(), top), size(b.size.width, h)), &touch_scroll, window);
-            // the edge shade deepens in the dark, as the other shadows do (5% black is lost on the dark page)
+            // The edge shade deepens in the dark, as the other shadows do.
             let edge = if crate::theme::dark() { 0.35 } else { 0.05 };
             let shade = |deg| linear_gradient(deg, linear_color_stop(theme::rgbaf(0, 0, 0, edge), 0.), linear_color_stop(theme::rgbaf(0, 0, 0, 0.), 1.));
             if t.left() < b.left() - px(0.5) {

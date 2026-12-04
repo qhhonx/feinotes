@@ -111,11 +111,15 @@ async fn fetch_font(name: &str) -> Option<Vec<u8>> {
     fetch(&format!("fonts/{name}")).await.map_err(|e| log::warn!("{e}")).ok()
 }
 
-fn run(fonts: Vec<Cow<'static, [u8]>>) {
-    // Single-threaded: no cross-origin isolation needed on the site. CJK
-    // text borrows the browser's fonts through canvas.
+/// Both browser hosts run the same single-threaded GPUI application. The
+/// embedder chooses the library and supplies its fonts and startup state.
+pub(crate) fn application() -> Application {
     let platform = gpui_web::WebPlatform::new_with_system_font(false, gpui_web::WebBackendPreference::Auto, gpui_web::CanvasFontFallback::EmojiAndCjk, theme::SYSTEM_FONT);
-    let app = Application::with_platform(std::rc::Rc::new(platform)).with_assets(assets::Assets);
+    Application::with_platform(std::rc::Rc::new(platform)).with_assets(assets::Assets)
+}
+
+fn run(fonts: Vec<Cow<'static, [u8]>>) {
+    let app = application();
     app.run(move |cx: &mut App| {
         if let Err(e) = cx.text_system().add_fonts(fonts) { log::warn!("fonts: {e}") }
         app::bind_keys(cx);

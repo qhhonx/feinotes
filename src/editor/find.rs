@@ -380,7 +380,8 @@ impl Editor {
             _ => "0 / 0".to_string(),
         };
         let (invalid, regex) = (f.invalid, f.regex);
-        let replace = f.replace;
+        let can_replace = !self.read_only;
+        let replace = f.replace && can_replace;
         // Tabs: the chosen one semibold in the accent over a 2pt accent bar.
         let tab = |id: &'static str, label: &'static str, active: bool, to_replace: bool| {
             div()
@@ -504,7 +505,7 @@ impl Editor {
                     .border_b_1()
                     .border_color(Theme::line_divider())
                     .child(tab("find-tab", crate::settings::text("查找"), !replace, false))
-                    .child(tab("replace-tab", crate::settings::text("替换"), replace, true))
+                    .when(can_replace, |d| d.child(tab("replace-tab", crate::settings::text("替换"), replace, true)))
                     .child(
                         Button::ghost("find-close")
                             .sized(ButtonSize::Xs)

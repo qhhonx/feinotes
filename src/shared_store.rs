@@ -159,6 +159,13 @@ impl SharedStore {
     }
     pub fn top_path(&self, key: &str) -> Option<PathBuf> { self.state.borrow().ws.folder(key).map(|r| r.path.clone()) }
     /// The root `id` is in (a root's row: that root).
+    pub fn can_manage(&self, id: &str) -> bool {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        { crate::browser_sync::can_manage(id) }
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        { top_of_row(id).is_none() }
+    }
+
     pub fn top_of(&self, id: &str) -> Option<String> {
         if self.is_session() { return Some("session".into()); }
         if let Some(k) = top_of_row(id) { return Some(k.to_string()); }
@@ -237,6 +244,12 @@ impl SharedStore {
         self.on_res(id, |s| s.save_sqlite_with(id, doc, sync))
     }
     pub fn take_warnings(&self) -> Vec<String> { self.state.borrow_mut().ws.take_warnings() }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn list(&mut self) -> Vec<Entry> {
+        { return crate::browser_sync::entries(); }
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn list(&mut self) -> Vec<Entry> {
         if self.is_session() { return self.on("", Store::list).unwrap_or_default(); }
         let all = {
@@ -355,15 +368,43 @@ impl SharedStore {
         for k in order { if let Some((_, v)) = sh.trash.iter().find(|(x, _)| *x == k) { out.extend(v.iter().cloned()); } }
         out
     }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn load(&self, id: &str) -> Result<Document> {
+        { return crate::browser_sync::load(id); }
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn load(&self, id: &str) -> Result<Document> { self.on_res(id, |s| s.load(id)) }
     /// The file of `id` while it is still only in iCloud (#406).
     pub fn cloud_only(&self, id: &str) -> Option<std::path::PathBuf> { self.on(id, |s| s.cloud_only(id)).flatten() }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn load_for_edit(&self, id: &str, shared: bool) -> Result<Document> {
+        { let _ = shared; return crate::browser_sync::load(id); }
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn load_for_edit(&self, id: &str, shared: bool) -> Result<Document> { self.on_res(id, |s| s.load_for_edit(id, shared)) }
     pub fn forget_loaded(&self, id: &str) { self.on(id, |s| s.forget_loaded(id)); }
     pub fn recover_later(&self, doc: &Document) -> Result<()> { self.put(None, |s, _| s.recover_later(doc)) }
     pub fn save(&mut self, id: &str, doc: &Document) -> Result<Meta> { self.on_res(id, |s| s.save(id, doc)).map(|m| self.as_row(id, m)) }
-    pub fn create_from(&mut self, doc: &Document) -> Result<String> { self.put(None, |s, _| s.create_from(doc)) }
+    pub fn create_from(&mut self, doc: &Document) -> Result<String> { self.create_from_in(doc, None) }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn size_of(&self, id: &str, doc: &Document) -> u64 {
+        {
+            let scope = crate::browser_shared::is_route(id).then_some(id);
+            crate::docxml::serialize(doc).len() as u64 + doc.asset_sources().into_iter()
+                .filter_map(|src| crate::browser_sync::asset_size(&src, scope)).sum::<u64>()
+        }
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn size_of(&self, id: &str, doc: &Document) -> u64 { self.on(id, |s| s.size_of(id, doc)).unwrap_or(0) }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn list_trash(&mut self) -> Vec<TrashEntry> {
+        { crate::browser_sync::list_trash() }
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn list_trash(&mut self) -> Vec<TrashEntry> {
         let mut sh = self.state.borrow_mut();
         let mut lists = vec![];
@@ -383,11 +424,35 @@ impl SharedStore {
         if self.is_session() { return Some("session".into()); }
         self.state.borrow_mut().ws.folders.iter_mut().find_map(|r| r.store.as_mut().is_some_and(|s| s.trashed(id)).then(|| r.key.clone()))
     }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn set_width(&mut self, id: &str, width: PageWidth) -> Result<()> { self.update_meta(id, |m| m.width = width) }
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn set_width(&mut self, id: &str, width: PageWidth) -> Result<()> { self.on_res(id, |s| s.set_width(id, width)) }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn update_meta(&mut self, id: &str, f: impl FnOnce(&mut Meta)) -> Result<()> {
+        { return crate::browser_sync::update_meta(id, f); }
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn update_meta(&mut self, id: &str, f: impl FnOnce(&mut Meta)) -> Result<()> { self.on_res(id, |s| s.update_meta(id, f)) }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn set_catalogue(&mut self, id: &str, pinned: bool) -> Result<()> { self.update_meta(id, |m| m.catalogue_closed = !pinned) }
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn set_catalogue(&mut self, id: &str, pinned: bool) -> Result<()> { self.on_res(id, |s| s.set_catalogue(id, pinned)) }
     /// 应用级 settings: this computer's, the same whatever root is in front.
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn settings(&self) -> Settings {
+        return crate::browser_sync::settings();
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn settings(&self) -> Settings { if self.is_session() { self.on("", |s| s.settings()).unwrap_or_default() } else { Store::app_settings() } }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn save_settings(&self, s: &Settings) -> Result<()> {
+        return crate::browser_sync::save_settings(s);
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn save_settings(&self, s: &Settings) -> Result<()> {
         if !self.is_session() { return Store::save_app_settings(s); }
         self.on_res("", |store| store.save_settings(s))?;
@@ -417,21 +482,87 @@ impl SharedStore {
         self.each(|s| if let Err(e) = s.flush_view_state() { r = Err(e) });
         r
     }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn versions(&self, id: &str) -> Vec<fdl_core::versions::Version> {
+        return crate::browser_sync::versions(id);
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn versions(&self, id: &str) -> Vec<fdl_core::versions::Version> { self.on(id, |s| s.versions(id)).unwrap_or_default() }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn version_diff(&self, id: &str, name: &str, baseline: Option<&str>) -> Result<Vec<fdl_core::diff::Line>> {
+        return crate::browser_sync::version_diff(id, name, baseline);
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn version_diff(&self, id: &str, name: &str, baseline: Option<&str>) -> Result<Vec<fdl_core::diff::Line>> { self.on_res(id, |s| s.version_diff(id, name, baseline)) }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn version_document(&self, id: &str, name: &str) -> Result<Document> {
+        return crate::browser_sync::version_document(id, name);
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn version_document(&self, id: &str, name: &str) -> Result<Document> { self.on_res(id, |s| s.version_document(id, name)) }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn set_version_label(&self, id: &str, name: &str, label: Option<&str>) -> Result<()> {
+        return crate::browser_sync::set_version_label(id, name, label);
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn set_version_label(&self, id: &str, name: &str, label: Option<&str>) -> Result<()> { self.on_res(id, |s| s.set_version_label(id, name, label)) }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn delete_version(&self, id: &str, name: &str) -> Result<()> {
+        return crate::browser_sync::delete_version(id, name);
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn delete_version(&self, id: &str, name: &str) -> Result<()> { self.on_res(id, |s| s.delete_version(id, name)) }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn restore_version(&self, id: &str, name: &str) -> Result<Document> {
+        return crate::browser_sync::restore_version(id, name);
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn restore_version(&self, id: &str, name: &str) -> Result<Document> { self.on_res(id, |s| s.restore_version(id, name)) }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn save_version_now(&self, id: &str) -> Result<bool> {
+        return crate::browser_sync::save_version(id);
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn save_version_now(&self, id: &str) -> Result<bool> { self.on_res(id, |s| s.save_version_now(id)) }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn rename(&mut self, id: &str, title: &str) -> Result<Meta> {
+        { crate::browser_sync::rename(id, title) }
+    }
+
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn touch(&mut self, id: &str) -> Option<Meta> {
+        { return crate::browser_sync::touch(id); }
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn touch(&mut self, id: &str) -> Option<Meta> { self.on(id, |s| s.touch(id)).flatten().map(|m| self.as_row(id, m)) }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn create_folder(&mut self, title: &str, parent: Option<&str>) -> Result<String> {
+        { crate::browser_sync::create_folder(title, parent) }
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn create_folder(&mut self, title: &str, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_folder(title, parent)) }
     pub fn accept_file_title(&self, id: &str, title: &str) -> Result<()> { self.on_res(id, |s| s.accept_file_title(id, title)) }
-    /// True when some top-level folder numbered something.
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
     pub fn initialize_manual_order(&mut self) -> Result<bool> {
+        crate::browser_sync::initialize_manual_order().map(|()| true)
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+    pub fn initialize_manual_order(&mut self) -> Result<bool> {
+        // SQLite hand order is already durable; shared ranks belong to the collaboration catalogue.
+        // FORMAT 6 initialization only applies to file-backed top-level folders.
         if self.is_session() { return Ok(false); }
         let mut r = Ok(false);
-        self.each(|s| match s.initialize_manual_order() { Err(e) => r = Err(e), Ok(true) => if let Ok(c) = &mut r { *c = true }, Ok(false) => {} });
+        self.each(|s| match s.initialize_manual_order() { Err(e) => r = Err(e), Ok(true) => if let Ok(changed) = &mut r { *changed = true }, Ok(false) => {} });
         r
     }
     /// One journal of file changes across every top-level folder.
@@ -465,17 +596,23 @@ impl SharedStore {
     /// That writer done and listed: its library takes it over when nothing was written
     /// here meanwhile, else lists itself (reading what the writer left). The window's rows.
     pub fn adopt_written(&self, key: &str, n: u64, writer: Store, entries: Vec<Entry>) -> Vec<Entry> {
-        if self.is_session() { return self.clone().list(); }
         let fresh = match self.state.borrow_mut().ws.store(key) { Some(s) if s.writes() == n => { s.adopt(writer); entries } Some(s) => s.list(), None => entries };
         self.merge_entries(key, fresh)
     }
-    /// `tree_writer` for top-level folder `key`.
+    /// `tree_writer` for root `key`.
     pub fn top_writer(&self, key: &str) -> Option<Store> { self.state.borrow_mut().ws.store(key).map(|s| s.tree_writer()) }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn set_parent(&mut self, id: &str, parent: Option<&str>) -> Result<Meta> {
+        { crate::browser_sync::set_parent(id, parent) }
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn set_parent(&mut self, id: &str, parent: Option<&str>) -> Result<Meta> {
         self.same_top(id, parent)?;
         let parent = self.real_parent(parent);
         self.on_res(id, |s| s.set_parent(id, parent)).map(|m| self.as_row(id, m))
     }
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn rename(&mut self, id: &str, title: &str) -> Result<Meta> { self.on_res(id, |s| s.rename(id, title)).map(|m| self.as_row(id, m)) }
     /// A drop in the tree, inside one top-level folder.
     pub fn move_in_tree(&mut self, id: &str, parent: Option<&str>, before: Option<&str>) -> Result<()> {
@@ -495,17 +632,53 @@ impl SharedStore {
         if stray || parent.is_some_and(|p| self.top_of(p) != self.top_of(id)) { anyhow::bail!("{}", crate::settings::tr("暂不支持在文件夹之间移动", "Moving between folders isn't supported yet")); }
         Ok(())
     }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn set_starred(&mut self, id: &str, on: bool) -> Result<u64> {
+        let starred = if on { crate::time::now() } else { 0 };
+        if crate::web_shared_route(id) {
+            crate::browser_sync::set_share_mark(id, crate::web_protocol::SharedMark::Star, starred)?;
+        } else if !crate::browser_sync::set_owned_document_mark(id, crate::web_protocol::SharedMark::Star, starred)? {
+            self.update_meta(id, |meta| meta.starred = starred)?;
+        }
+        Ok(starred)
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn set_starred(&mut self, id: &str, on: bool) -> Result<u64> { self.on_res(id, |s| s.set_starred(id, on)) }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn set_pinned(&mut self, id: &str, pinned: bool) -> Result<()> {
+        if crate::web_shared_route(id) {
+            crate::browser_sync::set_share_mark(id, crate::web_protocol::SharedMark::Pin, u64::from(pinned))
+        } else if crate::browser_sync::set_owned_document_mark(id, crate::web_protocol::SharedMark::Pin, u64::from(pinned))? {
+            Ok(())
+        } else {
+            self.update_meta(id, |meta| meta.pinned = pinned)
+        }
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn set_pinned(&mut self, id: &str, pinned: bool) -> Result<()> { self.on_res(id, |s| s.set_pinned(id, pinned)) }
     pub fn is_markdown(&self, id: &str) -> bool { self.on(id, |s| s.is_markdown(id)).unwrap_or(false) }
     pub fn kind(&self, id: &str) -> crate::store::DocKind { self.on(id, |s| s.kind(id)).unwrap_or_default() }
     pub fn create_markdown(&mut self, doc: &Document, front: &str) -> Result<String> { self.put(None, |s, _| s.create_markdown(doc, front)) }
     pub fn create_markdown_in(&mut self, doc: &Document, front: &str, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_markdown_in(doc, front, parent)) }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn create_from_in(&mut self, doc: &Document, parent: Option<&str>) -> Result<String> {
+        { return crate::browser_sync::create_document(doc, parent); }
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn create_from_in(&mut self, doc: &Document, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_from_in(doc, parent)) }
     /// A child page of document `id` (#357): `id` becomes its folder's 正文, in its own top-level folder.
     pub fn create_child(&mut self, id: &str, doc: &Document) -> Result<String> { self.on_res(id, |s| s.create_child(id, doc)) }
     /// A top-level folder's own row is a folder, never a 正文: it takes no child page this way.
     pub fn can_have_children(&self, id: &str) -> bool { top_of_row(id).is_none() && self.on(id, |s| s.can_have_children(id)).unwrap_or(false) }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub fn create_board_in(&mut self, title: &str, board: &crate::whiteboard::Board, parent: Option<&str>) -> Result<String> {
+        { crate::browser_sync::create_board(title, board, parent) }
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn create_board_in(&mut self, title: &str, board: &crate::whiteboard::Board, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_board_in(title, board, parent)) }
     #[cfg(not(target_family = "wasm"))]
     pub fn create_table_in(&mut self, title: &str, base: &crate::table::Base, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_table_in(title, base, parent)) }

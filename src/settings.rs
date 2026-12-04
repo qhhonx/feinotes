@@ -129,8 +129,9 @@ fn upstream_attribution() -> String {
 }
 
 pub(crate) fn product_about_description() -> &'static str {
-    tr("飞记是一款原生 Markdown 文档应用。启用 iCloud 后，支持跨设备同步和多人实时协作。",
-        "Fei Notes is a native Markdown document app. Enable iCloud to sync across devices and collaborate in real time.")
+    if crate::WEB_LIBRARY { tr("在浏览器中编辑文档，可开启 iCloud 同步。", "Edit documents in your browser, with optional iCloud sync.") }
+    else if cfg!(target_os="ios") { tr("离线记笔记，可开启 iCloud 同步。","Take notes offline, with optional iCloud sync.") }
+    else { tr("在 Mac 上离线记笔记，可开启 iCloud 同步。","Take notes offline on your Mac, with optional iCloud sync.") }
 }
 
 /// Whether ⌘N should make a Markdown file: the preferred 快捷新建 type, or the
@@ -146,6 +147,9 @@ pub fn quick_new_markdown() -> bool {
 pub struct Preferences {
     /// Document theme id (themes.rs); empty in files from before themes, see `feishu`.
     pub theme: String,
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    #[serde(default)]
+    pub interface_accent: String,
     /// Empty in older preferences, when the document theme also chose the interface.
     pub interface_style: String,
     /// The old two-way switch, still written so older builds keep the base style.
@@ -187,7 +191,7 @@ pub struct Preferences {
     pub hide_outline: bool,
     #[serde(default)]
     pub sidebar_closed: bool,
-    /// 外观 › 界面字号: "small" or "large"; empty is the 13pt standard.
+    /// 外观 › 界面字号: a preset or a numeric size; empty is the 13pt standard.
     pub ui_font: String,
     /// 外观 › 界面字体: the family the sidebar, menus and settings are drawn in
     /// (a system family name); empty is the platform's own sans.
@@ -263,7 +267,11 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), interface_style: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_home: false, browser: String::new(), opaque_window: false, hide_outline: false, sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), doc_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], quick_note_folder: String::new(), comment_author: String::new() }
+        let interface_size = if crate::FEI_NOTES && (crate::WEB_LIBRARY || cfg!(target_os = "macos")) { "large" } else { "" };
+        Preferences { theme: String::new(),
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            interface_accent: String::new(),
+            interface_style: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_home: false, browser: String::new(), opaque_window: false, hide_outline: false, sidebar_closed: false, ui_font: interface_size.into(), ui_family: String::new(), doc_family: String::new(), doc_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], quick_note_folder: String::new(), comment_author: String::new() }
     }
 }
 
@@ -377,6 +385,8 @@ pub(crate) fn apply(mut p: Preferences) {
         let interface = p.interface_style();
         p.interface_style = interface.id().into();
         themes::select_interface(interface);
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        crate::web_accent::select(&p);
     }
     themes::set_doc_font(&p.doc_family);
     themes::set_doc_size(&p.doc_size);
@@ -520,6 +530,8 @@ pub(crate) fn save(p: &Preferences) -> anyhow::Result<()> {
         if crate::store::Store::look_at(&root) != look { crate::store::Store::save_look_at(&root, &look)?; }
     }
     apply(p.clone());
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    crate::browser_sync::preferences_saved(p);
     Ok(())
 }
 
@@ -591,7 +603,7 @@ pub enum Page {
     SharedSync,
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     SyncIssues { shared: bool },
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
     Cloud,
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     CloudAccess,
@@ -627,7 +639,7 @@ impl Page {
             Page::SharedSync => tr("共享同步状态", "Shared sync status"),
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             Page::SyncIssues { .. } => tr("未同步的内容", "Items That Couldn’t Sync"),
-            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
             Page::Cloud => "iCloud",
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             Page::CloudAccess => tr("开通飞记云功能", "Fei Notes cloud features"),
@@ -647,7 +659,9 @@ impl Page {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             Page::SharedSync => "storage",
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-            Page::Cloud | Page::CloudAccess | Page::SyncIssues { .. } => "cloud",
+            Page::CloudAccess | Page::SyncIssues { .. } => "cloud",
+            #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
+            Page::Cloud => "cloud",
             #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
             Page::Shared => "doc",
             Page::About => "info",
@@ -660,7 +674,7 @@ const NAV: &[Option<Page>] = &[
     Some(Page::General), Some(Page::Appearance), Some(Page::Shortcuts), Some(Page::Library),
     #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
     Some(Page::Clipper),
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
     Some(Page::Cloud),
     None, Some(Page::About),
 ];
@@ -729,19 +743,45 @@ pub(crate) fn release_url(key: &std::ffi::CStr) -> Option<String> {
     release_bundle_string(key).filter(|url| url.starts_with("https://"))
 }
 
-#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+#[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
+fn setting_status(label: impl Into<SharedString>) -> Div {
+    let size = if cfg!(target_family = "wasm") { crate::mobile::ui_font_small() } else if cfg!(target_os = "ios") { 14. } else { 12. };
+    let line_height = if cfg!(target_os = "ios") { 21. } else { size + 5. };
+    div().text_size(px(size)).line_height(px(line_height)).text_color(Theme::text_caption()).child(label.into())
+}
+
+#[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
+fn sync_status_value(value: impl Into<SharedString>) -> Div {
+    let size = crate::mobile::ui_font();
+    div().text_size(px(size)).line_height(px(size + 7.)).text_color(Theme::text_caption()).child(value.into())
+}
+
+#[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
+fn current_library_row(label: impl Into<SharedString>) -> AnyElement {
+    row(tr("当前文档库", "Current library"), None, sync_status_value(label)).into_any_element()
+}
+
+#[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
+fn connected_cloud_groups(rows: Vec<AnyElement>, disable: AnyElement) -> Div {
+    div().flex().flex_col().gap(px(16.))
+        .child(group(Some(tr("同步状态", "Sync status")), rows))
+        .child(group(None, vec![disable]))
+}
+
+#[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
 fn about_public_links() -> [(&'static str, &'static str, &'static str); 2] {
     [("about-website", tr("官方网站", "Official Website"), "https://feinotes.app/"),
      ("about-feedback", tr("Telegram 反馈群", "Telegram Feedback Group"), "https://t.me/+eKIYrdIFufxmYzJl")]
 }
 
-#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-fn setting_status(label: &'static str) -> Div {
-    let (font_size, line_height) = if cfg!(target_os = "ios") { (14., 21.) } else { (12., 17.) };
-    div().text_size(px(font_size)).line_height(px(line_height)).text_color(Theme::text_caption()).child(label)
+/// The switch: the accent when on, black 16% when off, a white knob.
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
+    let id = id.into();
+    div().id(id.clone()).flex_none().flex().items_center().cursor_pointer().child(crate::design::Switch::new(on).keyed(id))
 }
 
-/// The switch: the accent when on, black 16% when off, a white knob.
+#[cfg(target_os = "ios")]
 pub(crate) fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
     div().id(id).flex_none().w(px(if cfg!(target_os = "ios") { 51. } else { 32. })).h(px(if cfg!(target_os = "ios") { 31. } else { 19. })).p(px(2.)).rounded_full().cursor_pointer().flex().items_center()
         .when(on, |d| d.bg(crate::design::color::interface_accent().unwrap_or_else(Theme::primary)).justify_end())
@@ -991,14 +1031,12 @@ fn font_row(family: &str, dl: Option<&'static str>, flat: bool, g: SharedString,
 }
 
 thread_local! {
-    /// 正文字号's 自定义 was picked this session: its stepper shows though the size may be a preset's.
-    static DOC_CUSTOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Bumped at each step of 正文字号's stepper, so only the last of a burst is written.
     static DOC_SIZE_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// A segmented control: a grey groove and a white selected pill.
-fn segmented(id: &'static str, labels: &[&'static str], selected: usize, on: impl Fn(&mut Workspace, usize, &mut Context<Workspace>) + Clone + 'static, cx: &mut Context<Workspace>) -> Div {
+/// The released Fei Notes settings control.
+fn settings_segments(id: &'static str, labels: &[&'static str], selected: usize, on: impl Fn(&mut Workspace, usize, &mut Context<Workspace>) + Clone + 'static, cx: &mut Context<Workspace>) -> Div {
     div().flex_none().h(px(crate::mobile::control(28.))).p(px(2.)).flex().gap(px(2.)).rounded(px(9.)).bg(Theme::fill_hover_strong())
         .children(labels.iter().enumerate().map(|(i, label)| {
             let on = on.clone();
@@ -1010,6 +1048,30 @@ fn segmented(id: &'static str, labels: &[&'static str], selected: usize, on: imp
                 .child(*label)
                 .on_click(cx.listener(move |w, _, _, cx| on(w, i, cx)))
         }))
+}
+
+/// A segmented control, each segment `(id, i)`.
+fn segmented(id: &'static str, labels: &[&'static str], selected: usize, on: impl Fn(&mut Workspace, usize, &mut Context<Workspace>) + Clone + 'static, cx: &mut Context<Workspace>) -> Div {
+    if cfg!(target_os = "ios") || crate::FEI_NOTES && !crate::ui::web_compact() {
+        return settings_segments(id, labels, selected, on, cx);
+    }
+    let wrap_sizes = matches!(id, "ui-font" | "doc-size");
+    div().max_w_full().child(crate::design::Segmented::new().when(wrap_sizes, |d| d.h_auto().max_w_full().flex_wrap()).children(labels.iter().enumerate().map(|(i, label)| {
+        let on = on.clone();
+        crate::design::Segment::new((id, i), *label).when(wrap_sizes, |segment| segment.flex_none()).selected(i == selected)
+            .on_click(cx.listener(move |w, _, _, cx| on(w, i, cx)))
+    })))
+}
+
+fn size_labels() -> [&'static str; 5] {
+    [tr("小", "Small"), tr("标准", "Default"), tr("大", "Large"), tr("特大", "Extra large"), tr("自定义", "Custom")]
+}
+
+fn size_stepper(minus: impl IntoElement, size: f32, plus: impl IntoElement) -> Div {
+    let unit = if crate::WEB_LIBRARY { "px" } else { "pt" };
+    div().flex_none().flex().items_center().gap(px(12.)).child(minus)
+        .child(div().w(px(56.)).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(format!("{size} {unit}")))
+        .child(plus)
 }
 
 /// A keyboard shortcut chip; `recording` shows it waiting for keys.
@@ -1153,10 +1215,11 @@ fn sample_page(t: &themes::Theme, s: f32) -> Div {
         .border_1().border_color(st.color("code.border").unwrap_or_else(|| st.token("code_chip_border"))).font_family(mono.clone()).text_color(st.color("code.color").unwrap_or(text)).child(s);
     let para = p(div().flex().flex_wrap().items_center())
         .child(format!("{}{}", crate::app_name(), tr(" 是一款", " is a ")))
-        .child(div().font_weight(FontWeight(st.num("strong.weight"))).text_color(st.color("strong.color").unwrap_or(text)).child(tr("安静的本地文档应用", "quiet, local document app")))
-        .child(tr("，", ", "))
-        .child(if crate::FEI_NOTES { tr("离线也能写作。", "write offline. ") }
-            else { tr("文档就是电脑上的文件。", "your documents are files. ") })
+        .child(div().font_weight(FontWeight(st.num("strong.weight"))).text_color(st.color("strong.color").unwrap_or(text)).child(if crate::FEI_NOTES {
+            tr("文档编辑器", "document editor")
+        } else { tr("安静的本地文档应用", "quiet, local document app") }))
+        .when(!crate::WEB_LIBRARY, |p| p.child(tr("，", ", ")).child(tr("文档就是电脑上的文件。", "your notes are files. ")))
+        .when(crate::WEB_LIBRARY, |p| p.child(tr("。", ". ")))
         .child(tr("输入 ", "Type "))
         .child(chip("/"))
         .child(tr(" 插入内容，", " to insert, "))
@@ -1271,7 +1334,8 @@ fn badge(t: &themes::Theme) -> Option<&'static str> {
 
 /// A pop-up button (macOS): the current choice and a chevron on `button`'s white pill.
 fn popup_button(id: impl Into<ElementId>, label: impl Into<SharedString>, open: bool) -> Field {
-    Field::select(id).sized(FieldSize::Sm).max_w(px(220.)).open(open).child(div().min_w_0().truncate().child(ui::ui_text(label.into())))
+    Field::select(id).sized(FieldSize::Sm).max_w(px(220.)).open(open)
+        .child(div().min_w_0().truncate().text_size(px(crate::mobile::ui_font())).child(ui::ui_text(label.into())))
 }
 
 fn apply_theme(w: &mut Workspace, id: String, cx: &mut Context<Workspace>) {
@@ -1329,13 +1393,7 @@ impl Workspace {
 
     pub(crate) fn render_pref_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = self.pref_menu.as_ref()?;
-        let allowed = match self.settings_page {
-            Page::General | Page::Library => true,
-            #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
-            Page::Clipper => true,
-            _ => false,
-        };
-        if self.view != View::Settings || !allowed { return None }
+        if self.view != View::Settings || self.web_directory_open || !matches!(self.settings_page, Page::General | Page::Library) { return None }
         let b = *self.pref_anchors.borrow().get(m.id)?;
         let rows = m.labels.iter().enumerate().map(|(i, label)| {
             let g = SharedString::from(format!("{}-opt-{i}", m.id));
@@ -1703,7 +1761,7 @@ impl Workspace {
         }
         if p.doc_family != old.doc_family { crate::fonts::probe(&p.doc_family, cx); }
         if p.ui_family != old.ui_family { crate::fonts::probe(&p.ui_family, cx); }
-        if p.theme_id() != old.theme_id() || p.interface_style() != old.interface_style() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.ui_family != old.ui_family || sync_dark(cx) {
+        if p.theme_id() != old.theme_id() || p.interface_style() != old.interface_style() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.ui_family != old.ui_family || p.ui_font != old.ui_font || p.hide_outline != old.hide_outline || sync_dark(cx) {
             refresh_all(self, cx);
         }
         cx.notify();
@@ -1761,12 +1819,23 @@ impl Workspace {
                 self.open_settings(Page::Cloud, cx);
             }
             self.show_view(View::Settings, cx);
+            if crate::ui::web_compact() && self.view == View::Settings {
+                self.web_directory_open = true;
+                self.pref_menu = None;
+                cx.notify();
+            }
             #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
             self.refresh_library_cloud(_window, cx);
         }
     }
 
     pub(crate) fn open_settings(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.web_directory_open = false;
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if page != Page::Cloud {
+            self.web_settings_share_return = None;
+            crate::browser_sync::action("cancel-shared-return");
+        }
         self.cancel_shortcut_recording(cx);
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if page != self.settings_page {
@@ -1786,11 +1855,14 @@ impl Workspace {
     pub(crate) fn render_settings_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         crate::devtools::rows_begin(window);
         let current = (self.view == View::Settings).then_some(self.settings_page);
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-        let current = current.map(|page| match page {
-            Page::CloudAccess | Page::SyncIssues { shared: false } => Page::Cloud,
-            page => page,
-        });
+        #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
+        let current = if current == Some(Page::Cloud) { Some(Page::Library) } else { current };
+        let pages = NAV.iter().copied();
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let pages = {
+            let restored = crate::browser_sync::restored_library().is_some();
+            pages.filter(move |page| !restored || *page != Some(Page::Cloud))
+        };
         let in_trash = self.view == View::Trash;
         let nav_row = |page: Option<Page>, cx: &mut Context<Self>| {
             let on = if page.is_some() { page == current } else { in_trash };
@@ -1802,10 +1874,13 @@ impl Workspace {
                 .when(!on, |d| d.text_color(sb::text_color()).hover(|s| s.bg(sb::hover())))
                 .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().mr(px(9.)).child(ui::icon(icon, sb::ROW_ICON, Theme::icon())))
                 .child(title)
+                .when(self.confirm.is_none() && self.trash_menu.is_none(), crate::ui::web_focus_button)
                 .on_click(cx.listener(move |w, _, _window, cx| match page {
                     Some(p) => {
                         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
                         { w.cloud_settings_from_share = false; }
+                        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                        { w.web_settings_share_return = None; }
                         w.open_settings(p, cx);
                         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
                         w.refresh_library_cloud(_window, cx);
@@ -1815,7 +1890,9 @@ impl Workspace {
         };
         div().w(px(self.sidebar_w(window))).h_full().flex_none().flex().flex_col().text_color(Theme::text()).font_family(theme::ui_family())
             .when_some(sb::surface(), |d, c| d.bg(c))
-            .child(div().h(px(crate::app::HEADER_H)).flex_none().flex().items_center().pl(px(theme::TRAFFIC_LIGHTS_W)).pr(px(12.)).title_bar().child(self.header_navigation(cx))
+            .child(div().h(px(crate::app::HEADER_H)).flex_none().flex().items_center().pl(px(theme::TRAFFIC_LIGHTS_W)).pr(px(12.)).title_bar()
+                .when(crate::ui::web_compact(), |d| d.child(self.web_compact_nav(false, cx)))
+                .when(!crate::ui::web_compact(), |d| d.child(self.header_navigation(cx)))
                 .child(div().flex_1()).children(update_pill(cx)))
             // The document sidebar's rhythm: 主页 sits 8 under the bar, a section
             // header like 我的文档's, rows `ROW_GAP` apart. 设置's line sits on
@@ -1823,7 +1900,7 @@ impl Workspace {
             .child(div().pt(px(8.)).px(px(sb::SB_X)).flex().flex_col()
                 .child(div().h(px(sb::SECTION_H)).pl(px(4.)).pt(px((sb::SECTION_TOP + sb::SECTION_H) / 2. - sb::ROW_H / 2.))
                     .child(div().px(px(4.)).text_size(px(crate::mobile::ui_font())).line_height(px(crate::mobile::ui_font() + 7.)).font_weight(FontWeight::SEMIBOLD).text_color(sb::section_color()).child(tr("设置", "Settings"))))
-                .child(div().flex().flex_col().gap(px(sb::ROW_GAP)).children(NAV.iter().map(|p| nav_row(*p, cx)).collect::<Vec<_>>())))
+                .child(div().flex().flex_col().gap(px(sb::ROW_GAP)).children(pages.map(|page| nav_row(page, cx)).collect::<Vec<_>>())))
             // Where 设置 was: 返回, back to the page 设置 was opened from.
             .child(div().flex_1())
             .child(sb::footer_slot(sb::footer_row("ft-back", "arrow-left", tr("返回", "Back")).tip(tr("返回", "Back"), Some("Esc"))
@@ -1882,9 +1959,29 @@ impl Workspace {
             View::Folder if self.folder_current.is_none() => View::Home,
             other => other,
         };
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let back = match self.web_settings_return {
+            View::Doc if self.editor.is_none() || self.current.is_none() => View::Home,
+            View::Folder if !self.folder_current.as_ref().is_some_and(|id| self.entries.iter().any(|entry| &entry.id == id)) => View::Home,
+            view => view,
+        };
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let reopen_share = self.web_settings_share_return.take();
         self.show_view(back, cx);
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         self.restore_shared_sync(restore_shared_sync,cx);
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if let Some(route) = reopen_share {
+            let current = match self.view {
+                View::Doc => self.current.as_deref(),
+                View::Folder => self.folder_current.as_deref(),
+                _ => None,
+            };
+            if current == Some(route.as_str()) && crate::browser_shared::meta(&route).is_some() {
+                self.web_share_panel = Some((route, true));
+                cx.notify();
+            }
+        }
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -1910,6 +2007,8 @@ impl Workspace {
             Page::Library => self.library_page(cx),
             #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
             Page::Clipper => self.clipper_page(cx),
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            Page::Cloud => self.web_cloud_page(cx),
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             Page::SharedSync => {
                 let mut rows = vec![cloud_sync_row(self, self.store.root(), cx)];
@@ -1932,15 +2031,16 @@ impl Workspace {
             Page::About => self.about_page(cx),
         };
         let content_width = f32::from(window.viewport_size().width)
-            - if self.sidebar_open { self.sidebar_w(window) } else { 0. };
+            - if !crate::ui::web_compact() && self.sidebar_open { self.sidebar_w(window) } else { 0. };
         let margin = if content_width < 400. { 16. } else { 32. };
-        let compact_title = cfg!(all(target_os = "macos", feature = "cloudkit-sync")) && page == Page::Library;
+        let compact_title = (crate::WEB_LIBRARY || cfg!(all(target_os = "macos", feature = "cloudkit-sync"))) && page == Page::Library;
         div().flex_1().min_w_0().h_full().flex().flex_col().bg(Theme::bg_body()).text_color(Theme::text()).font_family(theme::ui_family())
             // The bar only drags the window; the page title heads the centred column.
             .child(div().h(px(crate::app::HEADER_H)).flex_none().flex().items_center().title_bar()
                 .when_some(ui::toolbar_color("toolbar.bg"), |d, c| d.bg(c))
-                .when(!self.sidebar_open, |d| d.pl(px(theme::TRAFFIC_LIGHTS_W)).child(self.header_navigation(cx))))
-            .child(div().id("settings-content").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.settings_scroll).child(crate::design::scroll::bar("settings-content", &self.settings_scroll, 0.))
+                .when(crate::ui::web_compact(), |d| d.px(px(4.)).child(self.web_compact_nav(false, cx)).child(div().flex_1()).child(self.web_compact_nav(true, cx)))
+                .when(!crate::ui::web_compact() && !self.sidebar_open, |d| d.pl(px(theme::TRAFFIC_LIGHTS_W)).child(self.header_navigation(cx))))
+            .child(div().id("settings-content").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.settings_scroll).child(crate::design::scroll::bar_corners("settings-content", &self.settings_scroll, 0., crate::design::scroll::WINDOW_R))
                 .child(div().w_full().flex().flex_col().items_center().px(px(margin)).pb(px(64.))
                     .child(div().w_full().max_w(px(if page == Page::Shortcuts { 760. } else { COLUMN_W })).flex().flex_col().gap(px(28.))
                         .when(compact_title, |d| d.gap(px(16.)))
@@ -2012,7 +2112,7 @@ impl Workspace {
                 switch("pref-update", p.auto_update).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.auto_update = !p.auto_update, cx)))).into_any_element());
         }
         rows.extend(links);
-        div().w_full().flex().flex_col().gap(px(28.))
+        div().w_full().flex().flex_col().gap(px(crate::design::geo().section_gap))
             .child(group(None, rows))
             .into_any_element()
     }
@@ -2044,6 +2144,34 @@ impl Workspace {
         })
     }
 
+    #[cfg(not(target_os = "ios"))]
+    fn interface_size_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pref = prefs().ui_font;
+        let custom = theme::custom_ui_font(&pref);
+        let size = theme::ui_font_size(&pref) as u8;
+        let selected = theme::UI_FONT_PRESETS.iter().position(|preset| *preset == pref)
+            .unwrap_or(if custom.is_some() { 4 } else { 1 });
+        let chooser = segmented("ui-font", &size_labels(), selected, move |w, index, cx| {
+            w.set_pref(|p| p.ui_font = theme::UI_FONT_PRESETS.get(index).map_or_else(|| size.to_string(), |preset| (*preset).into()), cx);
+        }, cx);
+        let step = |id, label, next: u8| setting_button(id, label, size != next)
+            .when(size != next, |d| d.on_click(cx.listener(move |w, _, _, cx| w.set_pref(|p| p.ui_font = next.to_string(), cx))));
+        let control = div().flex().max_w_full().flex_col().items_end().gap(px(10.)).child(chooser)
+            .when(custom.is_some(), |d| d.child(size_stepper(step("ui-font-minus", "−", (size - 1).max(theme::UI_FONT_MIN)),
+                f32::from(size), step("ui-font-plus", "+", (size + 1).min(theme::UI_FONT_MAX)))));
+        row(tr("界面字号", "Interface size"), None, control).into_any_element()
+    }
+
+    fn interface_size_presets(&self, cx: &mut Context<Self>) -> AnyElement {
+        const PRESETS: [&str; 3] = ["small", "", "large"];
+        let pref = prefs().ui_font.clone();
+        let selected = PRESETS.iter().position(|item| *item == pref).unwrap_or(usize::MAX);
+        let current_size = (selected == usize::MAX).then(|| format!("{} pt", theme::ui_font_size(&pref)).into());
+        row(tr("界面字号", "Interface size"), current_size,
+            segmented("ui-font", &[tr("小", "Small"), tr("标准", "Default"), tr("大", "Large")], selected,
+                |w, i, cx| w.set_pref(|p| p.ui_font = PRESETS[i].into(), cx), cx)).into_any_element()
+    }
+
     fn appearance_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let current = prefs().theme_id();
         let list = themes::themes();
@@ -2070,7 +2198,7 @@ impl Workspace {
                 }
                 w.theme_menu = if w.theme_menu.is_some() { None } else { Some(open_id.clone()) };
                 cx.notify();
-            }));
+            })).into_any_element();
         // One group, top to bottom: the choice, how it looks, its stylesheet.
         // The preview is a page of the theme on a quiet band, like a sheet on a desk.
         let list = themes::themes();
@@ -2092,7 +2220,7 @@ impl Workspace {
                 segmented("motion", &[tr("克制", "Low"), tr("丰富", "High")], usize::from(prefs().motion == "high"),
                     |w, i, cx| w.set_pref(|p| p.motion = ["", "high"][i].into(), cx), cx)).into_any_element(),
         ];
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_family = "wasm")))]
         rows.push(
             // Desktop material has no equivalent in the iOS app.
             // 窗口背景: the sidebar sits on the desktop material by
@@ -2103,66 +2231,73 @@ impl Workspace {
                     window.refresh();
                 }))).into_any_element()
         );
-        rows.extend([
-            // 界面字号: the sidebar and this page together, so the pairs
-            // (label, description) stay in proportion.
-            row(tr("界面字号", "Interface size"), None, {
-                let sel = match prefs().ui_font.as_str() { "small" => 0, "large" => 2, _ => 1 };
-                segmented("ui-font", &[tr("小", "Small"), tr("标准", "Default"), tr("大", "Large")], sel,
-                    |w, i, cx| w.set_pref(|p| p.ui_font = ["small", "", "large"][i].into(), cx), cx)
-            }).into_any_element(),
-            self.font_row(FontTarget::Ui, tr("界面字体", "Interface font"),
-                tr("侧栏、菜单和设置页用这个字体；文档用下面的「文档字体」。", "The sidebar, menus and settings use it; the note has its own below."), cx).into_any_element(),
-        ]);
-        if crate::FEI_NOTES {
-            rows.push(row(tr("界面风格", "Interface style"), None,
-                segmented("interface-style", &InterfaceStyle::ALL.map(InterfaceStyle::title), usize::from(prefs().interface_style() == InterfaceStyle::Notes),
-                    |w, i, cx| w.set_pref(|p| p.interface_style = InterfaceStyle::ALL[i].id().into(), cx), cx)).into_any_element());
-        }
-        rows.extend([
-            row(tr("文档主题", "Document theme"), None, picker).into_any_element(),
-            self.font_row(FontTarget::Doc, tr("文档字体", "Document font"),
-                tr("正文和标题用这个字体，代码块仍用主题的等宽字体。", "Body text and headings use it; code keeps the theme's monospace face."), cx).into_any_element(),
-            #[cfg(not(target_os = "ios"))]
-            row(tr("正文字号", "Text size"), None, {
-                let body = themes::active().num("page.size");
-                let pref = prefs().doc_size.clone();
-                let pt = themes::doc_size_pt(&pref, body);
-                let preset = themes::DOC_PRESETS.iter().position(|n| themes::doc_size_pt(n, body) == pt);
-                let custom = DOC_CUSTOM.with(|c| c.get()) || preset.is_none();
-                let sel = if custom { 4 } else { preset.unwrap_or(1) };
-                let step = move |d: f32| move |w: &mut Workspace, _: &ClickEvent, _: &mut Window, cx: &mut Context<Workspace>| {
-                    let next = (pt + d).clamp(themes::DOC_MIN, themes::DOC_MAX);
-                    if next != pt { w.set_doc_size_soon(format!("{next}"), cx) }
-                };
-                div().flex_none().flex().flex_col().items_end().gap(px(10.))
-                    .child(segmented("doc-size", &[tr("小", "Small"), tr("标准", "Default"), tr("大", "Large"), tr("特大", "Extra large"), tr("自定义", "Custom")], sel,
-                        move |w, i, cx| {
-                            DOC_CUSTOM.with(|c| c.set(i == 4));
-                            // 自定义 starts at the size in force; a preset brings its own
-                            w.set_pref(|p| p.doc_size = if i == 4 { format!("{pt}") } else { themes::DOC_PRESETS[i].into() }, cx)
-                        }, cx))
-                    .when(custom, |d| d.child(div().flex_none().flex().items_center().gap(px(12.))
-                        .child(button("doc-size-minus", "−").on_click(cx.listener(step(-1.))))
-                        .child(div().w(px(56.)).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(format!("{pt} pt")))
-                        .child(button("doc-size-plus", "+").on_click(cx.listener(step(1.))))))
-            }).into_any_element(),
-            #[cfg(not(target_os = "ios"))]
-            row(tr("文档大纲", "Outline"), desc(tr("在正文左侧显示标题目录。", "Shows the headings beside the text.")),
-                switch("pref-outline", !prefs().hide_outline).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.hide_outline = !p.hide_outline, cx)))).into_any_element(),
-            sample.into_any_element(),
-        ]);
-        if THEME_CSS { rows.push(row(tr("主题 CSS", "Theme CSS"), Some(where_),
+        #[cfg(not(target_os = "ios"))]
+        let interface_size = if crate::FEI_NOTES {
+            self.interface_size_presets(cx)
+        } else {
+            self.interface_size_row(cx)
+        };
+        #[cfg(target_os = "ios")]
+        let interface_size = self.interface_size_presets(cx);
+        let interface_font = self.font_row(FontTarget::Ui, tr("界面字体", "Interface font"),
+            tr("侧栏、菜单和设置页用这个字体；文档用下面的「文档字体」。", "The sidebar, menus and settings use it; the note has its own below."), cx).into_any_element();
+        let style = crate::FEI_NOTES.then(|| row(tr("界面风格", "Interface style"), None,
+            segmented("interface-style", &InterfaceStyle::ALL.map(InterfaceStyle::title), usize::from(prefs().interface_style() == InterfaceStyle::Notes),
+                |w, i, cx| w.set_pref(|p| p.interface_style = InterfaceStyle::ALL[i].id().into(), cx), cx)).into_any_element());
+        let theme_row = row(tr("文档主题", "Document theme"), None, picker).into_any_element();
+        let doc_font = self.font_row(FontTarget::Doc, tr("文档字体", "Document font"),
+            tr("正文和标题用这个字体，代码块仍用主题的等宽字体。", "Body text and headings use it; code keeps the theme's monospace face."), cx).into_any_element();
+        let doc_size = row(tr("正文字号", "Text size"), None, {
+            let body = themes::doc_base_size(themes::active());
+            let pref = prefs().doc_size.clone();
+            let pt = themes::doc_size_pt(&pref, body);
+            let custom = themes::custom_size(&pref).is_some();
+            let sel = if custom { 4 } else { themes::DOC_PRESETS.iter().position(|preset| *preset == pref).unwrap_or(1) };
+            let step = move |d: f32| move |w: &mut Workspace, _: &ClickEvent, _: &mut Window, cx: &mut Context<Workspace>| {
+                let next = (pt + d).clamp(themes::DOC_MIN, themes::DOC_MAX);
+                if next != pt { w.set_doc_size_soon(format!("{next}"), cx) }
+            };
+            div().flex().max_w_full().flex_col().items_end().gap(px(10.))
+                .child(segmented("doc-size", &size_labels(), sel,
+                    move |w, i, cx| {
+                        DOC_SIZE_GEN.with(|g| g.set(g.get() + 1));
+                        // 自定义 starts at the size in force; a preset brings its own
+                        w.set_pref(|p| p.doc_size = if i == 4 { pt.clamp(themes::DOC_MIN, themes::DOC_MAX).round().to_string() } else { themes::DOC_PRESETS[i].into() }, cx)
+                    }, cx))
+                .when(custom, |d| d.child(size_stepper(button("doc-size-minus", "−").on_click(cx.listener(step(-1.))),
+                    pt, button("doc-size-plus", "+").on_click(cx.listener(step(1.))))))
+        }).into_any_element();
+        let sample = sample.into_any_element();
+        let css = THEME_CSS.then(|| row(tr("主题 CSS", "Theme CSS"), Some(where_),
                 div().flex().flex_wrap().items_center().gap(px(8.))
                     .when(customized || own, |d| d.child(link_button("theme-remove", if customized { tr("恢复默认", "Restore") } else { tr("删除", "Delete") })
                         .on_click(cx.listener(move |w, _, _, cx| w.remove_theme(&rm_id, cx)))))
                     .child(button("theme-duplicate", tr("复制为新主题", "Duplicate")).on_click(cx.listener(move |w, _, _, cx| w.duplicate_theme(&dup_id, cx))))
-                    .child(button("theme-edit", tr("编辑 CSS", "Edit CSS")).on_click(cx.listener(move |w, _, _, cx| w.edit_theme(&edit_id, cx))))).into_any_element()); }
-        div().w_full().flex().flex_col().gap(px(28.))
-            .child(div().w_full().flex().flex_col().gap(px(8.))
-                .child(group(None, rows))
-                .children(errors.into_iter().chain(warnings.into_iter().take(8).map(|w| format!("{}：{w}", tr("未生效", "Ignored")))).map(|e| div().px(px(4.)).text_size(px(crate::mobile::ui_font_small())).line_height(px(crate::mobile::ui_font_small() + 6.)).text_color(Theme::danger()).child(e)))
-                )
+                    .child(button("theme-edit", tr("编辑 CSS", "Edit CSS")).on_click(cx.listener(move |w, _, _, cx| w.edit_theme(&edit_id, cx))))).into_any_element());
+        rows.extend([interface_size, interface_font]);
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if crate::FEI_NOTES {
+            let preferences = prefs();
+            let choice = match crate::web_accent::selected(&preferences) {
+                "amber" => 1,
+                "custom" => 2,
+                _ => 0,
+            };
+            rows.push(row(tr("强调色", "Accent color"), None,
+                segmented("interface-accent", &[tr("飞记蓝", "Fei Blue"), tr("琥珀金", "Amber"), tr("自定义", "Custom")], choice,
+                    |w, i, cx| match i {
+                        0 | 1 => w.set_pref(|p| p.interface_accent = ["blue", "amber"][i].into(), cx),
+                        _ => crate::browser_sync::choose_interface_accent(),
+                    }, cx)).into_any_element());
+        }
+        rows.extend(style);
+        rows.extend([theme_row, doc_font, doc_size]);
+        rows.push(row(tr("文档大纲", "Outline"), desc(tr("在正文左侧显示标题目录。", "Shows the headings beside the text.")),
+            switch("pref-outline", !prefs().hide_outline).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.hide_outline = !p.hide_outline, cx)))).into_any_element());
+        rows.push(sample);
+        rows.extend(css);
+        div().w_full().flex().flex_col().gap(px(8.)).child(group(None, rows))
+            .children(errors.into_iter().chain(warnings.into_iter().take(8).map(|w| format!("{}：{w}", tr("未生效", "Ignored")))).map(|e| div().px(px(4.)).text_size(px(crate::mobile::ui_font_small())).line_height(px(crate::mobile::ui_font_small() + 6.)).text_color(Theme::danger()).child(e)))
             .into_any_element()
     }
 
@@ -2256,14 +2391,27 @@ impl Workspace {
         cx.notify();
     }
 
+    fn library_trash_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        row(tr("回收站", "Trash"), Some(crate::trash::retention_note().into()),
+            button("open-trash", tr("打开", "Open")).on_click(cx.listener(|w, _, _, cx| w.open_settings_trash(cx)))).into_any_element()
+    }
 
+    fn history_limit_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let limit = self.personal_history_limit(cx);
+        row(tr("版本历史", "Version history"),
+            desc(tr("每篇文档保留的历史版本数（1–30 份）", "Snapshots kept for each document (1–30)")),
+            div().flex_none().flex().items_center().gap(px(12.))
+                .child(button("history-minus", "−").on_click(cx.listener(|w, _, window, cx| w.change_history_limit(-1, window, cx))))
+                .child(div().w(px(40.)).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(limit.to_string()))
+                .child(button("history-plus", "+").on_click(cx.listener(|w, _, window, cx| w.change_history_limit(1, window, cx))))).into_any_element()
+    }
 
     fn library_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.personal_settings_store(cx).is_none() {
+        if !crate::WEB_LIBRARY && self.personal_settings_store(cx).is_none() {
             return div().child(tr("请在飞记主窗口打开个人文档库设置。", "Open your personal library settings in the main Fei Notes window.")).into_any_element();
         }
         let mut rows = Vec::new();
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
         rows.extend(self.library_mode_rows(cx));
         if !crate::FEI_NOTES {
             let reveal = crate::local_folders::show_in_files();
@@ -2295,15 +2443,9 @@ impl Workspace {
                 button("open-root", tr("打开…", "Open…")).on_click(cx.listener(|w, _, window, cx| w.open_folder_dialog(window, cx)))).into_any_element());
             rows.extend(folders);
         }
-        rows.push(row(tr("回收站", "Trash"), Some(crate::trash::retention_note().into()),
-                    button("open-trash", tr("打开", "Open")).on_click(cx.listener(|w, _, _, cx| w.open_settings_trash(cx)))).into_any_element());
-        rows.push(row(tr("版本历史", "Version history"),
-            desc(tr("每篇文档保留的历史版本数（1–30 份）", "Snapshots kept for each document (1–30)")),
-            div().flex_none().flex().items_center().gap(px(12.))
-                .child(button("history-minus", "−").on_click(cx.listener(|w, _, window, cx| w.change_history_limit(-1, window, cx))))
-                .child(div().w(px(40.)).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(self.personal_history_limit(cx).to_string()))
-                .child(button("history-plus", "+").on_click(cx.listener(|w, _, window, cx| w.change_history_limit(1, window, cx))))).into_any_element());
-        div().w_full().flex().flex_col().gap(px(8.))
+        rows.push(self.library_trash_row(cx));
+        rows.push(self.history_limit_row(cx));
+        div().w_full().flex().flex_col().gap(px(crate::design::geo().section_gap))
             .child(group(None,rows))
             .when(!crate::FEI_NOTES, |d| d.child(group(None, vec![
                 // #237: files no document (the Trash included) mentions.
@@ -2322,16 +2464,205 @@ impl Workspace {
                     }))).into_any_element(),
             ])))
             .children({
-                #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-                { Some(self.product_library_groups(cx)) }
-                #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
+                #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
+                { Some(group(Some(tr("导入与导出", "Import and Export")), self.library_transfer_rows(cx)).pt(px(8.))) }
+                #[cfg(not(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
                 { None::<Div> }
             })
             .into_any_element()
     }
 
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    fn library_mode_rows(&self, _: &App) -> [AnyElement; 2] {
+        let restored = crate::browser_sync::restored_library();
+        let cached = crate::browser_sync::cloud_cached();
+        let library = restored.unwrap_or_else(|| if cached { "iCloud".into() }
+            else { tr("此浏览器", "This Browser").into() });
+        [
+                current_library_row(library),
+                row(tr("本机文档库", "Local library"), None,
+                    button("web-library-list", tr("打开…", "Open…"))
+                        .on_click(|_, _, _| crate::browser_sync::action("list-libraries"))).into_any_element(),
+        ]
+    }
+
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    fn library_transfer_rows(&self, _: &mut Context<Self>) -> Vec<AnyElement> {
+        [
+                crate::browser_sync::writable().then(|| row(tr("从 Quiet.md 迁移", "Migrate from Quiet.md"), desc(tr("保留文档、文件夹、附件和回收站，复制到当前文档库。", "Copy documents, folders, attachments and trash into this library.")),
+                    button("web-import-library", tr("选择文件夹…", "Choose Folder…"))
+                        .on_click(|_, _, _| crate::browser_sync::pick_import("quiet-library", None))).into_any_element()),
+                Some(if crate::browser_sync::cloud_cached() {
+                    row(tr("导出 iCloud 文档库副本", "Export an iCloud Library Copy"),
+                        desc(tr("将自己的文档和共享原文保存为本机副本，可离线恢复。", "Save your documents and owned shared originals as an offline-restorable copy.")),
+                        if crate::browser_sync::cloud_connected() && crate::browser_sync::cloud_online() {
+                            button("web-export-cloud-library", tr("导出…", "Export…"))
+                                .on_click(|_, _, _| crate::browser_sync::action("export-cloud-backup")).into_any_element()
+                        } else { setting_status(tr("连接 iCloud 后可导出", "Connect to iCloud to export")).into_any_element() }).into_any_element()
+                } else {
+                    row(tr("导出整库文件", "Export Library File"),
+                        desc(tr("包含本地文档、文件夹、附件、历史版本和回收站。", "Includes local documents, folders, attachments, history and trash.")),
+                        if crate::browser_sync::writable() {
+                            button("export-library-backup", tr("导出…", "Export…"))
+                                .on_click(|_, _, _| crate::browser_sync::action("export-backup")).into_any_element()
+                        } else { setting_status(tr("请在可编辑的标签页导出", "Export from the editing tab")).into_any_element() }).into_any_element()
+                }),
+                Some(
+                row(tr("从整库文件恢复", "Restore from Library File"), desc(tr("校验并预览整库文件。恢复后的本地文档库会单独打开。", "Verify and preview a library file. A restored local library opens separately.")),
+                    button("check-library-backup", tr("选择文件…", "Choose File…"))
+                        .on_click(|_, _, _| crate::browser_sync::action("check-backup"))).into_any_element()),
+        ].into_iter().flatten().collect()
+    }
+
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    fn web_cloud_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::browser_sync::CloudSyncPhase;
+        let read_only = crate::browser_sync::cloud_read_only();
+        let connected = crate::browser_sync::cloud_connected();
+        let cached = crate::browser_sync::cloud_cached();
+        let online = crate::browser_sync::cloud_online();
+        let page = div().w_full().flex().flex_col().gap(px(16.))
+            .when(self.web_settings_share_return.is_some(), |d| d.child(div().flex()
+                .child(link_button("web-cloud-back-to-share", tr("‹ 共享同步状态", "‹ Shared sync status"))
+                    .on_click(cx.listener(|w, _, _, cx| w.close_settings(cx))))));
+        if !cached && !connected {
+            let title = tr("同步未开启", "Sync is off");
+            let connect = tr("开启 iCloud 同步…", "Enable iCloud Sync…");
+            return page.child(group(None, vec![row(title,
+                desc(if read_only {
+                    if online { tr("连接后可在网页查看你的 iCloud 文档。", "Connect to view your iCloud documents in the browser.") }
+                    else { tr("联网后可连接 iCloud。", "Connect to the internet to sign in to iCloud.") }
+                } else if online { tr("当前使用本机文档库。开启后可跨设备同步和多人实时协作。",
+                    "You’re using your local library. Turn on iCloud to sync between devices and collaborate in real time.") }
+                    else { tr("当前处于离线状态。联网后可开启 iCloud 同步。", "Connect to the internet to turn on iCloud sync.") }),
+                button("web-cloud-connect", connect)
+                    .when(online, |d| d.on_click(|_, _, _| crate::browser_sync::action("account")))
+                    .when(!online, |d| d.opacity(0.45).cursor_default())).into_any_element()])).into_any_element();
+        }
+        let syncing = crate::browser_sync::cloud_syncing();
+        let last_success = crate::browser_sync::cloud_sync_time();
+        let state = crate::browser_sync::cloud_message();
+        let pending = crate::browser_sync::sync_queue();
+        let applying = crate::browser_sync::pending_cloud_updates();
+        let movements = crate::browser_sync::shared_move_issues();
+        let affected = crate::browser_sync::sync_issue_ids().into_iter().chain(movements.keys().cloned())
+            .collect::<std::collections::BTreeSet<_>>().len();
+        let (sync_title, detail) = if read_only {
+            let (title, detail) = if !online {
+                (tr("等待联网", "Waiting for connection"), tr("联网后可读取 iCloud 上的最新内容。", "Connect to the internet to read the latest iCloud documents."))
+            } else if !connected {
+                (tr("账户待验证", "Account verification required"), tr("重新连接 iCloud 后可恢复同步。", "Reconnect to iCloud to resume syncing."))
+            } else if syncing {
+                (tr("正在同步", "Syncing"), tr("正在读取 iCloud 上的最新内容。", "Reading the latest iCloud documents."))
+            } else if matches!(crate::browser_sync::cloud_sync_phase(), CloudSyncPhase::Retry) {
+                (tr("等待自动重试", "Waiting to retry automatically"), tr("也可点「立即同步」。", "You can also choose Sync Now."))
+            } else if last_success.is_empty() {
+                (tr("同步已开启", "Sync is on"), tr("可在飞记 App 中编辑 iCloud 文档。", "Edit your iCloud documents in the Fei Notes app."))
+            } else {
+                (tr("已同步", "Up to date"), tr("可在飞记 App 中编辑 iCloud 文档。", "Edit your iCloud documents in the Fei Notes app."))
+            };
+            (title, detail.into())
+        } else if !online {
+            (tr("等待联网", "Waiting for connection"), tr("改动保存在此浏览器。", "Changes are saved in this browser.").into())
+        } else {
+            let (title, detail) = if !connected {
+                (tr("账户待验证", "Account verification required"), tr("重新连接 iCloud 后可恢复同步。", "Reconnect to iCloud to resume syncing."))
+            } else {
+                match crate::browser_sync::cloud_sync_phase() {
+                    CloudSyncPhase::Checking => (tr("正在连接 iCloud", "Connecting to iCloud"), tr("正在检查 iCloud 更新。", "Checking for iCloud updates.")),
+                    CloudSyncPhase::Downloading => (tr("正在下载改动", "Downloading changes"), tr("正在读取其他设备的改动。", "Reading changes from your other devices.")),
+                    CloudSyncPhase::Applying => (tr("正在应用改动", "Applying changes"), tr("正在将收到的改动保存到此浏览器。", "Saving received changes in this browser.")),
+                    CloudSyncPhase::Uploading => (tr("正在上传改动", "Uploading changes"), tr("等待 iCloud 确认已保存的改动。", "Waiting for iCloud to confirm saved changes.")),
+                    CloudSyncPhase::Retry => (tr("等待自动重试", "Waiting to retry automatically"), tr("已保存的文档可以继续使用。也可以点「立即同步」。", "You can keep using saved documents or choose Sync Now.")),
+                    CloudSyncPhase::Quota => (tr("iCloud 空间不足", "iCloud storage is full"), tr("待上传改动保存在此浏览器。腾出空间后可点「立即同步」。", "Pending changes are saved in this browser. Free up space and choose Sync Now.")),
+                    CloudSyncPhase::LocalSaveFailed => (tr("本地保存失败", "Could not save in this browser"), tr("可重试同步，或打开文档导出恢复副本。", "Retry sync or open the document to export a recovery copy.")),
+                    _ if syncing => (tr("正在同步", "Syncing"), tr("正在检查 iCloud 更新。", "Checking for iCloud updates.")),
+                    _ if affected > 0 => (tr("部分内容未同步", "Some items couldn’t sync"), tr("打开下方详情可处理保留在此浏览器的改动。", "Open the details below to review saved changes.")),
+                    _ if applying > 0 => (tr("等待应用改动", "Waiting to apply changes"), tr("部分改动依赖尚未收到的同步记录。", "Some changes depend on sync records that haven’t arrived.")),
+                    _ if pending > 0 => (tr("等待上传", "Waiting to upload"), tr("待上传改动保存在此浏览器。", "Pending changes are saved in this browser.")),
+                    CloudSyncPhase::UpToDate => (tr("已同步", "Up to date"), tr("本次同步已获 iCloud 确认。", "iCloud confirmed this sync.")),
+                    _ => (tr("同步已开启", "Sync is on"), tr("已连接 iCloud。", "Connected to iCloud.")),
+                }
+            };
+            (title, if !connected && !state.is_empty() { state } else { detail.into() })
+        };
+        let can_sync = connected && online && !syncing && (read_only || crate::browser_sync::writable());
+        let control = if !connected && online {
+            button("web-cloud-account", tr("重新连接 iCloud…", "Reconnect to iCloud…"))
+                .on_click(|_, _, _| crate::browser_sync::action("account"))
+        } else {
+            button("web-sync-now", tr("立即同步", "Sync Now"))
+                .when(can_sync, |d| d.on_click(|_, _, _| crate::browser_sync::action("sync")))
+                .when(!can_sync, |d| d.opacity(0.45).cursor_default())
+        };
+        let cloud_status = row(sync_title, Some(detail), control).into_any_element();
+        let disable = row(tr("关闭 iCloud 同步", "Turn Off iCloud Sync"),
+            desc(if read_only { tr("切换到本机文档库，保留 iCloud 文档。", "Switch to the local library and keep your iCloud documents.") }
+                else { tr("切换到本机文档库，保留 iCloud 文档和待上传改动。", "Switch to the local library and keep your iCloud documents and pending changes.") }),
+            button("web-switch-local", tr("关闭…", "Turn Off…"))
+                .on_click(|_, _, _| crate::browser_sync::confirm_switch_local())).into_any_element();
+        let account = if connected { tr("已连接", "Connected") } else { tr("待重新验证", "Verification required") };
+        let last_success = if last_success.is_empty() { tr("暂无记录", "No recorded sync").into() } else { last_success };
+        let mut cloud_rows = vec![cloud_status,
+            row(tr("上次同步成功", "Last successful sync"), None, sync_status_value(last_success)).into_any_element(),
+            row(tr("iCloud 账户", "iCloud Account"), None, sync_status_value(account)).into_any_element(),
+        ];
+        if cached {
+            if pending > 0 {
+                cloud_rows.push(row(tr("待上传", "Waiting to upload"), None,
+                    sync_status_value(crate::localized_format!("{} 条同步记录", "{} sync records", pending))).into_any_element());
+            }
+            if applying > 0 {
+                cloud_rows.push(row(tr("本机待应用", "Pending on this device"), None,
+                    sync_status_value(crate::localized_format!("{} 条同步记录", "{} sync records", applying))).into_any_element());
+            }
+            if affected > 0 {
+                let action = if self.web_sync_issues_open { tr("收起", "Hide Details") } else { tr("查看详情", "Show Details") };
+                cloud_rows.push(row(tr("未同步的内容", "Items That Couldn’t Sync"),
+                    Some(if movements.is_empty() { crate::localized_format!("{} 篇文档需要处理。", "Documents needing attention: {}.", affected) }
+                        else { crate::localized_format!("{} 项需要处理。", "Items needing attention: {}.", affected) }.into()),
+                    button("web-sync-issues", action).on_click(cx.listener(|w, _, _, cx| {
+                        w.web_sync_issues_open = !w.web_sync_issues_open;
+                        cx.notify();
+                    }))).into_any_element());
+                if self.web_sync_issues_open { cloud_rows.extend(self.web_sync_issue_rows(cx)); }
+            }
+        }
+        page.child(connected_cloud_groups(cloud_rows, disable)).into_any_element()
+    }
+
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    fn web_sync_issue_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        use crate::web_protocol::share_move::PauseReason;
+        let movements = crate::browser_sync::shared_move_issues();
+        let mut held = crate::browser_sync::sync_issue_ids();
+        held.extend(movements.keys().cloned());
+        let mut entries = self.entries.iter().filter(|entry| held.contains(&entry.id));
+        let mut rows: Vec<_> = entries.by_ref().take(30).map(|entry| {
+            let id = entry.id.clone();
+            let detail = match movements.get(&id) {
+                Some((PauseReason::SourceChanged, true)) => tr("个人原文有新修改，已暂停移动。共享区保留已提交的版本。", "The original has new changes. The move is paused. The shared folder keeps the version already submitted."),
+                Some((PauseReason::SourceChanged, false)) => tr("个人原文有新修改，已暂停移动。", "The original has new changes. The move is paused."),
+                Some((PauseReason::DestinationChanged, _)) => tr("共享位置已变更，个人原文已保留。", "The shared location changed. Your original is still in My Documents."),
+                None => tr("本地修改已保留，可打开并导出恢复副本。", "Local changes are preserved. Open the document to export a recovery copy."),
+            };
+            row(crate::model::display_title(&entry.title),
+                desc(detail),
+                button(SharedString::from(format!("web-sync-issue-{id}")), if entry.meta.folder.is_some() { tr("打开文件夹", "Open Folder") } else { tr("打开文档", "Open Document") })
+                    .on_click(cx.listener(move |w, _, window, cx| w.open(&id, window, cx)))).into_any_element()
+        }).collect();
+        if entries.next().is_some() {
+            rows.push(row(tr("显示前 30 篇文档", "Showing the First 30 Documents"), None, div()).into_any_element());
+        } else if rows.len() < held.len() {
+            let label = if rows.is_empty() { tr("没有可打开的文档", "No Documents Available to Open") }
+                else { tr("部分记录没有可打开的文档", "Some Records Have No Document to Open") };
+            rows.push(row(label, None, div()).into_any_element());
+        }
+        rows
+    }
+
     pub(crate) fn open_settings_trash(&mut self, cx: &mut Context<Self>) {
-        if self.personal_settings_store(cx).is_none() { return; }
+        if !crate::WEB_LIBRARY && self.personal_settings_store(cx).is_none() { return; }
         #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
         if self.is_shared() {
             cx.defer(|cx| {
@@ -2354,13 +2685,13 @@ impl Workspace {
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-    fn product_library_groups(&self, cx: &mut Context<Self>) -> Div {
+    fn library_transfer_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut files = vec![row(tr("从 Quiet.md 迁移", "Migrate from Quiet.md"),
             desc(tr("将文档复制到当前文档库。", "Copy documents into your current library.")),
             button("import-legacy-library", tr("选择文件夹…", "Choose Folder…"))
                 .on_click(cx.listener(|w, _, window, cx| w.import_legacy_library(window, cx)))).into_any_element()];
         files.extend(self.backup_rows(cx));
-        group(Some(tr("导入与导出","Import and Export")),files).pt(px(8.))
+        files
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -2525,9 +2856,7 @@ impl Workspace {
             _ => div().into_any_element(),
         };
         let mut rows = vec![row(sync.title,sync.detail.map(Into::into),control).into_any_element()];
-        rows.extend(sync.rows.into_iter().map(|(_,label,value)|row(label,None,div()
-            .text_size(px(crate::mobile::ui_font())).line_height(px(crate::mobile::ui_font() + 7.))
-            .text_color(Theme::text_caption()).child(value)).into_any_element()));
+        rows.extend(sync.rows.into_iter().map(|(_,label,value)|row(label,None,sync_status_value(value)).into_any_element()));
         rows.extend(self.sync_issues_entry(root,cx));
         if sync.action != Action::Plans && !crate::cloud_trial::testflight() && cloud_subscription::sheet_available() {
             rows.push(self.subscription_entry(cx));
@@ -2536,12 +2865,8 @@ impl Workspace {
         let disable = if self.library_switching { setting_status(tr("正在准备文档库", "Preparing library")).into_any_element() }
         else { button("cloud-disable",tr("关闭…","Turn Off…"))
             .on_click(cx.listener(|w, _, _, cx| w.begin_cloud_disable(cx))).into_any_element() };
-        let page = div().flex().flex_col().gap(px(16.))
-            .child(group(Some(tr("同步状态","Sync status")), rows));
-        #[cfg(target_os = "macos")]
-        let page = page.child(group(None,vec![self.sync_diagnostics_row(cx)]));
-        page.child(group(None,vec![row(tr("关闭 iCloud 同步","Turn Off iCloud Sync"),
-            desc(cloud_disable_detail()),disable).into_any_element()]))
+        connected_cloud_groups(rows, row(tr("关闭 iCloud 同步", "Turn Off iCloud Sync"),
+            desc(cloud_disable_detail()), disable).into_any_element())
     }
 
     #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
@@ -2864,9 +3189,7 @@ impl Workspace {
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     fn library_mode_rows(&self, cx: &App) -> [AnyElement; 2] {
         [
-            row(tr("当前文档库","Current library"),None,
-                div().text_size(px(crate::mobile::ui_font())).line_height(px(crate::mobile::ui_font() + 7.))
-                    .text_color(Theme::text_caption()).child(self.cloud_library_label(cx))).into_any_element(),
+            current_library_row(self.cloud_library_label(cx)),
             row(tr("本机数据文件夹","Local data folder"),None,
                 button("reveal-library",tr("在访达中显示","Show in Finder"))
                     .on_click(|_, _, cx| cx.reveal_path(&crate::store::Store::root_dir()))).into_any_element(),
@@ -2938,17 +3261,25 @@ impl Workspace {
     }
 
     fn about_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
         let release_rows = {
+            #[allow(unused_mut)]
             let mut rows: Vec<AnyElement> = about_public_links().into_iter().map(|(id, title, url)| {
                 row(title, None, button(id, tr("打开", "Open")).on_click(move |_, _, cx| cx.open_url(url))).into_any_element()
             }).collect();
-            rows.extend([(c"FeiSupportURL", "about-support", tr("支持", "Support")),
-                (c"FeiPrivacyURL", "about-privacy", tr("隐私政策", "Privacy Policy")),
-                (c"FeiTermsURL", "about-terms", tr("使用条款", "Terms of Use"))].into_iter().filter_map(|(key, id, title)| {
-                let url = release_url(key)?;
+            rows.extend([(c"FeiSupportURL", Some("https://feinotes.app/support/"), "about-support", tr("支持", "Support")),
+                (c"FeiPrivacyURL", Some("https://feinotes.app/privacy/"), "about-privacy", tr("隐私政策", "Privacy Policy")),
+                (c"FeiTermsURL", None, "about-terms", tr("使用条款", "Terms of Use"))].into_iter().filter_map(|(key, web, id, title)| {
+                #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+                let url = { let _ = web; release_url(key)? };
+                #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                let url = { let _ = key; web?.to_owned() };
                 Some(row(title, None, button(id, tr("打开", "Open")).on_click(move |_, _, cx| cx.open_url(&url))).into_any_element())
             }));
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            rows.push(row(tr("开源许可与第三方声明", "Open Source Licenses and Notices"), None,
+                button("about-licenses", tr("打开", "Open")).on_click(|_, _, cx| cx.open_url("./THIRD_PARTY.md"))).into_any_element());
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             if let Some(notices) = std::env::current_exe().ok().and_then(|path| {
                 #[cfg(target_os = "macos")]
                 { Some(path.parent()?.parent()?.join("Resources/Open Source Licenses.txt")) }
@@ -2971,7 +3302,7 @@ impl Workspace {
             }
             Some(group(None, rows))
         };
-        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
+        #[cfg(not(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
         let release_rows: Option<Div> = None;
         let version = env!("CARGO_PKG_VERSION");
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -2979,12 +3310,19 @@ impl Workspace {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         let version = release_bundle_string(c"CFBundleVersion").filter(|build| !build.is_empty()).map(|build| format!("{version} ({build})")).unwrap_or(version);
         let footer_size = crate::mobile::ui_font_small();
-        div().w_full().flex().flex_col().gap(px(28.)).child(div().w_full().pt(px(24.)).flex().flex_col().items_center().gap(px(10.))
+        let product_description = product_about_description();
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let product_description = if crate::browser_sync::cloud_read_only() {
+            tr("在浏览器编辑本机文档，连接后可查看 iCloud 文档。", "Edit local documents in the browser and connect to view iCloud documents.")
+        } else { product_description };
+        div().w_full().flex().flex_col().gap(px(crate::design::geo().section_gap)).child(div().w_full().pt(px(24.)).flex().flex_col().items_center().gap(px(10.))
             .child(img(about_icon()).size(px(88.)))
             .child(div().text_size(px(20.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).child(crate::app_name()))
-            .child(div().text_size(px(crate::mobile::ui_font())).line_height(px(crate::mobile::ui_font() + 5.)).text_color(Theme::text_caption()).child(format!("{} {}", tr("版本", "Version"), version)))
+            .child(div().text_size(px(crate::mobile::ui_font())).line_height(px(crate::mobile::ui_font() + 5.)).text_color(Theme::text_caption())
+                .child(if crate::WEB_LIBRARY { tr("网页版 · Beta", "Web · Beta").into() }
+                    else { format!("{} {}", tr("版本", "Version"), version) }))
             .child(div().text_size(px(crate::mobile::ui_font())).line_height(px(crate::mobile::ui_font() + 7.)).text_color(Theme::text_caption()).child(if crate::FEI_NOTES {
-                product_about_description()
+                product_description
             } else { tr("本地优先的文档应用：无需账号，文档就是你电脑上的文件。", "A local-first document app. Your documents are stored as files on your Mac, with no account required.") })))
             .children(release_rows)
             .when(crate::FEI_NOTES, |d| d.child(div().w_full().px(px(4.)).text_size(px(footer_size))

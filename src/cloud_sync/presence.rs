@@ -39,12 +39,7 @@ impl Collaborator {
     }
 }
 
-pub(crate) fn badge_ink(color: Hsla) -> Hsla {
-    let rgb = color.to_rgb();
-    let linear = |value: f32| if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) };
-    let luminance = 0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b);
-    if luminance > 0.179 { gpui::black() } else { gpui::white() }
-}
+pub(crate) use crate::ui::collaborator_badge_ink as badge_ink;
 
 pub(crate) enum SelectionSource {
     Idle,

@@ -926,6 +926,8 @@ pub struct Off {
     pub file: bool,
     /// A Markdown file edited as itself: an image keeps its alt text (as its caption).
     pub alt: bool,
+    /// Keep an imported image's alt text while still recognising rich blocks.
+    pub image_caption: bool,
 }
 
 fn indent_of(line: &str) -> usize {
@@ -1180,7 +1182,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             continue;
         }
         if off.file && let Some((alt, src, width)) = image_line(body).map(|(a, s)| (md_inline(a).text, s.to_string(), None)).or_else(|| html_image_line(body)) {
-            let caption = (off.alt && !alt.is_empty()).then_some(alt);
+            let caption = ((off.alt || off.image_caption) && !alt.is_empty()).then_some(alt);
             let mut b = Block::new(
                 BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption, crop: None },
                 RichText::default(),

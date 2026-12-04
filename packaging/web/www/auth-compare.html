@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>飞记 · CloudKit 同日对照</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px/1.65 system-ui,sans-serif;max-width:800px;margin:36px auto;padding:0 20px}
+h1{font-size:26px;line-height:1.25}p{margin:12px 0}
+nav,.actions{display:flex;gap:12px;flex-wrap:wrap;margin:18px 0}
+nav a,button{font:inherit;padding:8px 12px;border:1px solid GrayText;border-radius:7px}
+nav a[aria-current]{background:Highlight;color:HighlightText;border-color:Highlight}
+table{border-collapse:collapse;width:100%;table-layout:fixed}th,td{text-align:left;padding:10px;vertical-align:top;border-block-end:1px solid GrayText;overflow-wrap:anywhere}
+th:first-child{width:22%}th:last-child{width:25%}
+small{color:GrayText}summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.55 ui-monospace,monospace}
+#apple-sign-in-button{margin:16px 0}#state{min-height:2em}
+</style>
+<h1>CloudKit 同日对照</h1>
+<p><small>飞记 Chrome · Development</small></p>
+<nav aria-label="选择测试账号">
+  <a id="account-cn" href="?account=cn" target="_blank" rel="noopener">大陆账号</a>
+  <a id="account-us" href="?account=us" target="_blank" rel="noopener">美区账号</a>
+</nav>
+<p id="state" role="status">选择测试账号后，在新标签页完成 Apple 授权。</p>
+<div id="run" hidden>
+  <div id="apple-sign-in-button" aria-label="使用 Apple 账号登录"></div>
+  <div id="apple-sign-out-button" hidden></div>
+  <table aria-label="授权检查结果">
+    <thead><tr><th scope="col">阶段</th><th scope="col">结果</th><th scope="col">请求会话</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">首次授权</th><td id="first-result">待登录</td><td id="first-session">—</td></tr>
+      <tr><th scope="row">刷新后</th><td id="reload-result">待刷新</td><td id="reload-session">—</td></tr>
+    </tbody>
+  </table>
+  <div class="actions">
+    <button type="button" id="reload" disabled>刷新并检查会话</button>
+    <button type="button" id="reset" hidden>开始新一轮</button>
+  </div>
+  <p><small>Apple SDK 的测试会话只在当前标签页内短期保留，完成刷新检查后清除。报告只记录脱敏诊断，不读取笔记。</small></p>
+  <details><summary>脱敏诊断报告</summary><pre id="diagnostic-report" aria-label="脱敏诊断报告"></pre></details>
+</div>
+<script type="module" src="./auth-compare.js?v=1"></script>
+</html>

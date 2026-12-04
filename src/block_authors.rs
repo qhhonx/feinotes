@@ -42,10 +42,10 @@ impl Author {
     }
 }
 
-#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+#[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
 pub(crate) use evidence::*;
 
-#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+#[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
 mod evidence {
     use super::*;
     use crate::{editor::core::TITLE, model::{Block, Document}};
@@ -208,11 +208,19 @@ impl crate::app::Workspace {
         { return false; }
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if self.is_shared() { return self.sharing_access(cx).is_some_and(|access| access != crate::cloud_sync::shared::Access::Revoked); }
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if let Some(id) = self.current.as_deref() { return crate::browser_shared::meta(id).is_some(); }
         false
     }
 
     pub(crate) fn showing_block_authors(&self) -> bool {
         self.authors_editor.is_some_and(|id| self.editor.as_ref().is_some_and(|ed| ed.entity_id() == id))
+    }
+
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) fn block_author_action_label(&self) -> &'static str {
+        if self.showing_block_authors() { crate::settings::tr("隐藏作者", "Hide Authors") }
+        else { crate::settings::tr("显示作者", "Show Authors") }
     }
 
     pub(crate) fn toggle_block_authors(&mut self, cx: &mut gpui::Context<Self>) {
@@ -270,7 +278,11 @@ impl crate::app::Workspace {
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             ed.set_shared_access(reading, paused, writable, cx);
             #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
-            ed.set_read_only(reading, cx);
+            {
+                #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                let reading = reading || !self.current.as_deref().is_some_and(|id| crate::browser_sync::can_edit(id, &ed.core.doc));
+                ed.set_read_only(reading, cx);
+            }
         });
         cx.notify();
     }
@@ -295,7 +307,14 @@ impl crate::app::Workspace {
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             return crate::cloud_sync::block_authors(self.store.root(), id, body, cx);
         }
-        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        {
+            let Some((id, editor)) = self.current.as_deref().zip(self.editor.as_ref()) else { return View::new(); };
+            let body = &editor.read(cx).core.doc;
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            return crate::browser_shared::block_authors(id, body);
+        }
+        #[cfg(not(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
         { let _ = cx; View::new() }
     }
 }

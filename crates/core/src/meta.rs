@@ -92,6 +92,19 @@ struct DeviceFile {
     items: BTreeMap<String, Fields>,
 }
 
+/// Check the browser picker’s staged metadata before the normal reader opens it.
+#[cfg(all(target_family = "wasm", feature = "sync-model"))]
+pub(super) fn validate_import_shards(root: &Path) -> Result<()> {
+    for (rel, path) in listing(root).0 {
+        match kind_of(&rel) {
+            Kind::Device => { serde_json::from_slice::<Device>(&crate::vfs::read(path)?)?; }
+            Kind::Shard(Some(_)) => { serde_json::from_slice::<ShardFile>(&crate::vfs::read(path)?)?; }
+            Kind::Whole | Kind::Shard(None) => {}
+        }
+    }
+    Ok(())
+}
+
 /// One field's winning value.
 #[derive(Clone, Debug)]
 pub(super) struct Won { pub v: Value, pub ts: u64, pub dev: String }

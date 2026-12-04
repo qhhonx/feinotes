@@ -39,6 +39,8 @@ impl R<'_> {
         let id = b.id;
         let painter = self.ed.boards.thumbs.borrow_mut().entry(id).or_default().clone();
         painter.borrow_mut().library_root = Some(self.ed.library_root.clone());
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        { painter.borrow_mut().web_shared_route = self.ed.web_shared_route.clone(); }
         let board = bd.clone();
         let empty = bd.elements.is_empty();
         let mobile = cfg!(target_os = "ios");
@@ -54,6 +56,7 @@ impl R<'_> {
             }
         }
         let group = SharedString::from(format!("board-{}", id.0));
+        let view_only = crate::WEB_LIBRARY && self.ed.read_only;
         // under the open board the thumbnail isn't seen: don't paint it every frame
         let covered = self.ed.boards.open.as_ref().is_some_and(|o| o.0 == id);
         let thumb = canvas(|_, _, _| {}, move |bounds, _, window, cx| if !covered { paint_fit(&mut painter.borrow_mut(), &board, bounds, PAD, window, cx) }).absolute().size_full();
@@ -67,7 +70,7 @@ impl R<'_> {
             .text_size(px(13.)).text_color(Theme::text())
             .hover(|s| s.bg(Theme::fill_hover()))
             .child(crate::ui::icon("whiteboard", 14., Theme::icon()))
-            .child(crate::settings::label("编辑"));
+            .child(if view_only { crate::settings::tr("打开画板", "Open board").to_string() } else { crate::settings::label("编辑") });
         // Keep the original touch area while giving the visible chip less padding.
         let open_btn = if mobile {
             div().h(px(crate::mobile::control(28.))).px(px(4.)).flex().items_center().child(chip)
@@ -93,7 +96,7 @@ impl R<'_> {
             .child(thumb)
             .when(empty, |d| d.child(div().absolute().size_full().flex().items_center().justify_center()
                 .text_size(px(13.)).text_color(Theme::text_placeholder()).child(crate::settings::label("空画板"))))
-            .when(!mobile || self.ed.can_open_board(cx), |d| d.child(open_btn))
+            .when(!mobile || self.ed.can_edit_board(cx), |d| d.child(open_btn))
             .when(!mobile, |d| d.tip_above("双击打开画板", None).on_click(cx.listener(move |e, ev: &ClickEvent, window, cx| {
                 if ev.click_count() >= 2 { e.open_board(id, window, cx); }
             })))
@@ -106,7 +109,16 @@ use gpui::prelude::FluentBuilder;
 impl Editor {
     pub(super) fn discard_open_board(&mut self) { self.boards.open = None; self.boards.card_offset = None; }
 
-    fn can_open_board(&self, _cx: &App) -> bool {
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(super) fn retain_board_preview(&mut self, next: &super::core::Core, cx: &mut Context<Self>) -> bool {
+        let Some((id, view, _)) = &self.boards.open else { return false; };
+        if !view.read(cx).read_only { return false; }
+        let Some(BlockKind::Board(board)) = next.block(*id).map(|block| &block.kind) else { return false; };
+        view.update(cx, |view, cx| view.replace_preview(board, cx));
+        true
+    }
+
+    fn can_edit_board(&self, _cx: &App) -> bool {
         if self.read_only || self.preview { return false; }
         #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
         return crate::cloud_sync::shared::can_edit_in(&self.library_root, _cx);
@@ -115,12 +127,13 @@ impl Editor {
     }
 
     pub(super) fn open_board(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.can_open_board(cx) { self.open_board_view(id, false, window, cx); }
+        let view_only = crate::WEB_LIBRARY && self.read_only;
+        if view_only || self.can_edit_board(cx) { self.open_board_view(id, view_only, window, cx); }
     }
 
     fn open_board_view(&mut self, id: BlockId, view_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(BlockKind::Board(bd)) = self.core.block(id).map(|b| b.kind.clone()) else { return };
-        if self.board_open() || self.preview { return; }
+        if self.board_open() || self.preview || (!view_only && !self.can_edit_board(cx)) { return; }
         if self.comments.open { self.close_comments(window, cx); }
         #[cfg(target_os = "ios")]
         {
@@ -129,15 +142,22 @@ impl Editor {
         }
         let view = cx.new(|cx| {
             let mut view = BoardView::new(bd, self.library_root.clone(), window, cx);
+            view.read_only = crate::WEB_LIBRARY && view_only;
             view.view_only = view_only;
+            if view_only { view.painter.borrow_mut().screen_frame_names = false; }
             view
+        });
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        view.update(cx, |view, _| {
+            view.painter.borrow_mut().web_shared_route = self.web_shared_route.clone();
+            view.export_name = crate::settings::display_title(&self.core.doc.title.text);
         });
         let sub = cx.subscribe_in(&view, window, move |e, view, ev: &BoardEvent, window, cx| {
             if !e.boards.open.as_ref().is_some_and(|(_, open, _)| open.entity_id() == view.entity_id()) { return; }
             match ev {
                 BoardEvent::Close => e.close_board((!view.read(cx).view_only).then(|| view.read(cx).board()), window, cx),
                 // Saved as it's edited: one document undo step per board session.
-                BoardEvent::Changed if !view.read(cx).view_only && e.can_open_board(cx) => {
+                BoardEvent::Changed if !view.read(cx).view_only && e.can_edit_board(cx) => {
                     if e.core.set_board(id, Arc::unwrap_or_clone(view.read(cx).board()), e.boards.saved_once) {
                         e.boards.saved_once = true;
                         e.changed_preserving_viewport(window, cx);
@@ -177,10 +197,10 @@ impl Editor {
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     pub(super) fn restore_handoff_board(&mut self, id: BlockId, center: [f64; 2], zoom: f64, selected: &[String], window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.boards.open.as_ref().is_some_and(|(open, _, _)| *open != id) { self.close_open_board(window, cx); }
-        if !self.board_open() { self.open_board_view(id, !self.can_open_board(cx), window, cx); }
+        if !self.board_open() { self.open_board_view(id, !self.can_edit_board(cx), window, cx); }
         let Some((open, view, _)) = &self.boards.open else { return false; };
         if *open != id { return false; }
-        let editable = !self.read_only && self.can_open_board(cx);
+        let editable = self.can_edit_board(cx);
         view.update(cx, |view, cx| {
             view.clear_selection();
             if editable && selected.iter().all(|id|view.scene.get_non_deleted_element(id).is_some()) {
@@ -205,7 +225,7 @@ impl Editor {
     pub(super) fn close_board(&mut self, board: Option<Arc<Board>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, ..)) = self.boards.open.take() else { return };
         if self.comments.open { self.close_comments(window, cx); }
-        if let Some(bd) = board && self.can_open_board(cx) && self.core.set_board(id, Arc::unwrap_or_clone(bd), self.boards.saved_once) {
+        if let Some(bd) = board && self.can_edit_board(cx) && self.core.set_board(id, Arc::unwrap_or_clone(bd), self.boards.saved_once) {
             self.changed_preserving_viewport(window, cx);
         }
         #[cfg(target_os = "ios")]
@@ -259,7 +279,7 @@ impl Editor {
     }
 
     /// The open board's view (the harness drops files on it).
-    #[cfg(feature = "devtools")]
+    #[cfg(any(feature = "devtools", all(target_family = "wasm", feature = "web-sync")))]
     pub fn board_view(&self) -> Option<Entity<BoardView>> { self.boards.open.as_ref().map(|o| o.1.clone()) }
 
     /// The open board, filling the note pane under the app's header.

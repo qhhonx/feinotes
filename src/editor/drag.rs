@@ -8,8 +8,8 @@ use super::core::{BlockSel, DropPlace, Seg, block_at, siblings_at};
 use super::render::{Env, Item, R, TOP, flattens, gap_before, margins, visible_with_gaps};
 use super::view::Editor;
 use crate::model::*;
-use crate::feishu_theme as theme;
 use crate::editor_theme::Theme;
+use crate::feishu_theme as theme;
 use crate::sidebar_drag::{Fade, QUICK, Spring};
 use gpui::{prelude::FluentBuilder, *};
 use rustc_hash::FxHashMap;
@@ -345,6 +345,9 @@ impl Editor {
 
     /// A press on a block handle: the drag starts once the pointer moves.
     pub(super) fn press_handle(&mut self, id: BlockId, at: Point<Pixels>) {
+        if self.read_only || self.preview {
+            return;
+        }
         if matches!(self.core.kind_of(id), None | Some(BlockKind::Grid | BlockKind::Column { .. })) {
             return;
         }
@@ -407,17 +410,21 @@ impl Editor {
         cx.notify();
     }
 
-    #[cfg(target_os = "ios")]
-    pub(super) fn cancel_block_drag(&mut self,cx:&mut Context<Self>) {
+    pub(super) fn cancel_block_drag(&mut self, cx: &mut Context<Self>) {
         if self.block_drag.take().is_some() {
+            *self.drag_fx.get_mut() = DragFx::default();
             self.toolbar_hidden = false;
             cx.notify();
         }
     }
 
     pub(super) fn end_block_drag(&mut self, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only || self.preview {
+            self.cancel_block_drag(cx);
+            return;
+        }
         #[cfg(target_os = "ios")]
-        if self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) {
+        if !crate::cloud_sync::shared::can_edit_in(&self.library_root, cx) {
             self.cancel_block_drag(cx);
             return;
         }
@@ -1005,7 +1012,7 @@ impl Editor {
             focused: false,
             selected: Rc::new(HashSet::new()),
             targets: RefCell::new(vec![]),
-            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
             cursor_texts: RefCell::default(),
             flat: None,
             cache: Rc::new(RefCell::new(HashMap::new())),

@@ -354,7 +354,8 @@ pub struct RichTextElement {
     /// Horizontal nudge for the placeholder glyphs only (caret stays put).
     pub placeholder_dx: f32,
     pub selection: Option<Range<usize>>,
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"),
+        all(target_family = "wasm", feature = "web-sync")))]
     pub remote: Vec<RemoteMark>,
     pub caret: Option<usize>,
     /// The caret sits at the end of a wrapped row: draw it there rather than
@@ -381,7 +382,8 @@ pub struct RichTextElement {
     pub fit_content: bool,
 }
 
-#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+#[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"),
+    all(target_family = "wasm", feature = "web-sync")))]
 pub struct RemoteMark {
     pub range: Option<Range<usize>>,
     pub caret: Option<usize>,
@@ -1232,7 +1234,8 @@ impl Element for RichTextElement {
                 window.paint_quad(fill(rect, color.opacity(0.15)).corner_radii(px(2.)));
             }
         }
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"),
+            all(target_family = "wasm", feature = "web-sync")))]
         for mark in &self.remote {
             if let Some(range) = &mark.range {
                 let start = self.text.text.floor_char_boundary(range.start.min(self.text.len()));
@@ -1356,7 +1359,7 @@ impl Element for RichTextElement {
                 window.paint_quad(fill(Bounds::new(point(r.left(), top), size(r.size.width, box_h)), color));
             }
         }
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
         {
             let font_h = px(self.spec.size * 1.18);
             let mut heads: Vec<_> = self.remote.iter().filter_map(|mark| {

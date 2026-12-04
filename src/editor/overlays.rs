@@ -82,7 +82,7 @@ pub fn kind_icon(k: &BlockKind) -> &'static str {
             4 => "heading-4",
             5 => "heading-5",
             6 => "heading-6",
-            _ => "heading-6",
+            _ => "heading",
         },
         BlockKind::Bullet { .. } => "list",
         BlockKind::Ordered { .. } => "list-ordered",
@@ -97,8 +97,8 @@ pub fn kind_icon(k: &BlockKind) -> &'static str {
         BlockKind::Raw { .. } => "file-text",
         BlockKind::SubPageList => "list-tree",
         BlockKind::Countdown(_) => "timer",
-        BlockKind::Board(_) => "board",
-        BlockKind::DataTable(_) => "doc-table",
+        BlockKind::Board(_) => "palette",
+        BlockKind::DataTable(_) => "table",
         BlockKind::File(_) => "paperclip",
     }
 }
@@ -538,7 +538,7 @@ impl Editor {
         let lane = if native { 0. } else { self.slash_bar.room(PAD) };
         let mut list = self.slash_bar.make_room(div()
             .id("slash-list")
-            .w(px(SLASH_W))
+            .w(px(slash_w))
             .max_h(px(max_h))
             .overflow_y_scroll()
             .track_scroll(&self.slash_scroll)

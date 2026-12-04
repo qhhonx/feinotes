@@ -450,22 +450,48 @@ fn file_block_from_path(root: &Path, p: &Path) -> Option<Block> {
     fdl_core::vfs::create_dir_all(&dir).ok()?;
     let dest = dir.join(&name);
     fdl_core::vfs::copy(p, &dest).ok()?;
+    Some(attachment_block(name, crate::store::asset_source_in(root, &dest), size))
+}
+
+pub(crate) fn attachment_block(name: String, src: String, size: u64) -> Block {
     let view = match preview_of(&name) {
         Some(Kind::Audio) => FileView::Preview,
         Some(Kind::Video) if size < VIDEO_PREVIEW_MAX => FileView::Preview,
         Some(Kind::Pdf | Kind::Word | Kind::Excel | Kind::Ppt) if size < DOC_PREVIEW_MAX => FileView::Preview,
         _ => FileView::Card,
     };
-    let f = FileBlock { src_kind: "path".into(), src: crate::store::asset_source_in(root, &dest), name, view, preview: Default::default() };
-    Some(Block::new(BlockKind::File(f), RichText::default()))
+    let f = FileBlock { src_kind: "path".into(), src, name, view, preview: Default::default() };
+    Block::new(BlockKind::File(f), RichText::default())
+}
+
+pub(crate) fn insert_file_blocks(core: &mut super::core::Core, blocks: Vec<Block>, target: Option<(BlockId, DropPlace)>) -> bool {
+    let Some(last) = blocks.last().map(|b| b.id) else { return false; };
+    core.clear_block_sel();
+    core.cell_sel = None;
+    match target.filter(|(id, _)| core.block(*id).is_some()) {
+        Some((id, place)) => {
+            core.insert_blocks_at(blocks, id, place);
+            core.sel = Selection::caret(Pos::new(last, 0));
+        }
+        None => {
+            if core.sel.head.block == TITLE && let Some(first) = core.doc.blocks.first().map(|b| b.id) {
+                core.insert_blocks_at(blocks, first, DropPlace::Before);
+            } else {
+                core.insert_blocks(blocks);
+            }
+            let p = core.ensure_paragraph_after(last);
+            core.sel = Selection::caret(Pos::new(p, 0));
+        }
+    }
+    true
 }
 
 /// Opens the attachment right away (the card's 预览, the video's play).
-fn open_listener(f: FileBlock, cx: &mut Context<Editor>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+fn open_listener(f: FileBlock, cx: &Context<Editor>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
     cx.listener(move |e: &mut Editor, _: &MouseDownEvent, window, cx| {
         cx.stop_propagation();
         window.prevent_default();
-        e.preview_file(&f, cx);
+        e.open_attachment(&f, cx);
     })
 }
 
@@ -503,7 +529,10 @@ impl R<'_> {
         // `hovered` covers the pointer over the block and its open handle
         // menu; only the menu gets the accent-tinted ring (as code blocks do).
         let menu_on = hovered && matches!(&ed.menu, Some(Menu::Block { block, .. }) | Some(Menu::Add { block, .. }) if *block == id);
-        let path = local_path(&self.ed.library_root, f);
+        let path = if crate::WEB_LIBRARY { None } else { local_path(&self.ed.library_root, f) };
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let size = (f.src_kind != "token").then(|| crate::browser_sync::asset_size(&f.src, ed.web_shared_route.as_deref())).flatten();
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
         let size = path.as_ref().and_then(|p| ed.file.size(p));
         let kind = kind_of(&f.name);
         let preview = size.and_then(|_| preview_kind(f));
@@ -535,13 +564,18 @@ impl R<'_> {
         // so does a double click on a file that opens in a window of its own
         // (the first click selected it; asked twice, that window only comes forward).
         let open_on_click = {
-            let f = f.clone();
-            let own = !crate::FEI_NOTES && path.as_deref().is_some_and(crate::local_files::opens_here);
+            let file = f.clone();
+            let own_path = path.clone().filter(|p| !crate::FEI_NOTES && crate::local_files::opens_here(p));
+            let own = own_path.is_some();
             cx.listener(move |e: &mut Editor, ev: &MouseDownEvent, window, cx| {
                 if (ev.click_count == 1 || own && ev.click_count == 2) && !ev.modifiers.shift && (e.read_only || e.active_file(e.focus.is_focused(window)) == Some(id)) {
                     cx.stop_propagation();
                     window.prevent_default();
-                    e.open_file(&f, cx);
+                    if let Some(path) = &own_path {
+                        cx.emit(super::view::EditorEvent::OpenFile(path.clone()));
+                    } else {
+                        e.open_attachment(&file, cx);
+                    }
                 }
             })
         };
@@ -748,11 +782,15 @@ impl R<'_> {
                 }
             }
             _ => {
-                let pending = size.is_none() && ed.shared_file_pending(f, cx);
-                let missing = size.is_none() && !pending;
+                #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                let available_on_demand = f.src_kind == "path" && crate::browser_sync::can_fetch_cloud_attachment(&f.src);
+                #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+                let available_on_demand = false;
+                let missing = size.is_none() && !available_on_demand;
                 let desc = match size {
                     Some(n) => format_size(n),
-                    None if pending => crate::settings::tr("正在下载…", "Downloading…").into(),
+                    None if available_on_demand => crate::settings::tr("从 iCloud 下载", "Download from iCloud").into(),
+                    None if crate::WEB_LIBRARY => crate::settings::tr("附件尚未下载", "Attachment not downloaded").into(),
                     None => crate::settings::text("文件不存在").into(),
                 };
                 let av = matches!(kind, Kind::Video | Kind::Audio);
@@ -765,9 +803,10 @@ impl R<'_> {
                     .items_center()
                     .justify_center()
                     .rounded(px(radius))
-                    .when(!pending, |d| d.cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
-                        .tip_above(if av { crate::settings::text("播放") } else { crate::settings::text("预览") }, None))
-                    .child(icon(if av { "circle-play" } else { "eye-open" }, 20., if size.is_none() { Theme::text_disabled() } else { Theme::icon() }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Theme::fill_hover()))
+                    .tip_above(crate::settings::text(if av && !crate::WEB_LIBRARY { "播放" } else { "预览" }), None)
+                    .child(icon(if av && !crate::WEB_LIBRARY { "circle-play" } else { "eye-open" }, 20., if missing { Theme::text_disabled() } else { Theme::icon() }))
                     .on_mouse_down(MouseButton::Left, l);
                 // The file card: white, hairline, crisp radius 5, the button drop.
                 div()
@@ -857,12 +896,12 @@ impl Editor {
         { let _ = (f, cx); false }
     }
 
-    pub(super) fn open_file(&mut self, f: &FileBlock, cx: &mut Context<Self>) {
-        if !crate::FEI_NOTES && let Some(path) = local_path(&self.library_root, f)
-            .filter(|p| p.fs_is_file() && crate::local_files::opens_here(p)) {
-            cx.emit(super::view::EditorEvent::OpenFile(path));
-            return;
+    pub(super) fn open_attachment(&mut self, f: &FileBlock, cx: &mut Context<Self>) {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if f.src_kind == "token" || !crate::browser_sync::preview_attachment(&f.src, &f.name, self.web_shared_route.as_deref()) {
+            self.toast(crate::settings::tr("附件尚未下载", "Attachment not downloaded"), cx);
         }
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
         self.preview_file(f, cx);
     }
 
@@ -886,10 +925,15 @@ impl Editor {
 
     /// 下载: a copy where the save panel says (Downloads first).
     pub(super) fn download_file(&mut self, f: &FileBlock, cx: &mut Context<Self>) {
-        let Some(src) = local_path(&self.library_root, f).filter(|p| p.fs_is_file()) else {
-            if !self.shared_file_pending(f, cx) { self.toast(crate::settings::text("文件不存在"), cx); }
-            return;
-        };
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        {
+            if f.src_kind == "token" || !crate::browser_sync::download_attachment(&f.src, &f.name, self.web_shared_route.as_deref()) {
+                self.toast(crate::settings::tr("附件尚未下载", "Attachment not downloaded"), cx);
+            }
+        }
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        {
+        let Some(src) = local_path(&self.library_root, f).filter(|p| p.is_file()) else { return self.toast(crate::settings::text("文件不存在"), cx) };
         #[cfg(target_os = "ios")]
         {
             let name = Path::new(&f.name).file_name().map(|v|v.to_owned()).unwrap_or_else(||"Attachment".into());
@@ -925,6 +969,7 @@ impl Editor {
             .await;
         })
         .detach();
+        }
         }
     }
 
@@ -1046,15 +1091,16 @@ impl Editor {
             window.prevent_default();
         });
         let mut widths = vec![];
-        if preview.is_some_and(|k| k != Kind::Audio) {
+        if crate::WEB_LIBRARY || preview.is_some_and(|k| k != Kind::Audio) {
             let f = f.clone();
             bar = bar.child(
-                tool_btn("ftb-full").editor_icon("maximize").tip_above(crate::settings::text("全屏"), None).on_mouse_down(
+                tool_btn("ftb-full").editor_icon(if crate::WEB_LIBRARY { "eye-open" } else { "maximize" })
+                    .tip_above(crate::settings::text(if crate::WEB_LIBRARY { "预览" } else { "全屏" }), None).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |e, _, window, cx| {
                         cx.stop_propagation();
                         window.prevent_default();
-                        e.preview_file(&f, cx);
+                        e.open_attachment(&f, cx);
                     }),
                 ),
             );
@@ -1078,13 +1124,14 @@ impl Editor {
                 }),
             ));
         widths.extend([tw::BUTTON, tw::SEPARATOR, tw::BUTTON]);
-        let views: &[(&'static str, &'static str, &'static str, FileView)] = if preview.is_some() {
+        let inline_preview = !crate::WEB_LIBRARY && preview.is_some();
+        let views: &[(&'static str, &'static str, &'static str, FileView)] = if inline_preview {
             &[("ftb-card", "view-card", "卡片视图", FileView::Card), ("ftb-preview", "view-preview", "预览视图", FileView::Preview)]
         } else {
             &[("ftb-card", "view-card", "卡片视图", FileView::Card)]
         };
         for &(key, ic, tip, v) in views {
-            let on = view == v || preview.is_none();
+            let on = view == v || !inline_preview;
             bar = bar.child(
                 Toggle::new(key)
                     .editor_icon(ic)
@@ -1142,7 +1189,7 @@ impl Editor {
     /// 预览视图, centred 4px above it.
     pub(super) fn file_card(&self, p: Pos, f: &FileBlock, cx: &mut Context<Self>) -> Option<AnyElement> {
         let r = self.probed(Probe::Button(p))?;
-        let preview = previewable(&f.name);
+        let preview = !crate::WEB_LIBRARY && previewable(&f.name);
         // 下载 | 文本视图 卡片视图 (预览视图): the views are toggles, this one pressed
         let n = if preview { 3 } else { 2 };
         let (_, w) = toolbar_layout(&[&[tw::BUTTON, tw::SEPARATOR][..], &vec![tw::TOGGLE; n]].concat());
@@ -1195,6 +1242,15 @@ impl Editor {
 
     /// 视频或文件: the picked files become attachments at the caret.
     pub(super) fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        {
+            let _ = window;
+            if !self.read_only && !self.preview && !self.composing() {
+                crate::browser_sync::pick_attachments(self.core.generation, self.core.sel, cx);
+            }
+        }
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        {
         #[cfg(target_os = "ios")]
         let stamp = super::format_mobile::SelectionStamp::capture(self,"file-picker");
         #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
@@ -1218,6 +1274,7 @@ impl Editor {
             });
         })
         .detach();
+        }
     }
 
     /// Copies `paths` into the library off the main thread, then inserts
@@ -1245,26 +1302,7 @@ impl Editor {
                 if failed {
                     e.toast(crate::settings::text("文件读取失败"), cx);
                 }
-                let Some(last) = blocks.last().map(|b| b.id) else { return };
-                e.core.clear_block_sel();
-                e.core.cell_sel = None;
-                match target.filter(|(t, _)| e.core.block(*t).is_some()) {
-                    Some((t, place)) => {
-                        e.core.insert_blocks_at(blocks, t, place);
-                        e.core.sel = Selection::caret(Pos::new(last, 0));
-                    }
-                    None => {
-                        if e.core.sel.head.block == TITLE
-                            && let Some(first) = e.core.doc.blocks.first().map(|b| b.id)
-                        {
-                            e.core.insert_blocks_at(blocks, first, DropPlace::Before);
-                        } else {
-                            e.core.insert_blocks(blocks);
-                        }
-                        let p = e.core.ensure_paragraph_after(last);
-                        e.core.sel = Selection::caret(Pos::new(p, 0));
-                    }
-                }
+                if !insert_file_blocks(&mut e.core, blocks, target) { return; }
                 crate::gpui_compat::focus(window, &e.focus, cx);
                 e.changed(window, cx);
             });

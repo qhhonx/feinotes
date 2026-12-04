@@ -19,7 +19,7 @@ struct PurgedTrash { errors: Vec<String> }
 
 /// 剩余时间: whole days left before the automatic 彻底删除.
 pub(crate) fn remaining(deleted: u64) -> String {
-    let end = deleted + TRASH_DAYS * 86_400;
+    let end = deleted.saturating_add(TRASH_DAYS * 86_400);
     let left = end.saturating_sub(crate::time::now());
     if left < 86_400 { crate::settings::text("即将彻底删除").into() } else { crate::localized_count!(left.div_ceil(86_400), "{} 天", "{} day", "{} days", left.div_ceil(86_400)) }
 }
@@ -37,19 +37,21 @@ pub(crate) fn page_header(ws: &Workspace, title: &'static str, left: f32, cx: &m
 
 /// `page_header` with any title element (a folder page puts its breadcrumbs there).
 pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f32, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    let compact = crate::ui::web_compact();
     div()
         .id("page-header")
-        .h(px(crate::app::HEADER_H))
+        .h(px(if compact { 52. } else { crate::app::HEADER_H }))
         .flex_none()
         .flex()
         .items_center()
         // Clear of the traffic lights, like the document header.
-        .pl(if ws.sidebar_open { px(left) } else { px(theme::TRAFFIC_LIGHTS_W) })
-        .pr(px(crate::ui::header_right_inset()))
+        .pl(if compact { px(4.) } else if ws.sidebar_open { px(left) } else { px(theme::TRAFFIC_LIGHTS_W) })
+        .pr(px(if compact { 6. } else { crate::ui::header_right_inset() }))
         .title_bar()
         .when_some(crate::ui::toolbar_color("toolbar.bg"), |d, c| d.bg(c))
-        .when(!ws.sidebar_open && cfg!(target_os = "windows"), |d| d.child(div().mr(px(12.)).child(ws.header_navigation(cx))))
-        .when(!ws.sidebar_open && !cfg!(target_os = "windows"), |d| {
+        .when(compact, |d| d.border_b_1().border_color(crate::ui::list_line()).child(ws.web_compact_nav(ws.view == crate::app::View::Home, cx)))
+        .when(!compact && !ws.sidebar_open && cfg!(target_os = "windows"), |d| d.child(div().mr(px(12.)).child(ws.header_navigation(cx))))
+        .when(!compact && !ws.sidebar_open && !cfg!(target_os = "windows"), |d| {
             d.child(
                 Button::ghost("open-sidebar")
                     .no_drag()
@@ -66,9 +68,7 @@ pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f3
         .child(div().flex_1())
 }
 
-/// Centred empty-state illustration and caption.
-/// An illustration in the app's look: `illus/dark/…` beside `illus/…` holds the dark one (light greys
-/// mirrored to deep ones), so a white bin doesn't glow on a dark page.
+/// An illustration in the app's look, using its dark variant when available.
 pub(crate) fn illus_for(path: &'static str) -> SharedString {
     if crate::theme::dark() && let Some(name) = path.strip_prefix("illus/") {
         let dark = format!("illus/dark/{name}");
@@ -77,7 +77,8 @@ pub(crate) fn illus_for(path: &'static str) -> SharedString {
     path.into()
 }
 
-pub(crate) fn empty_state(illus: &'static str, text: &'static str) -> Div {
+/// Centred empty-state illustration and caption.
+pub(crate) fn empty_state(illus: &'static str, text: impl Into<SharedString>) -> Div {
     div()
         .flex_1()
         .flex()
@@ -86,7 +87,7 @@ pub(crate) fn empty_state(illus: &'static str, text: &'static str) -> Div {
         .justify_center()
         .pb(px(64.))
         .child(img(illus_for(illus)).size(px(120.)))
-        .child(div().mt(px(16.)).text_size(px(13.)).line_height(px(20.)).text_color(Theme::text_caption()).child(text))
+        .child(div().mt(px(16.)).text_size(px(13.)).line_height(px(20.)).text_color(Theme::text_caption()).child(text.into()))
 }
 
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -100,33 +101,49 @@ pub(crate) fn backup_confirmation(prepared: &crate::cloud_sync::backup::Prepared
 }
 
 impl Workspace {
+    fn trash_kind(&self, id: &str) -> (bool, bool) {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if self.trash.iter().any(|entry| entry.id == id) { return crate::browser_sync::trash_kind(id); }
+        let _ = id;
+        (false, false)
+    }
+
     /// Where a trashed page goes back to: its parent if that page is live.
     pub(crate) fn trash_location(&self, t: &TrashEntry) -> String {
         t.parent
             .as_ref()
-            .and_then(|p| self.entries.iter().find(|e| &e.id == p))
-            .map_or_else(|| crate::settings::label("我的文档"), |e| display_title(&e.title))
+            .and_then(|p| self.entries.iter().find(|e| &e.id == p).map(|entry| display_title(&entry.title))
+                .or_else(|| self.trash.iter().find(|row| &row.id == p).map(|row| display_title(&row.title))))
+            .unwrap_or_else(|| crate::settings::label(if crate::web_shared_route(&t.id) { "共享文档" } else { "我的文档" }))
     }
 
-    pub(crate) fn render_trash(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_trash(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // 清空回收站: a labelled button, only when there is something to empty.
-        let empty = (!self.trash.is_empty()).then(|| Button::ghost("trash-empty").no_drag().mr(px(8.)).icon("bin").label(crate::settings::text("清空回收站"))
-            .on_click(cx.listener(|w, _, _, cx| { w.trash_menu = None; w.confirm = Some(Confirm::EmptyTrash); cx.notify(); })));
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let can_purge = self.trash.iter().any(|row| crate::browser_sync::can_edit_trash(&row.id));
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        let can_purge = true;
+        let empty = (can_purge && !self.trash.is_empty()).then(|| Button::ghost("trash-empty").no_drag().mr(px(8.)).icon("bin").label(crate::settings::text("清空回收站"))
+            .on_click(cx.listener(|w, _, _, cx| w.ask_empty_trash(cx))));
         let header = page_header(self, "回收站", 26., cx).children(empty).child(
             crate::ui::header_icon("trash-search", "search")
                 .tip_label(crate::shortcuts::keys(crate::settings::text("搜索(⌘ + J)")).into(), crate::ui::TipSide::Below)
                 .on_click(cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(crate::app::FocusSearch), cx))),
         );
         let mut page = div().flex_1().min_w_0().h_full().flex().flex_col().child(header)
-            .when(cfg!(all(target_os = "macos", feature = "cloudkit-sync")), |d| d.child(div().mx(px(26.)).pb(px(10.))
-                .text_size(px(13.)).line_height(px(19.)).text_color(Theme::text_caption()).child(ui_para(retention_note()))));
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            .when(crate::WEB_LIBRARY, |d| d.child(div().mx(px(26.)).pb(px(10.))
+                .text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 6.)).text_color(Theme::text_caption())
+                .child(ui_para(crate::localized_format!("删除的文档保留 {} 天后自动清除。",
+                    "Deleted documents are automatically removed after {} days.", TRASH_DAYS)))));
+        #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
         let recoveries = self.render_offline_recoveries(cx);
-        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
+        #[cfg(not(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
         let recoveries: Option<Div> = None;
         if self.trash.is_empty() && recoveries.is_none() {
             return page.child(empty_state("illus/empty-trash.svg", crate::settings::text("回收站暂无内容"))).into_any_element();
         }
+        let main_width = f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. };
+        let compact = crate::WEB_LIBRARY && main_width < 595.;
         // The list: 13pt tertiary headers over a hairline,
         // 15pt titles, 13pt secondary cells.
         let col = |w: Option<f32>, label: &'static str| {
@@ -158,25 +175,43 @@ impl Workspace {
             .child(div().w(px(48.)).flex_none());
         let mut list = div().id("trash-list").flex_1().min_h_0().overflow_y_scroll().px(px(24.)).pb(px(24.));
         for (i, t) in self.trash.iter().enumerate() {
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            let can_purge = crate::browser_sync::can_edit_trash(&t.id);
             let (id, id2) = (t.id.clone(), t.id.clone());
             let menu_open = self.trash_menu.as_ref().is_some_and(|(m, _, _)| *m == t.id);
             let title = display_title(&t.title);
-            let slot = format!("trash-more-{}", t.id);
-            let (record, lookup, slot2) = (self.more_bounds.clone(), self.more_bounds.clone(), slot.clone());
-            let more = Button::ghost(SharedString::from(slot.clone()))
+            let (folder, shared) = self.trash_kind(&t.id);
+            let more = Button::ghost(SharedString::from(format!("trash-more-{}", t.id)))
                 .sized(ButtonSize::Xs)
                 .icon("ellipsis")
                 .selected(menu_open)
-                .relative()
-                .child(canvas(move |b, _, _| { record.borrow_mut().insert(slot.clone(), b); }, |_, _, _, _| {}).absolute().inset_0())
-                .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
+                .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    // hung from the measured button, never the pointer
-                    let Some(b) = lookup.borrow().get(&slot2).copied() else { return };
-                    let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None);
-                    w.trash_menu = Some((id.clone(), pos, corner));
+                    let p = ev.position();
+                    if crate::WEB_LIBRARY { crate::gpui_compat::focus(window, &w.focus, cx); }
+                    w.trash_menu = Some((id.clone(), point(p.x + px(12.), p.y + px(14.)), Anchor::TopRight));
                     cx.notify();
                 }));
+            let leading = match (folder, shared, &t.icon) {
+                (true, shared, _) => crate::search::doc_icon_named(if shared { "folder-shared" } else { "folder" }),
+                (_, _, Some(e)) => div().size(px(24.)).mr(px(10.)).flex_none().flex().items_center().justify_center().text_size(px(18.)).child(e.clone()),
+                _ => doc_icon(),
+            };
+            let name = div().flex().items_center().min_w_0()
+                .child(div().id("trash-entry-title").relative().min_w_0().text_size(px(15.)).line_height(px(22.))
+                    .overflow_hidden().whitespace_nowrap().text_ellipsis()
+                    .when(crate::WEB_LIBRARY, |d| d.tip(&title, None)).child(ui_text(title)))
+                .children(crate::sidebar::web_shared_badge(shared && !folder).map(|badge| badge.ml(px(6.))));
+            let location = self.trash_location(t);
+            let remaining = remaining(t.deleted);
+            let details = div().flex().min_w_0().items_center().gap(px(7.)).text_size(px(12.)).text_color(Theme::text_caption())
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(location.clone())))
+                .child(div().flex_none().child("·"))
+                .child(div().flex_none().child(remaining.clone()));
+            let location_col = div().w(px(168.)).flex_none().pl(px(16.)).flex().items_center().gap(px(4.))
+                .child(icon("library", 16., Theme::icon()))
+                .child(div().min_w_0().text_size(px(13.)).text_color(Theme::text_caption()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(location)));
+            let time_col = div().w(px(168.)).flex_none().pl(px(20.)).text_size(px(13.)).text_color(Theme::text_caption()).child(remaining);
             let key = SharedString::from(format!("trash-row-{}", t.id));
             list = list.child(
                 div()
@@ -187,71 +222,59 @@ impl Workspace {
                     .when(i > 0, |d| d.border_t_1().border_color(row_line(lit(i - 1) || lit(i))))
                     .hover(row_hover)
                     .on_hover(cx.listener(move |w, on: &bool, _, cx| if w.home.hover_row(&key, *on) { cx.notify() }))
-                    .when(menu_open, |d| d.bg(Theme::fill_hover()).rounded(px(ROW_RADIUS)))
-                    .on_mouse_down(
+                    .when(menu_open, |d| d.bg(Theme::fill_hover()).border_color(transparent_black()).rounded(px(ROW_RADIUS)))
+                    .when(can_purge, |d| d.on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
+                        cx.listener(move |w, ev: &MouseDownEvent, window, cx| {
+                            if crate::WEB_LIBRARY { crate::gpui_compat::focus(window, &w.focus, cx); }
                             w.trash_menu = Some((id2.clone(), ev.position, Anchor::TopLeft));
                             cx.notify();
                         }),
-                    )
+                    ))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .pl(px(24.))
+                            .pl(px(if compact { 12. } else { 24. }))
                             .flex()
                             .items_center()
-                            .child(if t.folder {
-                                let glyph = if t.share_root.is_some() { "folder-shared" } else { "folder" };
-                                div().size(px(24.)).mr(px(10.)).flex_none().flex().items_center().justify_center()
-                                    .child(icon(glyph, 18., Theme::icon()))
-                            } else {
-                                match &t.icon {
-                                    Some(e) => div().size(px(24.)).mr(px(10.)).flex_none().flex().items_center().justify_center().text_size(px(18.)).child(e.clone()),
-                                    None => doc_icon(),
-                                }
-                            })
-                            .child(crate::ui::document_title(&title).text_size(px(15.)).line_height(px(22.)).child(ui_text(title)))
-                            .when(!t.folder && t.share_root.is_some(), |d| {
-                                d.child(crate::sidebar::shared_document_badge().ml(px(6.)))
-                            }),
+                            .child(leading)
+                            .child(div().min_w_0().flex().flex_col().gap(px(2.)).child(name).when(compact, |d| d.child(details))),
                     )
-                    .child(
-                        div()
-                            .w(px(168.))
-                            .flex_none()
-                            .pl(px(16.))
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(icon("folder", 16., Theme::icon()))
-                            .child(div().min_w_0().text_size(px(13.)).text_color(Theme::text_caption()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(self.trash_location(t)))),
-                    )
-                    .child(div().w(px(168.)).flex_none().pl(px(20.)).text_size(px(13.)).text_color(Theme::text_caption()).child(remaining(t.deleted)))
-                    .child(div().w(px(48.)).flex_none().flex().justify_end().pr(px(12.)).child(more)),
+                    .when(!compact, |d| d.child(location_col).child(time_col))
+                    .child(div().w(px(48.)).flex_none().flex().justify_end().pr(px(12.)).when(can_purge, |d| d.child(more))),
             );
         }
-        page = page.when(!self.trash.is_empty(), |page| page.child(table_header)).child(list.children(recoveries));
+        page = page.when(!compact && !self.trash.is_empty(), |page| page.child(table_header)).child(list.children(recoveries));
         page.into_any_element()
     }
 
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
     fn render_offline_recoveries(&self, cx: &mut Context<Self>) -> Option<Div> {
         use crate::settings::{button, tr};
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         let recoveries = crate::cloud_sync::offline_recoveries(self.store.root(), cx).ok()?;
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let recoveries = crate::browser_sync::offline_recoveries();
         if recoveries.is_empty() { return None; }
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let writable = crate::browser_sync::writable();
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        let writable = true;
         Some(div().mt(px(20.)).px(px(20.)).py(px(12.)).rounded(px(ROW_RADIUS))
             .border_1().border_color(crate::ui::list_line())
             .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(tr("离线恢复副本", "Offline Recovery Copies")))
-            .child(div().mt(px(4.)).text_size(px(13.)).text_color(Theme::text_caption()).child(ui_para(tr(
-                "可以将这台设备保留的离线改动另存为个人文档。",
-                "Save offline changes kept on this device as a personal document."))))
+            .child(div().mt(px(4.)).text_size(px(13.)).text_color(Theme::text_caption()).child(ui_para(if crate::WEB_LIBRARY {
+                tr("原文档已删除。此浏览器保留了删除时未包含的改动。", "The originals were deleted. This browser kept changes that were missing at deletion.")
+            } else { tr(
+                "原笔记已删除。这台 Mac 保留了删除时未包含的改动。",
+                "The original notes were deleted. This Mac kept changes that were missing at deletion.") })))
             .children(recoveries.into_iter().map(|(id, title)| {
                 let discard = id.clone();
                 div().mt(px(10.)).flex().flex_wrap().items_center().gap(px(8.))
                     .child(div().flex_1().min_w(px(120.)).max_w_full().text_size(px(14.)).child(ui_para(display_title(&title))))
-                    .child(button(SharedString::from(format!("keep-recovery-{id}")), tr("另存为新文档", "Save as New Document"))
+                    .when(writable, |d| d.child(button(SharedString::from(format!("keep-recovery-{id}")),
+                        if crate::WEB_LIBRARY { tr("另存为新文档", "Save as New Document") } else { tr("另存为新笔记", "Save as New Note") })
                         .on_click(cx.listener(move |w, _, window, cx| {
                             w.resolve_offline_recovery(&id, true, window, cx);
                         })))
@@ -259,14 +282,26 @@ impl Workspace {
                         .on_click(cx.listener(move |w, _, _, cx| {
                             w.confirm = Some(Confirm::DiscardOfflineRecovery(discard.clone()));
                             cx.notify();
-                        })))
+                        }))))
             })))
     }
 
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-    pub(crate) fn resolve_offline_recovery(&mut self, id: &str, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_shared() || self.library_switching || self.store.file_task_busy() { return; }
-        match crate::cloud_sync::resolve_offline_recovery(self.store.root(), id, keep, cx) {
+    #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
+    fn resolve_offline_recovery(&mut self, id: &str, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        let result = crate::cloud_sync::resolve_offline_recovery(self.store.root(), id, keep, cx);
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let result = crate::browser_sync::resolve_offline_recovery(id, keep);
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if result.is_ok() {
+            if self.current.as_deref() == Some(id) {
+                self.current = None;
+                self.editor = None;
+                self.editor_sub = None;
+            }
+            self.refresh_web_library(cx);
+        }
+        match result {
             Ok(Some(new)) => {
                 self.entries.set(self.store.list());
                 self.sort();
@@ -279,7 +314,13 @@ impl Workspace {
 
     pub(crate) fn render_trash_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (id, pos, corner) = self.trash_menu.clone()?;
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if !crate::browser_sync::can_edit_trash(&id) { return None; }
         let item = |key: &'static str, ic: &'static str, label: &'static str, danger: bool| crate::design::MenuItem::new(key).icon(ic).label(crate::settings::label(label)).destructive(danger);
+        if !self.trash.iter().any(|entry| entry.id == id) { return None; }
+        let (folder, _) = self.trash_kind(&id);
+        let restore = if folder { crate::settings::tr("恢复文件夹", "Restore Folder") } else { crate::settings::text("恢复") };
+        let purge = if folder { crate::settings::tr("彻底删除文件夹", "Permanently Delete Folder") } else { crate::settings::text("彻底删除") };
         let (a, b) = (id.clone(), id);
         let menu = crate::design::Popover::new("trash-menu")
             .menu()
@@ -290,12 +331,14 @@ impl Workspace {
                 w.trash_menu = None;
                 cx.notify();
             }))
-            .child(item("tm-restore", "restore", crate::settings::text("恢复"), false).on_click(cx.listener(move |w, _, _, cx| {
+            .child(item("tm-restore", "restore", restore, false).on_click(cx.listener(move |w, _, window, cx| {
+                if crate::WEB_LIBRARY { crate::gpui_compat::focus(window, &w.focus, cx); }
                 w.trash_menu = None;
                 w.confirm = Some(Confirm::Restore(a.clone()));
                 cx.notify();
             })))
-            .child(item("tm-purge", "bin", crate::settings::text("彻底删除"), true).on_click(cx.listener(move |w, _, _, cx| {
+            .child(item("tm-purge", "bin", purge, true).on_click(cx.listener(move |w, _, window, cx| {
+                if crate::WEB_LIBRARY { crate::gpui_compat::focus(window, &w.focus, cx); }
                 w.trash_menu = None;
                 w.confirm = Some(Confirm::Purge(b.clone()));
                 cx.notify();
@@ -305,62 +348,6 @@ impl Workspace {
                 .with_priority(2)
                 .into_any_element(),
         )
-    }
-
-    pub(crate) fn restore_doc(&mut self, id: &str, cx: &mut Context<Self>) {
-        let file_before = self.store.track_file_changes();
-        match self.store.restore(id) {
-            Ok(moved) => {
-                self.show_toast(if moved { crate::settings::text("恢复成功。部分文档由于原位置不存在，已恢复到“我的文档”") } else { crate::settings::text("恢复成功") }, cx);
-            }
-            Err(e) => {
-                let detail = e.chain().map(|cause| crate::settings::diagnostic(&cause.to_string())).collect::<Vec<_>>().join(": ");
-                let msg = crate::localized_format!("恢复失败：{}", "Could not restore document: {}", detail);
-                self.show_toast_kind(crate::ui::ToastKind::Error, &msg, cx);
-                self.status = crate::app::SaveStatus::Failed(msg);
-            }
-        }
-        self.entries.set(self.store.list());
-        self.sort();
-        self.sync_sub_pages(cx);
-        self.trash = self.store.list_trash();
-        self.show_store_warnings(cx);
-        self.remember_files(file_before, crate::settings::tr("恢复", "Restore"));
-    }
-
-    fn purge_doc(&mut self, id: &str, cx: &mut Context<Self>) {
-        let success = crate::settings::text("已彻底删除");
-        self.purge_trash(vec![id.to_string()], success, cx);
-    }
-
-    /// Purge personal Trash and route active linked items to their authoritative folders.
-    fn empty_trash(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let (personal, linked): (Vec<_>, Vec<_>) = self.trash.iter().partition(|item| {
-            if item.share_root.is_none() { return true; }
-            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-            { self.detach_ended_trash_document(item) }
-            #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
-            { false }
-        });
-        let ids = personal.into_iter().map(|item| item.id.clone()).collect();
-        let success = if !linked.is_empty() { crate::settings::tr("已清空个人回收站", "Personal Trash cleared") }
-            else { crate::settings::text("已清空回收站") };
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-        {
-            let mut groups = std::collections::BTreeMap::<String, Vec<String>>::new();
-            for item in linked {
-                if let Some(scope) = &item.share_root { groups.entry(scope.clone()).or_default().push(item.id.clone()); }
-            }
-            for (scope, ids) in groups {
-                if let Some(room) = self.linked_trash_room(&scope, cx) {
-                    self.change_shared_trash_items(room, ids, crate::sharing::SharedTrashAction::Purge, _window, cx);
-                } else {
-                    self.show_toast_kind(crate::ui::ToastKind::Error, crate::settings::tr(
-                        "部分共享项目当前无法删除，请确认其共享状态后重试。", "Some shared items cannot be deleted. Check their sharing status and try again."), cx);
-                }
-            }
-        }
-        self.purge_trash(ids, success, cx);
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -392,15 +379,89 @@ impl Workspace {
             .or_else(|| self.shared_list_room(scope, cx).filter(|room| room.scope.folder && room.scope.owner.is_none()))
     }
 
-    fn purge_trash(&mut self, ids: Vec<String>, success: &'static str, cx: &mut Context<Self>) {
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) fn restore_doc(&mut self, id: &str, cx: &mut Context<Self>) {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        let (result, changes) = match crate::browser_sync::restore(id) {
+            Ok((moved, changes)) => (Ok(moved), changes),
+            Err(error) => (Err(error), vec![]),
+        };
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        let (result, changes) = {
+            let before = self.store.track_file_changes();
+            (self.store.restore(id), before.take())
+        };
+        match result {
+            Ok(moved) => {
+                self.show_toast(if moved { crate::settings::text("恢复成功。部分文档由于原位置不存在，已恢复到“我的文档”") } else { crate::settings::text("恢复成功") }, cx);
+            }
+            Err(e) => {
+                let detail = e.chain().map(|cause| crate::settings::diagnostic(&cause.to_string())).collect::<Vec<_>>().join(": ");
+                let msg = crate::localized_format!("恢复失败：{}", "Could not restore document: {}", detail);
+                self.show_toast_kind(crate::ui::ToastKind::Error, &msg, cx);
+                self.status = crate::app::SaveStatus::Failed(msg);
+            }
+        }
+        self.entries.set(self.store.list());
+        self.sort();
+        self.sync_sub_pages(cx);
+        self.trash = self.store.list_trash();
+        self.show_store_warnings(cx);
+        self.remember_file_changes(changes, crate::settings::tr("恢复", "Restore"));
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+    pub(crate) fn restore_doc(&mut self, id: &str, cx: &mut Context<Self>) {
+        let file_before = self.store.track_file_changes();
+        match self.store.restore(id) {
+            Ok(moved) => {
+                self.show_toast(if moved { crate::settings::text("恢复成功。部分文档由于原位置不存在，已恢复到“我的文档”") } else { crate::settings::text("恢复成功") }, cx);
+            }
+            Err(e) => {
+                let detail = e.chain().map(|cause| crate::settings::diagnostic(&cause.to_string())).collect::<Vec<_>>().join(": ");
+                let msg = crate::localized_format!("恢复失败：{}", "Could not restore document: {}", detail);
+                self.show_toast_kind(crate::ui::ToastKind::Error, &msg, cx);
+                self.status = crate::app::SaveStatus::Failed(msg);
+            }
+        }
+        self.entries.set(self.store.list());
+        self.sort();
+        self.sync_sub_pages(cx);
+        self.trash = self.store.list_trash();
+        self.show_store_warnings(cx);
+        self.remember_files(file_before, crate::settings::tr("恢复", "Restore"));
+    }
+
+    fn purge_doc(&mut self, id: &str, cx: &mut Context<Self>) {
+        let success = crate::settings::text("已彻底删除");
+        self.purge_trash(vec![id.to_string()], success, false, cx);
+    }
+
+    pub(crate) fn ask_empty_trash(&mut self, cx: &mut Context<Self>) {
+        self.trash_menu = None;
+        self.confirm = Some(Confirm::EmptyTrash(self.trash.iter().map(|t| t.id.clone()).collect()));
+        cx.notify();
+    }
+
+    fn purge_trash(&mut self, ids: Vec<String>, success: &'static str, _clear: bool, cx: &mut Context<Self>) {
         if ids.is_empty() { return; }
         if self.file_history.busy || self.store.file_task_busy() {
             self.show_toast_kind(crate::ui::ToastKind::Info, crate::settings::tr(
                 "文档库正在处理文件，请稍后再试。", "The library is processing files. Try again shortly."), cx);
             return;
         }
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if crate::WEB_LIBRARY {
+            let result = if _clear { crate::browser_sync::clear_trash(&ids, success) }
+                else { crate::browser_sync::purge_trash(&ids, success) };
+            match result {
+                Ok(()) => self.refresh_web_library(cx),
+                Err(error) => self.show_toast_kind(crate::ui::ToastKind::Error, &error.to_string(), cx),
+            }
+            return;
+        }
         let later = ids.clone();
-        if self.after_tree_writes(move |w, _, cx| w.purge_trash(later, success, cx)) { return; }
+        if self.after_tree_writes(move |w, _, cx| w.purge_trash(later, success, _clear, cx)) { return; }
         let Some(task_guard) = self.store.begin_file_task() else { return };
         // Each top-level folder's 回收站 is its own: one writer, and one write, per top-level folder.
         let mut writers: Vec<(String, crate::store::Store, Vec<String>)> = vec![];
@@ -532,6 +593,9 @@ impl Workspace {
 
     pub(crate) fn confirm_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(c) = self.confirm.take() else { return };
+        if crate::WEB_LIBRARY && matches!(&c, Confirm::Delete { .. } | Confirm::Restore(_)) {
+            crate::gpui_compat::focus(window, &self.focus, cx);
+        }
         match c {
             Confirm::Delete { ids, batch } => {
                 if batch {
@@ -558,21 +622,38 @@ impl Workspace {
                 if self.handle_linked_trash(&id, crate::sharing::SharedTrashAction::Purge, window, cx) { return; }
                 self.purge_doc(&id, cx);
             }
-            Confirm::EmptyTrash => self.empty_trash(window, cx),
+            Confirm::EmptyTrash(ids) => {
+                let success = if self.trash.iter().all(|entry| ids.contains(&entry.id)) { "已清空回收站" } else { "已彻底删除" };
+                self.purge_trash(ids, crate::settings::text(success), true, cx);
+            }
             Confirm::RemoveUnused(files) => self.remove_unused_assets(files, window, cx),
             Confirm::Migrate(_) => self.migrate_library(window,cx),
-            Confirm::RemoveFolder(key, _) => self.remove_folder(&key, window, cx),
             Confirm::AddFolder(ask) => self.add_asked_folder(ask, window, cx),
+            Confirm::RemoveFolder(key, _) => self.remove_folder(&key, window, cx),
             Confirm::Import { what,target } => self.import_dropped(what,target,window,cx),
-            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            Confirm::MoveIntoOwnedShare { ids, route, .. } => {
+                if self.flush(cx) {
+                    match crate::browser_sync::stage_owner_move(&ids, &route) {
+                        Ok(()) => self.show_toast_kind(crate::ui::ToastKind::Info,
+                            crate::settings::tr("正在移入共享文件夹", "Moving into shared folder"), cx),
+                        Err(error) => self.show_toast_kind(crate::ui::ToastKind::Error, &error.to_string(), cx),
+                    }
+                }
+            }
+            #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
             Confirm::DiscardOfflineRecovery(id) => self.resolve_offline_recovery(&id, false, window, cx),
-            Confirm::Refs { show, no_ask } => {
-                if no_ask {
+            Confirm::Refs { document, show, no_ask,
+                #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                target,
+            } => {
+                #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                if self.web_reference_target(&document).as_deref() != Some(target.as_str()) { return; }
+                if self.current.as_deref() == Some(&document) && self.set_refs_hidden(!show, cx) && no_ask {
                     let mut s = self.store.settings();
                     s.refs_hide_no_ask = true;
                     let _ = self.store.save_settings(&s);
                 }
-                self.set_refs_hidden(!show, cx);
             }
             Confirm::SaveFailed => self.resolve_save_failed(true, window, cx),
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -585,9 +666,19 @@ impl Workspace {
             }, cx),
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             Confirm::RestoreLibraryBackup(prepared) => self.restore_library_backup(*prepared, cx),
-            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-            Confirm::CloudVersions { id, selected, .. } => {
-                if let Some(sequence) = selected { self.restore_cloud_version(&id, sequence, window, cx); }
+            #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
+            Confirm::CloudVersions { id, selected, versions } => {
+                if let Some(sequence) = selected {
+                    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                    if crate::browser_sync::cloud_read_only() {
+                        if let Some((_, time, _)) = versions.into_iter().find(|(version, _, _)| *version == sequence) {
+                            self.preview_cloud_version(&id, sequence, time, cx);
+                        }
+                        return;
+                    }
+                    let _ = versions;
+                    self.restore_cloud_version(&id, sequence, window, cx);
+                }
             }
         }
         cx.notify();
@@ -606,6 +697,13 @@ impl Workspace {
                 .unwrap_or_default()
         };
         Some(match c {
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            Confirm::MoveIntoOwnedShare { ids, title, .. } => (
+                crate::settings::tr("移入共享文件夹", "Move into shared folder").into(),
+                crate::localized_format!("将 {} 项移入「{}」。这个文件夹的所有成员都能访问移入的文档及子文件夹。",
+                    "Move {} items into “{}”. Everyone with access to this folder can access the moved documents and subfolders.", ids.len(), title),
+                crate::settings::tr("移入并共享", "Move and share"), false,
+            ),
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             Confirm::EndSharing { room } => {
                 let action = self.shared_end_label(room,cx);
@@ -633,38 +731,35 @@ impl Workspace {
             ),
             Confirm::Delete { ids, batch } => (
                 if *batch || ids.len() > 1 { crate::localized_count!(ids.len(), "是否删除所选的 {} 项？", "Delete the {} selected item?", "Delete the {} selected items?", ids.len()) } else { crate::localized_format!("是否删除： {}？", "Delete {}?", title_of(&ids[0])) },
-                crate::settings::text("删除的内容将进入回收站，30 天后自动彻底删除").to_string(),
+                if ids.iter().any(|id| crate::web_shared_route(id)) { crate::settings::tr(
+                    "所选内容将移入回收站，所有共享成员都将看不到这些内容。", "The selected items will be moved to Trash and removed from view for every member.") }
+                else if crate::WEB_LIBRARY { crate::settings::tr("所选内容将移入回收站，可以恢复。", "The selected items will be moved to Trash, where you can restore them.") }
+                else { crate::settings::text("删除的内容将进入回收站，30 天后自动彻底删除") }.to_string(),
                 crate::settings::text("删除"),
                 true,
             ),
-            Confirm::Restore(id) if self.trash.iter().any(|item| item.id == *id && item.folder) => (
-                crate::settings::tr("恢复文件夹？", "Restore folder?").into(),
-                crate::settings::tr("将恢复此文件夹和其中的项目。", "The folder and its contents will be restored.").into(),
-                crate::settings::text("恢复"), false),
+            Confirm::Restore(id) if self.trash_kind(id).0 => (
+                crate::settings::tr("恢复文件夹？", "Restore Folder?").into(),
+                crate::settings::tr("文件夹及其内容将恢复到原位置。", "The folder and its contents will return to their original location.").into(),
+                crate::settings::tr("恢复文件夹", "Restore Folder"), false),
             Confirm::Restore(_) => (crate::settings::text("确认恢复？").to_string(), crate::settings::text("确认后将恢复至原位置").to_string(), crate::settings::text("恢复"), false),
-            Confirm::EmptyTrash => (
+            Confirm::EmptyTrash(ids) => (
                 crate::settings::text("确认清空回收站？").to_string(),
-                crate::localized_count!(self.trash.len(), "回收站中的 {} 项将被彻底删除，无法恢复", "The {} item in the Trash will be deleted permanently. This cannot be undone.", "The {} items in the Trash will be deleted permanently. This cannot be undone.", self.trash.len()),
+                crate::localized_count!(ids.len(), "回收站中的 {} 项将被彻底删除，无法恢复", "The {} item in the Trash will be deleted permanently. This cannot be undone.", "The {} items in the Trash will be deleted permanently. This cannot be undone.", ids.len()),
                 crate::settings::text("清空"),
                 true,
             ),
-            Confirm::Purge(id) if self.trash.iter().any(|item| item.id == *id && item.folder) => (
-                crate::settings::tr("彻底删除文件夹？", "Permanently delete folder?").into(),
-                crate::settings::tr("此文件夹及其中的项目将无法恢复。", "The folder and its contents cannot be recovered.").into(),
-                crate::settings::text("删除"), true),
+            Confirm::Purge(id) if self.trash_kind(id).0 => (
+                crate::settings::tr("彻底删除文件夹？", "Permanently Delete Folder?").into(),
+                crate::settings::tr("删除后，文件夹及其内容将无法恢复。", "The folder and its contents cannot be recovered.").into(),
+                crate::settings::tr("彻底删除文件夹", "Permanently Delete Folder"), true),
             Confirm::Purge(_) => (crate::settings::text("确认彻底删除？").to_string(), crate::settings::text("彻底删除后，该页面及其子页面将无法恢复").to_string(), crate::settings::text("删除"), true),
-            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
             Confirm::DiscardOfflineRecovery(_) => (
-                crate::settings::tr("移除离线恢复项？", "Remove Offline Recovery Item?").into(),
-                crate::settings::tr("此恢复项将从这台设备的回收站移除。", "Remove this recovery item from Trash on this device.").into(),
-                crate::settings::tr("移除", "Remove"), true,
-            ),
-            Confirm::RemoveUnused(files) => (
-                crate::settings::text("清理未使用资源").to_string(),
-                crate::localized_format!("{} 个文件（{}）将移到文档库的 .quiet/removed-assets 文件夹，{} 天后自动删除；在此之前可以从那里拖回 .assets。", "{} files ({}) will be moved to .quiet/removed-assets in the library and deleted after {} days; until then they can be dragged back to .assets.",
-                    files.len(), crate::docinfo::format_size(files.iter().map(|(_, n)| n).sum()), crate::store::TRASH_DAYS),
-                crate::settings::text("移出"),
-                true,
+                crate::settings::tr("删除离线恢复副本？", "Delete Offline Recovery Copy?").into(),
+                if crate::WEB_LIBRARY { crate::settings::tr("此副本将从此浏览器移除。", "This copy will be removed from this browser.") }
+                else { crate::settings::tr("此副本将从这台 Mac 移除。", "This copy will be removed from this Mac.") }.into(),
+                crate::settings::text("删除"), true,
             ),
             Confirm::Refs { show: false, .. } => (
                 crate::settings::text("是否隐藏引用列表？").to_string(),
@@ -673,6 +768,13 @@ impl Workspace {
                 false,
             ),
             Confirm::Refs { show: true, .. } => (crate::settings::text("是否显示引用列表？").to_string(), crate::settings::text("选择显示后，协作者可再次查看本文的引用列表。").to_string(), crate::settings::text("显示"), false),
+            Confirm::RemoveUnused(files) => (
+                crate::settings::text("清理未使用资源").to_string(),
+                crate::localized_format!("{} 个文件（{}）将移到文档库的 .quiet/removed-assets 文件夹，{} 天后自动删除；在此之前可以从那里拖回 .assets。", "{} files ({}) will be moved to .quiet/removed-assets in the library and deleted after {} days; until then they can be dragged back to .assets.",
+                    files.len(), crate::docinfo::format_size(files.iter().map(|(_, n)| n).sum()), crate::store::TRASH_DAYS),
+                crate::settings::text("移出"),
+                true,
+            ),
             Confirm::Migrate(reason) => {
                 use crate::store::{ConsentReason, DeviceHint, SyncService};
                 let why = match reason {
@@ -709,6 +811,8 @@ impl Workspace {
                     crate::app::DropImport::Local(id) => crate::localized_format!("「{}」", "“{}”", title_of(id)),
                     crate::app::DropImport::Files(p) if p.len() == 1 => crate::localized_format!("「{}」", "“{}”", p[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
                     crate::app::DropImport::Files(p) => crate::localized_format!("这 {} 项", "these {} items", p.len()),
+                    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                    crate::app::DropImport::Browser { count, .. } => crate::localized_count!(*count, "这 {} 项", "{} item", "these {} items", count),
                 };
                 (
                     crate::localized_format!("是否将{}导入到「{}」？", "Import {} into “{}”?", what_s, place),
@@ -767,13 +871,24 @@ impl Workspace {
             ),
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             Confirm::RestoreLibraryBackup(prepared) => backup_confirmation(prepared),
-            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-            Confirm::CloudVersions { .. } => (
-                crate::settings::tr("iCloud 历史版本", "iCloud Version History").into(),
-                crate::settings::tr("选择一个版本，恢复为一篇新的文档。", "Choose a version to restore as a new document.").into(),
-                crate::settings::tr("恢复副本", "Restore a Copy"),
-                false,
-            ),
+            #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
+            Confirm::CloudVersions { .. } => {
+                #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                if crate::browser_sync::cloud_read_only() {
+                    return Some((
+                        crate::settings::tr("iCloud 历史版本", "iCloud Version History").into(),
+                        crate::settings::tr("选择一个版本查看正文。", "Choose a version to view its contents.").into(),
+                        crate::settings::tr("查看版本", "View Version"),
+                        false,
+                    ));
+                }
+                (
+                    crate::settings::tr("iCloud 历史版本", "iCloud Version History").into(),
+                    crate::settings::tr("选择一个版本，恢复为一篇新的文档。", "Choose a version to restore as a new document.").into(),
+                    crate::settings::tr("恢复副本", "Restore a Copy"),
+                    false,
+                )
+            },
         })
     }
 
@@ -796,7 +911,7 @@ impl Workspace {
         } else { None };
         #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
         let copy_choice = None::<Stateful<Div>>;
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
         let (version_list, ready) = if let Confirm::CloudVersions { versions, selected, .. } = c {
             let list = div().id("cloud-version-list").mt(px(12.)).max_h(px(220.)).overflow_y_scroll()
                 .children(versions.iter().map(|(sequence, time, preview)| {
@@ -815,11 +930,11 @@ impl Workspace {
                 }));
             (Some(list), selected.is_some())
         } else { (None, true) };
-        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
+        #[cfg(not(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
         let (version_list, ready) = (None::<Stateful<Div>>, true);
         let attached = copy_choice.is_some() && cfg!(target_os = "macos");
         let no_ask = match c {
-            Confirm::Refs { show: false, no_ask } => Some(*no_ask),
+            Confirm::Refs { show: false, no_ask, .. } => Some(*no_ask),
             _ => None,
         };
         let ok = if danger { Button::destructive("confirm-ok") } else { Button::primary("confirm-ok") }.label(action)
@@ -840,6 +955,7 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .title(title)
             .description(body)
+            .children(version_list)
             .footer(
                 div()
                     .flex()

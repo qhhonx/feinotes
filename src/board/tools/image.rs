@@ -9,11 +9,21 @@ use super::super::clipboard::{DropContent, DroppedFile, route_drop};
 use super::super::history::CaptureUpdateAction;
 use super::super::image::{generate_id_from_file, initialize_image_element, new_image_placeholder, normalize_file_mime_type, position_elements_on_grid};
 use super::super::types::{FileData, ImageStatus};
-use gpui::{Context, PathPromptOptions, Window};
+use gpui::{Context, Window};
+#[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+use gpui::PathPromptOptions;
 use std::path::PathBuf;
 
 /// The image tool: pick files, insert them at the view's center.
 pub fn pick_images(me: &mut BoardView, window: &mut Window, cx: &mut Context<BoardView>) {
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    {
+        let _ = (me, window);
+        crate::browser_sync::pick_board_pictures(cx);
+        return;
+    }
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+    {
     let picked = crate::devtools::take_pick();
     let rx = picked.is_none().then(|| cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(crate::settings::text("插入图片").into()), #[cfg(not(target_os = "ios"))] extensions: None }));
     let _ = me;
@@ -25,6 +35,16 @@ pub fn pick_images(me: &mut BoardView, window: &mut Window, cx: &mut Context<Boa
             insert_files(me, paths.unwrap_or_default(), at, window, cx);
         });
     }).detach();
+    }
+}
+
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+impl BoardView {
+    pub(crate) fn insert_web_pictures(&mut self, pictures: Vec<(Vec<u8>, String, Option<String>)>, window: &mut Window, cx: &mut Context<Self>) {
+        let canvas = self.canvas();
+        let center = gpui::point(gpui::px((canvas.offset_left + canvas.width / 2.) as f32), gpui::px((canvas.offset_top + canvas.height / 2.) as f32));
+        insert_images(self, pictures, self.scene_point(center), window, cx);
+    }
 }
 
 /// Files dropped on the canvas (`handleAppOnDrop` → core's `route_drop`):
@@ -62,8 +82,12 @@ pub fn insert_files(me: &mut BoardView, paths: Vec<PathBuf>, at: [f64; 2], windo
 pub fn insert_images(me: &mut BoardView, images: Vec<(Vec<u8>, String, Option<String>)>, at: [f64; 2], window: &mut Window, cx: &mut Context<BoardView>) {
     me.finish_pending(window, cx);
     let mut units = vec![];
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    let shared_route = me.painter.borrow().web_shared_route.clone();
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+    let shared_route: Option<String> = None;
     for (bytes, ext, name) in images {
-        let Ok(path) = crate::editor::image::store_image_named(&me.library_root, &bytes, &ext, name.as_deref()) else { continue };
+        let Ok(path) = crate::editor::image::store_image_named(&me.library_root, &bytes, &ext, name.as_deref(), shared_route.as_deref()) else { continue };
         let rel = fdl_core::paths::portable_in(&path, &me.library_root).unwrap_or_else(|| path.to_string_lossy().into_owned());
         let id = generate_id_from_file(&bytes);
         let mime = normalize_file_mime_type(&format!("x.{ext}"), "", &bytes);

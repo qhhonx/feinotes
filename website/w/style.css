@@ -75,7 +75,16 @@ dialog p:empty { display: none; }
 .actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 12px; margin-top: 24px; }
 #backup-restore-open { padding: 6px 10px; border: 1px solid ButtonBorder; border-radius: 7px; }
 #browser-library-list { list-style: none; padding: 0; margin: 0; max-height: 45vh; overflow: auto; }
-#browser-library-list li { padding: 8px 0; border-bottom: 1px solid color-mix(in srgb, currentColor 18%, transparent); overflow-wrap: anywhere; }
+#browser-library-list li { border-bottom: 1px solid var(--dialog-button-border); overflow-wrap: anywhere; }
+#browser-library-list li[aria-current] { padding: 8px; }
+#browser-library-list a {
+  display: block; padding: 8px; border-radius: 7px;
+  color: var(--dialog-text); text-decoration: none;
+}
+#browser-library-list a:hover { background: var(--dialog-button-hover); }
+#browser-library-list a:focus-visible {
+  outline: 2px solid var(--interface-accent-focus, var(--dialog-accent)); outline-offset: -2px;
+}
 dialog :where(button, a.action-link) {
   min-height: 30px; padding: 4px 16px; border: 1px solid var(--dialog-button-border); border-radius: 9px;
   background: var(--dialog-surface); color: var(--dialog-text); font: inherit; cursor: pointer;
@@ -113,4 +122,26 @@ dialog button:disabled { opacity: .45; cursor: default; }
   dialog button { min-height: 44px; }
   #invitation-link { font-size: 16px; }
   #backup-preview .backup-toolbar { flex-wrap: wrap; gap: 4px; padding: 8px; }
+}
+#create-shared-form > label, #create-shared-recipient > label {
+  display:block;
+  margin-block:12px 5px;
+}
+#create-shared-form input, #create-shared-form select {
+  box-sizing:border-box;
+  width:100%;
+  max-width:100%;
+  padding:8px 10px;
+  border:1px solid var(--dialog-button-border);
+  border-radius:7px;
+  background:var(--dialog-surface);
+  color:inherit;
+  font:inherit;
+}
+#create-shared-status { margin-top:8px; }
+@media (pointer:coarse) {
+  #create-shared-form input, #create-shared-form select {
+    min-height:44px;
+    font-size:16px;
+  }
 }

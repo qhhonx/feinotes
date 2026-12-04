@@ -7,7 +7,7 @@ use fdl_core::vfs::KindExt as _;
 use fdl_core::vfs::PathExt as _;
 use crate::app::Workspace;
 use crate::settings::display_title;
-use crate::model::{Block, BlockKind, Document, RichText};
+use crate::model::{Block, BlockKind, Document};
 use crate::printing::{self, Job};
 use crate::design::{Button, Dialog, scrim};
 use crate::ui::{TipExt, ToastKind};
@@ -247,6 +247,7 @@ pub(crate) fn import_file(store: &mut crate::store::Store, p: &Path, parent: Opt
         _ if crate::local_files::is_markdown_path(p) => import_markdown(store, p, None, parent),
         e if MARKDOWN_EXTS.contains(&e) => markdown_document(p, &crate::store::Store::assets_in(store.top_dir())).map_err(anyhow::Error::from).and_then(|doc| store.create_from_in(&doc, parent)),
         "xml" => store.import_into(p, parent),
+        #[cfg(not(target_family = "wasm"))]
         "csv" | "tsv" => import_csv(store, p, parent),
         "html" | "htm" => crate::web_clip::import_html_file(store, p, parent),
         _ if crate::web_clip::is_clip_path(p) => crate::web_clip::import_clip_file(store, p, parent),
@@ -322,6 +323,7 @@ pub(crate) fn save_path(name: &str, cx: &mut App) -> impl std::future::Future<Ou
 
 /// Markdown and DocxXML files to import: the system open panel, or a
 /// scripted answer.
+#[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
 fn open_paths(cx: &mut App) -> impl std::future::Future<Output = Option<Vec<PathBuf>>> + use<> {
     let picked = crate::devtools::take_pick();
     #[cfg(not(target_os = "ios"))]
@@ -340,6 +342,7 @@ pub(crate) fn is_csv_path(p: &Path) -> bool { p.extension().is_some_and(|x| x.eq
 
 /// A CSV or TSV file as a new 数据表 file named after it: the first row
 /// names the columns, each column's type is guessed from its cells.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn import_csv(store: &mut crate::store::Store, path: &Path, parent: Option<&str>) -> anyhow::Result<String> {
     let bytes = crate::store::read_bounded(path, IMPORT_FILE_LIMIT)?;
     let text = String::from_utf8_lossy(&bytes);
@@ -352,7 +355,7 @@ pub(crate) fn import_csv(store: &mut crate::store::Store, path: &Path, parent: O
 }
 
 /// The page title as a file name.
-fn file_name(doc: &Document) -> String {
+pub(crate) fn file_name(doc: &Document) -> String {
     display_title(&doc.title.text).replace(['/', ':', '\\'], "_")
 }
 
@@ -417,24 +420,19 @@ fn resolve_images(blocks: &mut [Block], base: &Path) {
 pub fn markdown_document(path: &Path, assets: &Path) -> std::io::Result<Document> {
     let bytes = fdl_core::vfs::read(path)?;
     let text = String::from_utf8_lossy(&bytes);
-    let text = text.trim_start_matches('\u{feff}');
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().trim().to_string();
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().trim();
     let off = crate::paste::Off { file: true, ..Default::default() };
-    let mut blocks = crate::paste::markdown_to_blocks(text, off);
-    if blocks.first().is_some_and(|b| matches!(b.kind, BlockKind::Heading { level: 1, .. }) && b.text.text.trim() == stem) {
-        blocks.remove(0);
-    }
+    let mut doc = crate::markdown::import_page(&text, stem, off);
     if let Some(dir) = path.parent() {
-        resolve_images(&mut blocks, dir);
-        crate::markdown::wiki_images(&mut blocks, dir, None);
+        resolve_images(&mut doc.blocks, dir);
+        crate::markdown::wiki_images(&mut doc.blocks, dir, None);
     }
-    crate::editor::image::localize_images_in(assets, &mut blocks);
-    if blocks.is_empty() {
-        blocks.push(Block::text(""));
-    }
-    Ok(Document { title: RichText::plain(stem), icon: None, cover: None, blocks, ..Default::default() })
+    crate::editor::image::localize_images_in(assets, &mut doc.blocks);
+    if doc.blocks.is_empty() { doc.blocks.push(Block::text("")); }
+    Ok(doc)
 }
 
+#[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
 fn write_markdown_export(root: &Path, doc: &Document, subs: &[String], path: &Path, all: bool) -> anyhow::Result<usize> {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("doc");
     let assets = format!("{stem}.assets");
@@ -476,6 +474,20 @@ impl Workspace {
         cx.notify();
     }
 
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) fn open_web_row_export(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.close_menus();
+        if !crate::browser_sync::request_export_body(id, self) { self.open_export_md(id, cx); }
+        cx.notify();
+    }
+
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) fn open_web_row_print(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.close_menus();
+        if !crate::browser_sync::request_print_body(id, self) { self.print_web_document(id, cx); }
+        cx.notify();
+    }
+
     /// 导出: the .md where the user picks; 所有内容 copies local images into
     /// `<name>.assets` beside it.
     fn export_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -483,19 +495,43 @@ impl Workspace {
         cx.notify();
         let Some(doc) = self.doc_of(&id, cx) else { return };
         let subs = self.sub_page_titles(&id);
-        let root = self.store.document_root(&id);
-        let path = save_path(&format!("{}.md", file_name(&doc)), cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let Some(path) = path.await else { return };
-            let written = write_markdown_export(&root, &doc, &subs, &path, all);
-            let missing = written.as_ref().copied().unwrap_or_default();
-            if written.is_err() {
-                let _ = this.update(cx, |w, cx| w.show_toast_kind(ToastKind::Error, crate::settings::text("导出失败，请重试"), cx));
-            } else if missing > 0 {
-                let _ = this.update(cx, |w, cx| w.show_toast_kind(ToastKind::Error, &crate::localized_count!(missing, "已导出，但有 {missing} 个图片或附件未能复制", "Exported, but {missing} image or attachment could not be copied", "Exported, but {missing} images or attachments could not be copied"), cx));
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        {
+            let _ = window;
+            if all {
+                let shared = crate::web_shared_route(&id).then_some(id.as_str());
+                match crate::web_transfer::markdown_bundle(&doc, &subs, &file_name(&doc), shared) {
+                    Ok(archive) => {
+                        crate::browser_sync::download_archive(&archive.filename, &archive.bytes);
+                        let missing = archive.missing;
+                        if missing > 0 {
+                            let detail = crate::localized_format!("已导出，{missing} 个图片或附件未能包含", "Exported, but {missing} images or attachments could not be included");
+                            self.show_toast_kind(ToastKind::Error, &detail, cx);
+                        }
+                    }
+                    Err(_) => self.show_toast_kind(ToastKind::Error, crate::settings::text("导出失败，请重试"), cx),
+                }
+                return;
             }
-        })
-        .detach();
+            let out = crate::markdown::export(&doc, &crate::markdown::Options { sub_pages: &subs, ..Default::default() });
+            crate::browser_sync::download(&format!("{}.md", file_name(&doc)), &out.text, "text/markdown;charset=utf-8");
+        }
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        {
+            let root = self.store.root().to_path_buf();
+            let path = save_path(&format!("{}.md", file_name(&doc)), cx);
+            cx.spawn_in(window, async move |this, cx| {
+                let Some(path) = path.await else { return };
+                let written = write_markdown_export(&root, &doc, &subs, &path, all);
+                let missing = written.as_ref().copied().unwrap_or_default();
+                if written.is_err() {
+                    let _ = this.update(cx, |w, cx| w.show_toast_kind(ToastKind::Error, crate::settings::text("导出失败，请重试"), cx));
+                } else if missing > 0 {
+                    let _ = this.update(cx, |w, cx| w.show_toast_kind(ToastKind::Error, &crate::localized_count!(missing, "已导出，但有 {missing} 个图片或附件未能复制", "Exported, but {missing} image or attachment could not be copied", "Exported, but {missing} images or attachments could not be copied"), cx));
+                }
+            })
+            .detach();
+        }
     }
 
     #[cfg(target_os = "ios")]
@@ -616,6 +652,27 @@ impl Workspace {
     }
 
     /// 打印: the system print panel over the same A4 layout as PDF.
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) fn print_web_document(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.close_menus();
+        if !self.entries.iter().any(|entry| entry.id == id && entry.meta.folder.is_none()) { return; }
+        let route = crate::web_shared_route(id).then_some(id);
+        if route.is_some_and(|id| crate::browser_shared::meta(id).is_none()) { return; }
+        if self.current.as_deref() == Some(id) && !self.flush(cx) {
+            self.show_toast_kind(ToastKind::Error, crate::settings::tr("请先完成当前文档的编辑", "Finish editing the document before printing"), cx);
+            return;
+        }
+        let Some(doc) = self.doc_of(id, cx) else { return; };
+        let html = crate::html::browser_print(&doc, &self.sub_page_titles(id), &|src|
+            crate::browser_sync::asset_base64(src, route));
+        let printing = crate::web_print::print(&html);
+        cx.spawn(async move |this, cx| {
+            if let Err(message) = printing.await {
+                let _ = this.update(cx, |workspace, cx| workspace.show_toast_kind(ToastKind::Error, message, cx));
+            }
+        }).detach();
+    }
+
     pub fn print_doc(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menus();
         if !printing::SUPPORTED {
@@ -647,12 +704,26 @@ impl Workspace {
         self.close_menus();
         if self.still_loading(cx) { return }
         cx.notify();
-        let paths = open_paths(cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let Some(paths) = paths.await else { return };
-            let _ = this.update_in(cx, |w, window, cx| w.import_paths(&paths, None, true, window, cx));
-        })
-        .detach();
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        {
+            let _ = window;
+            if !(self.view == crate::app::View::Home && self.home.shared())
+                && !self.current.as_deref().is_some_and(crate::web_shared_route) {
+                let parent = self.creation_parent();
+                if !parent.as_deref().is_some_and(crate::web_shared_route) {
+                    crate::browser_sync::pick_import("documents", parent.as_deref());
+                }
+            }
+        }
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        {
+            let paths = open_paths(cx);
+            cx.spawn_in(window, async move |this, cx| {
+                let Some(paths) = paths.await else { return };
+                let _ = this.update_in(cx, |w, window, cx| w.import_paths(&paths, None, true, window, cx));
+            })
+            .detach();
+        }
     }
 
     /// Import files into `parent` (a folder; None: the top of 我的文档); with
@@ -720,6 +791,13 @@ impl Workspace {
 
     /// The header's 导入 menu (主页, a folder's page): what it imports goes
     /// into the folder shown, or the top of 我的文档.
+    pub(crate) fn can_import_into(&self, parent: Option<&str>) -> bool {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        { crate::browser_sync::personal_writable() && parent.is_none_or(|id| !crate::web_shared_route(id) && self.store.can_manage(id)) }
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        { let _ = parent; true }
+    }
+
     pub(crate) fn open_import_kind(&mut self, kind: ImportKind, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_import_kind_asking(kind, parent, true, window, cx)
     }
@@ -728,41 +806,59 @@ impl Workspace {
     fn open_import_kind_asking(&mut self, kind: ImportKind, parent: Option<String>, ask: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menus();
         cx.notify();
-        let picked = crate::devtools::take_pick();
-        let (folders, file_extensions): (bool, &[&str]) = match kind {
-            ImportKind::Markdown => (false, &["md", "markdown", "mdown"]),
-            ImportKind::Folder => (true, &[]),
-            // A workspace or notebook folder, or a `.sy.zip`.
-            ImportKind::SiYuan => (true, &["zip"]),
-            ImportKind::DocxXml => (false, &["xml"]),
-            ImportKind::Csv => (false, &["csv", "tsv"]),
-        };
-        #[cfg(target_os = "ios")]
-        let _ = file_extensions;
-        let options = PathPromptOptions {
-            files: !folders || !file_extensions.is_empty(), directories: folders, multiple: !folders, prompt: Some(crate::localized_format!("导入到「{}」", "Import into “{}”", self.place_name(parent.as_deref())).into()),
-            #[cfg(not(target_os = "ios"))] extensions: (!file_extensions.is_empty()).then(|| file_extensions.iter().map(|e| SharedString::from(*e)).collect()),
-        };
-        let prompt = picked.is_none().then(|| cx.prompt_for_paths(options));
-        cx.spawn_in(window, async move |this, cx| {
-            let paths = match prompt {
-                Some(p) => p.await.ok().and_then(Result::ok).flatten(),
-                None => picked,
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        {
+            let _ = (window, ask);
+            if !self.can_import_into(parent.as_deref()) { return; }
+            let kind = match kind { ImportKind::Folder => "folder", ImportKind::Markdown => "markdown", ImportKind::DocxXml => "xml", ImportKind::Csv | ImportKind::SiYuan => return };
+            crate::browser_sync::pick_import(kind, parent.as_deref());
+        }
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        {
+            let picked = crate::devtools::take_pick();
+            let (folders, file_extensions): (bool, &[&str]) = match kind {
+                ImportKind::Markdown => (false, &["md", "markdown", "mdown"]),
+                ImportKind::Folder => (true, &[]),
+                // A workspace or notebook folder, or a `.sy.zip`.
+                ImportKind::SiYuan => (true, &["zip"]),
+                ImportKind::DocxXml => (false, &["xml"]),
+                ImportKind::Csv => (false, &["csv", "tsv"]),
             };
-            let Some(paths) = paths.filter(|p| !p.is_empty()) else { return };
-            let _ = this.update_in(cx, |w, window, cx| match kind {
-                // An Obsidian vault: ask first, open where it is or copy (the 从其他应用导入 panel).
-                ImportKind::Folder if ask && paths[0].join(".obsidian").is_dir() => {
-                    let name = paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    w.open_import_apps(parent.clone(), window, cx);
-                    if let Some(a) = w.import_apps.as_mut() { a.choose = Some(Choice::At(paths[0].clone(), name)); }
-                }
-                ImportKind::Folder => w.import_folder(&paths[0], parent.clone(), true, window, cx),
-                ImportKind::SiYuan => w.import_siyuan(&paths[0], parent.clone(), window, cx),
-                _ => w.import_paths(&paths, parent.clone(), true, window, cx),
-            });
-        })
-        .detach();
+            #[cfg(target_os = "ios")]
+            let _ = file_extensions;
+            let options = PathPromptOptions {
+                files: !folders || !file_extensions.is_empty(), directories: folders, multiple: !folders, prompt: Some(crate::settings::text("导入").into()),
+                #[cfg(not(target_os = "ios"))] extensions: (!file_extensions.is_empty()).then(|| file_extensions.iter().map(|e| SharedString::from(*e)).collect()),
+            };
+            let prompt = picked.is_none().then(|| cx.prompt_for_paths(options));
+            cx.spawn_in(window, async move |this, cx| {
+                let paths = match prompt {
+                    Some(p) => p.await.ok().and_then(Result::ok).flatten(),
+                    None => picked,
+                };
+                let Some(paths) = paths.filter(|p| !p.is_empty()) else { return };
+                let _ = this.update_in(cx, |w, window, cx| match kind {
+                    ImportKind::Folder if ask && !w.store.is_session() && paths[0].join(".obsidian").fs_is_dir() => {
+                        let name = paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        w.open_import_apps(parent.clone(), window, cx);
+                        if let Some(a) = w.import_apps.as_mut() { a.choose = Some(Choice::At(paths[0].clone(), name)); }
+                    }
+                    ImportKind::Folder => w.import_folder(&paths[0], parent.clone(), true, window, cx),
+                    ImportKind::SiYuan => w.import_siyuan(&paths[0], parent.clone(), window, cx),
+                    _ => w.import_paths(&paths, parent.clone(), true, window, cx),
+                });
+            })
+            .detach();
+        }
+    }
+
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) fn download_docxml(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.close_menus();
+        cx.notify();
+        if let Some(doc) = self.doc_of(id, cx) {
+            crate::browser_sync::download(&format!("{}.xml", file_name(&doc)), &crate::docxml::serialize(&doc), "application/xml;charset=utf-8");
+        }
     }
 
     /// 从其他应用导入…: the panel listing the apps notes come in from, and their folders found
@@ -904,28 +1000,24 @@ impl Workspace {
                 .on_click(cx.listener(move |w, _, window, cx| { w.create_menu = None; w.open_import_kind(kind, parent.clone(), window, cx) }))
         };
         let mut out = vec![
-            item("import-md", "doc-md", crate::settings::tr("导入 Markdown 文件…", "Import Markdown Files…"), ImportKind::Markdown),
-            item("import-folder", "folder", crate::settings::tr("导入文件夹…", "Import Folder…"), ImportKind::Folder),
-            {
-                let parent = parent.clone();
-                crate::design::MenuItem::new("import-apps").icon("import").label(crate::settings::tr("从其他应用导入…", "Import from Another App…"))
-                    .on_click(cx.listener(move |w, _, window, cx| { w.create_menu = None; w.open_import_apps(parent.clone(), window, cx) }))
-            },
+            item("import-md", "doc-md", crate::settings::tr("导入 Markdown 文件…", "Import Markdown Files…"), ImportKind::Markdown).description(crate::settings::tr("复制到这里，原文件不变", "Copied here; the originals stay as they are")),
+            item("import-folder", "folder", crate::settings::tr("导入文件夹…", "Import Folder…"), ImportKind::Folder).description(crate::settings::tr("复制到这里，原文件夹不变", "Copied here; the folder stays as it is")),
+            #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+            item("import-siyuan", "doc-blocks", crate::settings::tr("导入思源笔记…", "Import from SiYuan…"), ImportKind::SiYuan),
             item("import-xml", "doc", crate::settings::tr("导入 DocxXML…", "Import DocxXML…"), ImportKind::DocxXml),
         ];
-        if crate::DATATABLE { out.push(item("import-csv", "datatable", crate::settings::tr("从 CSV 新建数据表…", "New Data Table from CSV…"), ImportKind::Csv)); }
+        if crate::DATATABLE && !cfg!(target_family = "wasm") { out.push(item("import-csv", "datatable", crate::settings::tr("从 CSV 新建数据表…", "New Data Table from CSV…"), ImportKind::Csv)); }
         out
     }
 
-    /// The header's … menu: open this folder (None: the library) in the
-    /// system's file manager.
+    /// The file workspace's open and import actions.
     pub(crate) fn render_place_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (folder, pos) = self.place_menu.clone()?;
         let label = if cfg!(target_os = "macos") { crate::settings::tr("在访达中打开", "Open in Finder") }
             else if cfg!(target_os = "windows") { crate::settings::tr("在文件资源管理器中打开", "Open in File Explorer") }
             else { crate::settings::tr("在文件管理器中打开", "Open in File Manager") };
         Some(deferred(anchored().anchor(Anchor::TopRight).position(pos).snap_to_window_with_margin(px(8.)).child(
-            crate::design::Popover::new("place-items").menu().fit(crate::design::room(pos, Anchor::TopRight)).w(px(210.))
+            crate::design::Popover::new("place-items").menu().w(px(210.))
                 .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.place_menu = None; cx.notify(); }))
                 .child(crate::design::MenuItem::new("place-open").icon("folder").label(label)
                     .on_click(cx.listener(move |w, _, _, cx| {
@@ -1130,8 +1222,10 @@ impl Workspace {
 
     /// 导出 Markdown 设置 as a `Dialog`: its title, the options, the buttons
     /// on the right.
-    pub(crate) fn render_export_md(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_export_md(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let all = self.export_md.as_ref()?.all;
+        let width = (window.viewport_size().width - px(24.)).min(px(720.));
+        let stacked = width < px(560.);
         let option = |id: &'static str, on: bool, label: &'static str, value: bool| {
             div()
                 .id(id)
@@ -1153,7 +1247,7 @@ impl Workspace {
             .keys(&self.dialog_focus, move |_, cx| { let _ = ws.update(cx, |w, cx| { w.export_md = None; cx.notify(); }); },
                 Some(move |window: &mut Window, cx: &mut App| { let _ = ws2.update(cx, |w, cx| w.export_markdown(window, cx)); }))
             .relative()
-            .w(px(720.))
+            .w(width)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .title(crate::settings::text("导出 Markdown 设置"))
             .closable(cx.listener(|w, _, _, cx| {
@@ -1164,13 +1258,16 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .child(div().mr(px(40.)).text_color(crate::design::color::muted_foreground()).child(crate::settings::text("内容范围")))
+                    .when(stacked, |d| d.flex_col().gap(px(12.)))
+                    .when(!stacked, |d| d.gap(px(40.)))
+                    .child(div().text_color(crate::design::color::muted_foreground()).child(crate::settings::text("内容范围")))
                     .child(
                         div()
                             .flex()
-                            .gap(px(24.))
+                            .when(stacked, |d| d.flex_col().gap(px(10.)))
+                            .when(!stacked, |d| d.gap(px(24.)))
                             .child(option("export-md-text", !all, crate::settings::text("仅文本（不含图片和附件）"), false))
-                            .child(option("export-md-all", all, crate::settings::text("所有内容"), true)),
+                            .child(option("export-md-all", all, if crate::WEB_LIBRARY { crate::settings::tr("所有内容（ZIP）", "All content (ZIP)") } else { crate::settings::text("所有内容") }, true)),
                     ),
             )
             .footer(
@@ -1230,6 +1327,18 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{BlockKind, markdown_document, percent_decode};
+
+    #[test]
+    fn a_page_stays_editable_when_its_only_image_is_missing() {
+        let dir = fdl_core::vfs::temp_dir().join(format!("quiet-import-empty-{}", uuid::Uuid::new_v4()));
+        fdl_core::vfs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Empty.txt");
+        fdl_core::vfs::write(&path, "![Missing](missing.png)").unwrap();
+        let doc = markdown_document(&path, &dir.join("assets")).unwrap();
+        fdl_core::vfs::remove_dir_all(&dir).unwrap();
+        assert!(matches!(doc.blocks.as_slice(), [block] if block.text.text.is_empty() && matches!(block.kind, BlockKind::Text)));
+    }
+
 
     #[test]
     fn importing_many_small_notes_preserves_the_tree() {
@@ -1469,7 +1578,7 @@ mod tests {
     fn imported_files_keep_their_times() {
         let (tmp, from, mut store) = places("files");
         let mut files = vec![("周报.md", "# 周报\n\nbody\n"), ("notes.markdown", "body"), ("plain.txt", "body"), ("page.xml", "<doc><title>page</title><body><p>body</p></body></doc>")];
-        files.push(("rows.csv", "name,n\na,1\n"));
+        if crate::DATATABLE { files.push(("rows.csv", "name,n\na,1\n")); }
         for (k, (name, text)) in files.iter().enumerate() {
             let src = from.join(name);
             let t = THEN + k as u64 * 1000;

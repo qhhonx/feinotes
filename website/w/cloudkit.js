@@ -55,7 +55,7 @@ export function bindAccountContainer(container,CloudKit=window.CloudKit){
   CloudKit.configure({locale:'zh-cn',containers:[{...config,apiTokenAuth:{...auth,persist:false}}]});
   return CloudKit.getDefaultContainer();
 }
-export function createPrivateTransport(config,CloudKit,session,clientId,guard,{readShared=false,previewInvitations=false,allowInvitationAcceptance=false,previewLeaveShares=false,previewPresence=false,previewPresenceWrites=false,previewSharedWrites=false,lazyBodies=false,readOnly=true,sessionRequest,uploadAsset,productionPilot,productionWrite=false}={}){
+export function createPrivateTransport(config,CloudKit,session,clientId,guard,{readShared=false,previewInvitations=false,allowInvitationAcceptance=false,previewLeaveShares=false,previewPresence=false,previewPresenceWrites=false,previewSharedWrites=false,lazyBodies=false,readOnly=true,sessionRequest,uploadAsset,productionPilot,productionWrite=false,previewSharedCreation=false}={}){
   const production=isProductionLibrary(config);
   const pilot=!readOnly&&production&&validProductionPilot(productionPilot);
   const releaseWrite=!readOnly&&production&&productionWrite&&!pilot;
@@ -71,6 +71,7 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
   const acceptingInvitations=invitations&&allowInvitationAcceptance&&(production||!readOnly);
   const leaving=!readOnly&&previewLeaveShares&&sharedReading;
   const sharedWriting=!readOnly&&(releaseWrite||previewSharedWrites)&&sharedReading;
+  const sharedCreation=sharedWriting&&!pilot&&(releaseWrite||previewSharedCreation&&isDevelopmentLibrary(config));
   let allowedSharedZones=new Set();
   let ownedSharedZones=new Map();
   let invitationRequest;
@@ -80,10 +81,12 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
   let presenceRequest;
   let contentWrite;
   let personalWrite;
+  let creatingShare=false;
+  let shareManagement;
   const leftSharedZones=new Set();
   const shareCursors=new Map();
   const shareBodies=new Map();
-  const shareTitles=new Map();
+  const shareListings=new Map();
   const authorDirectories=new Map();
   const sharePermissions=new Map();
   // Keep recently opened bodies available without keeping every visited share
@@ -119,6 +122,8 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
       method==='GET'&&options?.body==null;
     if(sharedOnly&&privateRequest)throw new Error('当前 Apple 账号仅连接共享文档');
     const action=sharedPath||privateRequest?url.pathname.slice((root+(sharedPath?'shared/':'private/')).length):'';
+    const managedShare=shareManagement?.path===url.pathname&&shareManagement?.body===options?.body&&
+      method==='POST'&&shareManagement.current();
     const writeBody=method==='POST'&&typeof options?.body==='string'&&
       ((contentWrite&&action)||privateRequest&&['assets/upload','records/modify'].includes(action))?JSON.parse(options.body):null;
     const sharedWrite=contentWrite&&writeBody&&contentWrite.owned===privateRequest&&permitsSharedContentWrite(contentWrite,action,writeBody);
@@ -169,7 +174,7 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
         if(!presenceWrite)throw new Error('共享编辑状态请求已失效');
       }
     }
-    if(!readOnly&&privateRequest&&['assets/upload','records/modify'].includes(action)&&!privateSharedContent&&!presenceWrite){
+    if(!readOnly&&privateRequest&&['assets/upload','records/modify'].includes(action)&&!privateSharedContent&&!presenceWrite&&!managedShare){
       if(!personalWrite||!writeBody||!(atomicPersonal?permitsSharedContentWrite(personalWrite,action,writeBody):
         permitsSinglePersonalWrite(personalWrite,action,writeBody)))
         throw new Error('个人文档写入请求已失效');
@@ -188,8 +193,8 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
       if(allowedInvitation||sharedIdentity)url.searchParams.set('ckWebAuthToken',session);
     }
     const request={...options,credentials:'omit',redirect:'error',
-      ...(sharedZoneList||sharedChanges||sharedMembers||allowedInvitation||sharedLeave||presenceWrite||sharedWrite?{cache:'no-store'}:{}),
-      ...(allowedInvitation||sharedLeave||presenceWrite||sharedWrite?{signal:AbortSignal.timeout(transport.timeoutMs)}:{})};
+      ...(sharedZoneList||sharedChanges||sharedMembers||allowedInvitation||sharedLeave||presenceWrite||sharedWrite||managedShare?{cache:'no-store'}:{}),
+      ...(allowedInvitation||sharedLeave||presenceWrite||sharedWrite||managedShare?{signal:AbortSignal.timeout(transport.timeoutMs)}:{})};
     if(sessionRequest)return sessionRequest(url,{...request,cache:'no-store'},fetch);
     return fetch(url,request);
   };
@@ -201,12 +206,23 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
   const container=CloudKit.getContainer(config.containerIdentifier);
   const transport=new CloudTransport(config,container,guard);
   transport.readOnly=readOnly;
+  async function privateAccountProof(){
+    if(!guard()||sharedOnly)return null;
+    const result=check(await deadline(transport.db.fetchRecordZones([transport.zoneID]),transport.timeoutMs));
+    const zone=result.zones?.length===1?check(result.zones[0]):null;
+    return guard()&&zone?.zoneID?.zoneName===transport.zoneID.zoneName?privateOwner(zone):null;
+  }
   if(production&&!pilot&&sharedReading){
     transport.connectAcceptedShares=async({allowEmpty=false}={})=>{
       if(!guard())throw new Error('账号已变化，请重新登录');
       let owner;
       identifyingSharedAccount=true;
       try{owner=(await deadline(container.fetchCurrentUserIdentity(),transport.timeoutMs))?.userRecordName;}
+      catch(error){
+        if(!allowEmpty||!isExpiredSession(error))throw error;
+        owner=await privateAccountProof().catch(()=>null);
+        if(!owner)throw error;
+      }
       finally{identifyingSharedAccount=false;}
       if(!guard()||!pilotAccount.test(owner??'')||transport.owner&&transport.owner!==owner)
         throw Object.assign(new Error('iCloud 账号已变化，请重新登录。'),{code:'ACCOUNT_MISMATCH'});
@@ -217,6 +233,21 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
       return owner;
     };
   }
+  if(sharedReading)transport.canOfferShareApp=async(error,account)=>{
+    const current=()=>guard()&&pilotAccount.test(account??'')&&transport.owner===account;
+    if(!current())return false;
+    if(isSharedWebDenied(error)||isSharePermissionError(error))return true;
+    if(!isExpiredSession(error))return false;
+    // A 421 also represents a missing or expired session. Check a separate
+    // authenticated read using the same connection before offering App fallback.
+    try{
+      await acceptedSharedZones(container,current,transport.timeoutMs);
+      return current();
+    }catch{
+      const owner=await privateAccountProof().catch(()=>null);
+      return current()&&owner===account;
+    }
+  };
   const allowedUploadZones=new Set(pilot?productionPilot.sharedZones:config.writableSharedZones??[]);
   let pilotOwner;
   const pilotStillAllowed=()=>!pilot||
@@ -293,15 +324,27 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
       try{info=shareInfo(await invitation('resolve',guid),config,guid);}
       catch(error){
         if(!guard()||!isExpiredSession(error))throw error;
-        info=await findAcceptedInvitation(guid);
-        if(!info)throw error;
+        const account=transport.owner;
+        if(!pilotAccount.test(account??''))throw error;
+        let zones;
+        try{zones=await currentGuestZones();}
+        catch{
+          const owner=await privateAccountProof().catch(()=>null);
+          if(guard()&&transport.owner===account&&owner===account)throw sharedWebDenied(error);
+          throw error;
+        }
+        if(!guard()||transport.owner!==account)throw error;
+        info=await findAcceptedInvitation(guid,zones);
+        if(!guard()||transport.owner!==account)throw error;
+        if(!info)throw sharedWebDenied(error);
       }
-      if(info.scope.owner===transport.owner)throw new Error('这是你创建的共享，请在所有者的文档库中打开');
+      const account=transport.owner;
+      if(info.scope.owner===account)throw new Error('这是你创建的共享，请在所有者的文档库中打开');
       const matches=zone=>zoneKey(zone.zoneID)===zoneKey(info.zone);
       if(info.publicInvitation&&(await currentGuestZones()).some(matches))info.status='ACCEPTED';
       let confirmed=false;
       return {...info,region,accept:async()=>{
-        if(!guard())throw new Error('账号已变化，请重新检查邀请');
+        if(!guard()||transport.owner!==account)throw new Error('账号已变化，请重新检查邀请');
         if(info.status==='ACCEPTED'){leftSharedZones.delete(zoneKey(info.zone));return info.scope;}
         if(!acceptingInvitations)throw new Error('请先在飞记 App 接受邀请');
         if(confirmed)throw new Error('请重新检查这条邀请后再确认');
@@ -309,7 +352,7 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
         let receipt,acceptError;
         try{receipt=await invitation('accept',guid);}
         catch(error){
-          if(!guard()||isExpiredSession(error))throw error;
+          if(!guard())throw error;
           // A lost acceptance reply can leave the membership active. Verify
           // the same invitation before asking the recipient to retry.
           acceptError=error;
@@ -319,7 +362,21 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
         // membership through the account's shared database after accepting.
         leftSharedZones.delete(zoneKey(info.zone));
         for(let attempt=0;attempt<3;attempt++){
-          if((await currentGuestZones()).some(matches))return info.scope;
+          let zones;
+          try{zones=await currentGuestZones();}
+          catch(error){
+            if(isExpiredSession(acceptError)&&pilotAccount.test(account??'')){
+              const owner=await privateAccountProof().catch(()=>null);
+              if(guard()&&transport.owner===account&&owner===account)throw sharedWebDenied(acceptError);
+            }
+            throw error;
+          }
+          if(!guard()||transport.owner!==account)throw new Error('账号已变化，请重新检查邀请');
+          if(zones.some(matches))return info.scope;
+          if(isExpiredSession(acceptError)){
+            if(pilotAccount.test(account??''))throw sharedWebDenied(acceptError);
+            throw acceptError;
+          }
           if(attempt<2)await new Promise(resolve=>setTimeout(resolve,600));
         }
         throw acceptError??new Error('Apple 尚未确认此共享已生效，请重新检查邀请');
@@ -330,15 +387,15 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
     const zones=(await acceptedSharedZones(container,guard,transport.timeoutMs))
       .filter(zone=>!leftSharedZones.has(zoneKey(zone.zoneID)));
     allowedSharedZones=new Set(zones.map(zone=>zoneKey(zone.zoneID)));
-    for(const cache of [shareCursors,shareBodies,shareTitles,sharePermissions,authorDirectories]){
+    for(const cache of [shareCursors,shareBodies,shareListings,sharePermissions,authorDirectories]){
       for(const key of cache.keys())if(key.startsWith('shared:')&&!allowedSharedZones.has(key.slice(7)))cache.delete(key);
     }
     return zones;
   }
-  async function findAcceptedInvitation(guid){
+  async function findAcceptedInvitation(guid,guestZones){
     const account=transport.owner;
     if(!account)return null;
-    const zones=(await currentGuestZones()).filter(zone=>zone.zoneID.ownerRecordName!==account);
+    const zones=guestZones.filter(zone=>zone.zoneID.ownerRecordName!==account);
     // An error from public/records/resolve does not remove access to existing shares.
     // Look up only share metadata and require Apple's exact invitation identifier.
     for(let i=0;i<zones.length;i+=4){
@@ -356,7 +413,7 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
              !['READ_ONLY','READ_WRITE'].includes(member.permission))return null;
           return {status:'ACCEPTED',permission:member.permission,title:shareTitle(share),scope,zone:zoneID};
         }catch(error){
-          if(!guard()||isExpiredSession(error))throw error;
+          if(!guard())throw error;
           return null;
         }
       }));
@@ -372,13 +429,13 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
     const access=shareAccess({...scope,owner:id.ownerRecordName},scope.owned?id.ownerRecordName:transport.owner);
     const active=()=>current()&&access.available();
     if(!active())throw new Error('共享访问已变更，请刷新后重试');
-    let title;
+    let listing;
     if(lazyBodies){
-      if(!scope.folder&&!shareTitles.has(key)){
-        try{shareTitles.set(key,shareTitle(await access.share()));}
+      if(!scope.folder&&!shareListings.has(key)){
+        try{shareListings.set(key,shareListing(await access.share()));}
         catch(error){if(!active()||isExpiredSession(error))throw error;}
       }
-      title=shareTitles.get(key)??'';
+      listing=shareListings.get(key)??{listing:''};
     }
     const selection=lazyBodies?{notes:new Set(requested),assetPaths,saved:shareBodies.get(key)??new Map(),active}:null;
     const authors=createRecordAuthorReader({
@@ -404,7 +461,7 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
     if(transport.owner&&room.edits.some(edit=>edit.author))room.local_author=await authors.identity(transport.owner);
     if(!active())throw new Error('共享访问已变更，请刷新后重试');
     if(lazyBodies){
-      room.listing=title;
+      Object.assign(room,listing);
       rememberBodies(key,selection.result,requested);
     }
     if(!sharedWriting){delete room.generation;return room;}
@@ -468,13 +525,13 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
       const zoneID={zoneName:sharedZoneName(root,folder)};
       try{
         const share=await shareRecord(transport,transport.db,zoneID,id=>ownedZone(id,zoneID.zoneName,owner),lazyBodies?['cloudkit.title']:[]);
-        if(lazyBodies)shareTitles.set('private:'+zoneKey({...zoneID,ownerRecordName:owner}),shareTitle(share));
+        if(lazyBodies)shareListings.set('private:'+zoneKey({...zoneID,ownerRecordName:owner}),shareListing(share));
         result.push({owner,root,folder,owned:true});
       }catch(error){if(!guard()||isExpiredSession(error))throw error;}
     }
     ownedSharedZones=new Map(result.map(({root,folder})=>[sharedZoneName(root,folder),owner]));
     const keys=new Set(result.map(({root,folder})=>'private:'+zoneKey({zoneName:sharedZoneName(root,folder),ownerRecordName:owner})));
-    for(const cache of [shareCursors,shareBodies,shareTitles,sharePermissions,authorDirectories]){
+    for(const cache of [shareCursors,shareBodies,shareListings,sharePermissions,authorDirectories]){
       for(const key of cache.keys())if(key.startsWith('private:')&&!keys.has(key))cache.delete(key);
     }
     return result;
@@ -489,6 +546,27 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
     }
     return {rooms,failed};
   };
+  if(sharedReading)transport.readOwnedShareCopies=async(roots,account,current)=>{
+    const rooms=[];
+    let bytes=0;
+    const active=()=>guard()&&current()&&account===transport.owner&&!sharedOnly;
+    for(const {root,folder} of roots){
+      if(!active()||!uuid.test(root)||[assetScope,catalogueScope].includes(root)||typeof folder!=='boolean')
+        throw new Error('共享原文的访问权限已变更');
+      const zoneID={zoneName:sharedZoneName(root,folder)};
+      const verify=()=>shareRecord(transport,transport.db,zoneID,id=>ownedZone(id,zoneID.zoneName,account));
+      await verify();
+      if(!active())throw new Error('共享原文的访问权限已变更');
+      const room=await readShareZone(transport,{owner:account,root,folder,owned:true,zoneID},()=>{},null,()=>null);
+      if(!active())throw new Error('共享原文的访问权限已变更');
+      await verify();
+      if(!active())throw new Error('共享原文的访问权限已变更');
+      bytes+=room.edits.reduce((total,edit)=>total+edit.data.length,0);
+      if(bytes>backupBatchLimit)throw new Error('文档库较大，请在飞记 App 中导出。');
+      rooms.push(room);
+    }
+    return rooms;
+  };
   function shareAccess({owner,root,folder,owned=false},account){
     const zoneID={zoneName:sharedZoneName(root,folder),ownerRecordName:owner};
     const available=()=>guard()&&(owned?owner===account&&ownedSharedZones.get(zoneID.zoneName)===account:allowedSharedZones.has(zoneKey(zoneID)));
@@ -502,6 +580,123 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
       return record;
     }};
   }
+  if(sharedCreation)transport.createOwnedShare=async(seed,invite,account,stillCurrent,register)=>{
+    const {root:rootId,title,folder,kind,edits}=seed;
+    if(!uuid.test(rootId)||[assetScope,catalogueScope].includes(rootId)||
+      !['document','board','folder'].includes(kind)||folder!==(kind==='folder')||
+      typeof title!=='string'||!title.trim()||title.length>120||
+      !Array.isArray(edits)||edits.length!==(folder?1:2)||
+      !edits.some(edit=>edit.note===catalogueScope)||!folder&&!edits.some(edit=>edit.note===rootId))
+      throw new Error('共享项目初始内容无效');
+    if(!['private','targeted','public'].includes(invite.mode)||invite.mode==='public'&&kind!=='document'||
+      invite.mode==='targeted'&&(!['READ_ONLY','READ_WRITE'].includes(invite.permission)||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(invite.email)||invite.email.length>254))
+      throw new Error('共享邀请无效');
+    const current=()=>guard()&&stillCurrent()&&!sharedOnly&&pilotAccount.test(account??'')&&transport.owner===account;
+    const assertCurrent=()=>{if(!current())throw new Error('账号已变化，本次操作已取消');};
+    assertCurrent();
+    if(creatingShare||contentWrite||personalWrite)throw Object.assign(new Error('正在同步，请稍后重试'),{code:'SYNC_BUSY'});
+    const zoneID={zoneName:sharedZoneName(rootId,folder)};
+    const matchesZone=zone=>ownedZone(zone,zoneID.zoneName,account);
+    // Only the exact serialized request prepared here may bypass the content
+    // writer's record guards. Apple still authorizes it against the owner session.
+    const manage=async(action,request,collection)=>{
+      assertCurrent();
+      const path=root+'private/'+action;
+      const url=new URL(path,origin);
+      url.searchParams.set('ckAPIToken',config.apiToken);
+      url.searchParams.set('ckWebAuthToken',session);
+      const body=JSON.stringify(request);
+      shareManagement={path,body,current};
+      try{
+        // Match CloudKit JS and the CloudLab readback's simple CORS request.
+        const response=await send(url,{method:'POST',body,headers:{'Content-Type':'text/plain'}});
+        const data=await response.json().catch(()=>null);
+        assertCurrent();
+        if(!response.ok)throw Object.assign(new Error('iCloud 未完成共享操作'),{status:response.status,serverErrorCode:data?.serverErrorCode});
+        check(data??{serverErrorCode:'INVALID_RESPONSE'});
+        if(data[collection]?.length!==1)throw new Error('iCloud 未确认共享操作');
+        return check(data[collection][0]);
+      }finally{shareManagement=undefined;}
+    };
+    const lookup=async(action,request,collection)=>{
+      try{return await manage(action,request,collection);}
+      catch(error){
+        if(['NOT_FOUND','ZONE_NOT_FOUND','UNKNOWN_ITEM'].includes(errorCode(error)))return null;
+        throw error;
+      }
+    };
+    const zone=()=>lookup('zones/lookup',{zones:[zoneID]},'zones');
+    const share=()=>lookup('records/lookup',{zoneID,records:[{recordName:zoneShareName}]},'records');
+    const save=(operationType,record)=>manage('records/modify',{zoneID,atomic:true,operations:[{operationType,record}]},'records');
+    const members=record=>record.participants.filter(member=>member.type!=='OWNER'&&member.acceptanceStatus!=='REMOVED');
+    const verifyShare=record=>{
+      if(record?.recordName!==zoneShareName||record.recordType?.toLowerCase()!=='cloudkit.share'||
+        record.zoneID&&!matchesZone(record.zoneID)||!Array.isArray(record.participants)||
+        !record.participants.some(member=>member.type==='OWNER')||shareTitle(record)!==title)
+        throw new Error('iCloud 未确认新建的共享');
+      return record;
+    };
+    const matchesInvite=record=>invite.mode==='public'?record.publicPermission==='READ_ONLY'&&!members(record).length:
+      invite.mode==='targeted'&&record.publicPermission==='NONE'&&members(record).length===1&&
+      members(record).every(member=>member.type==='USER'&&member.permission===invite.permission&&
+        member.userIdentity?.lookupInfo?.emailAddress?.toLowerCase()===invite.email.toLowerCase());
+    creatingShare=true;
+    try{
+      let recordZone=await zone();
+      if(!recordZone){
+        try{await manage('zones/modify',{operations:[{operationType:'create',zone:{zoneID}}]},'zones');}
+        catch(error){if(!['CONFLICT','EXISTS','ALREADY_EXISTS'].includes(errorCode(error)))throw error;}
+        recordZone=await zone();
+      }
+      if(!matchesZone(recordZone?.zoneID)||recordZone.atomic!==true)throw new Error('iCloud 未确认共享记录区');
+      let record=await share();
+      if(!record){
+        try{await save('create',{recordName:zoneShareName,recordType:'cloudkit.share',publicPermission:'NONE',
+          fields:{'cloudkit.title':{value:title}}});}
+        catch(error){if(!['CONFLICT','EXISTS','ALREADY_EXISTS'].includes(errorCode(error)))throw error;}
+        record=await share();
+      }
+      verifyShare(record);
+      const privateOnly=record.publicPermission==='NONE'&&!members(record).length;
+      if(!privateOnly&&!matchesInvite(record))throw new Error('共享权限已变更，请在飞记 App 查看');
+      if(contentWrite||personalWrite)throw Object.assign(new Error('正在同步，请稍后重试'),{code:'SYNC_BUSY'});
+      contentWrite={zone:zoneID,owned:true,available:current,notes:new Map(edits.map(edit=>[edit.id,edit.note]))};
+      let seeded;
+      try{
+        seeded=await commitSharedEdits({db:transport.db,zoneID,matchesZone,expectedGeneration:null,available:current},edits);
+      }finally{contentWrite=undefined;}
+      if(seeded.uploaded.length!==edits.length)throw new Error('iCloud 尚未确认初始正文，请重试');
+      assertCurrent();
+      ownedSharedZones.set(zoneID.zoneName,account);
+      await register({owner:account,root:rootId,folder,owned:true});
+      assertCurrent();
+      if(invite.mode==='private')return null;
+      if(privateOnly){
+        if(typeof record.recordChangeTag!=='string'||!record.recordChangeTag)throw new Error('iCloud 未返回共享版本');
+        const update={recordName:zoneShareName,recordType:'cloudkit.share',recordChangeTag:record.recordChangeTag,
+          publicPermission:invite.mode==='public'?'READ_ONLY':'NONE',fields:{}};
+        if(invite.mode==='targeted')update.participants=[{type:'USER',permission:invite.permission,
+          acceptanceStatus:'INVITED',userIdentity:{lookupInfo:{emailAddress:invite.email}}}];
+        else update.fields['cloudkit.type']={value:'app.feinotes.document-link.published'};
+        let updateError;
+        try{await save('update',update);}
+        catch(error){updateError=error;}
+        // A response can be lost after Apple saves the change. Read it back
+        // before retrying, and never overwrite a concurrently changed share.
+        const confirmed=await share().catch(error=>{throw updateError??error;});
+        if(!confirmed||!matchesInvite(verifyShare(confirmed)))throw updateError??new Error('iCloud 未确认指定权限');
+        record=confirmed;
+      }
+      const guid=record.shortGUID?.value??record.shortGUID;
+      if(!/^[A-Za-z0-9_-]{1,256}$/.test(guid??''))throw new Error('iCloud 尚未返回邀请链接，请重试');
+      const address=record.shareURL?.value??record.shareURL??record.url;
+      if(typeof address==='string'){
+        try{if(parseInvitation(address).guid===guid)return address;}catch{}
+      }
+      return 'https://www.icloud.com/share/'+guid;
+    }finally{creatingShare=false;}
+  };
   if(sharedWriting){
     transport.canWriteShare=async(scope,account)=>{
       if(!account||transport.owner!==account||!pilotStillAllowed())return false;
@@ -651,6 +846,14 @@ export function createPrivateTransport(config,CloudKit,session,clientId,guard,{r
 export function isExpiredSession(error){
   return [error?.ckErrorCode,error?.serverErrorCode,error?.code].includes('AUTHENTICATION_REQUIRED')||error?.status===421;
 }
+export function isSharePermissionError(error){
+  return [error?.ckErrorCode,error?.serverErrorCode,error?.code].some(code=>
+    ['ACCESS_DENIED','PERMISSION_FAILURE','NOT_AUTHORIZED','FORBIDDEN'].includes(code));
+}
+export function isSharedWebDenied(error){return error?.code==='SHARED_WEB_ACCESS_DENIED';}
+function sharedWebDenied(cause){
+  return Object.assign(new Error('当前 Apple 账号暂时无法在网页执行此共享操作',{cause}),{code:'SHARED_WEB_ACCESS_DENIED'});
+}
 function privateOwner(zone){
   const valid=owner=>typeof owner==='string'&&/^_[a-f0-9]{16,128}$/i.test(owner);
   const owners=new Set([zone.zoneID?.ownerRecordName,...(zone.records||[]).map(record=>record.zoneID?.ownerRecordName)].filter(valid));
@@ -715,6 +918,12 @@ const zoneShareName='cloudkit.zoneshare';
 const sharedZoneName=(root,folder)=>`QuietShared${folder?'Folder':'Note'}-v1-${root}`;
 const ownedZone=(zone,name,owner)=>zone?.zoneName===name&&[undefined,'_defaultOwner',owner].includes(zone.ownerRecordName);
 const shareTitle=share=>typeof share.fields?.['cloudkit.title']?.value==='string'?share.fields['cloudkit.title'].value.slice(0,512):'';
+// Keep lazy entries sortable without downloading their document payloads.
+function shareListing(share){
+  const seconds=recordTime=>Number.isSafeInteger(recordTime?.timestamp)&&recordTime.timestamp>0
+    ?Math.floor(recordTime.timestamp/1000):0;
+  return {listing:shareTitle(share),listing_created:seconds(share.created),listing_modified:seconds(share.modified)};
+}
 async function shareRecord(transport,db,zoneID,matches,desiredKeys=[]){
   if(!transport.guard())throw new Error('账号已变化，本次同步已取消');
   const result=check(await deadline(db.fetchRecords(zoneShareName,{zoneID,desiredKeys}),transport.timeoutMs));
@@ -786,6 +995,8 @@ async function acceptedSharedZones(container,guard,timeout){
   }
   return [...zones.values()];
 }
+// Bound transient copies of serialized record payloads in the browser.
+const backupBatchLimit=48*1024*1024;
 const expiredCursor=error=>[error?.serverErrorCode,errorCode(error)].includes('CHANGE_TOKEN_EXPIRED');
 const sharedAuxiliary=record=>record.recordType?.toLowerCase()==='cloudkit.share'||record.recordType==='QuietPresence';
 function digestHex(record){
@@ -1036,6 +1247,21 @@ export class CloudTransport {
     }
     verifyCurrent();
     return {edits,cursor:zone.syncToken,more:!!zone.moreComing,owner};
+  }
+  async readPrivateCopy(current,known){
+    const edits=[],seen=new Set();
+    let cursor,bytes=0;
+    for(let page=0;page<200;page++){
+      const result=await this.changes(cursor,{current,restart:false,known});
+      bytes+=result.edits.reduce((total,edit)=>total+edit.data.length,0);
+      if(bytes>backupBatchLimit)throw new Error('文档库较大，请在飞记 App 中导出。');
+      edits.push(...result.edits);
+      if(!result.more)return edits;
+      if(!result.cursor||seen.has(result.cursor))throw new Error('文档库分页没有继续');
+      cursor=result.cursor;
+      seen.add(cursor);
+    }
+    throw new Error('文档库较大，请在飞记 App 中导出。');
   }
   async readDocumentScope(note,current,known,assetPaths){
     if(!uuid.test(note)||note===catalogueScope)throw new Error('文档范围不匹配');

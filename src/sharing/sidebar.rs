@@ -3,11 +3,7 @@ use super::*;
 use crate::{cloud_sync::activity::ActivityView, sidebar::{SidebarEntry, SidebarSection}, store::{Entry, Store}};
 
 #[cfg(target_os = "macos")]
-#[derive(Clone)]
-pub(crate) struct SharedFolderInsertion {
-    pub parent: String,
-    pub before: Option<String>,
-}
+use crate::sidebar_drag::SharedFolderInsertion;
 
 pub(super) fn notify(cx: &mut App) {
     cx.defer(|cx| {
@@ -75,7 +71,7 @@ impl Workspace {
         let personal;
         let entries: &[crate::store::Entry] = if self.is_shared() {
             personal = self.personal_navigation_entries(cx);
-            &personal
+            personal.as_slice()
         } else {
             &self.entries
         };

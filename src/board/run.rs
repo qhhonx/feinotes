@@ -303,7 +303,15 @@ use crate::font_downloads::XIAOLAI as XL;
 const EXPORT_FONT_WAIT: u64 = 8;
 
 fn write_picture(me: &mut BoardView, bd: &crate::whiteboard::Board, png: bool, cx: &mut Context<BoardView>) {
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    let route = me.painter.borrow().web_shared_route.clone();
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    let href = |f: &super::types::FileData| {
+        crate::html::browser_board_image(f, &|src| crate::browser_sync::asset_base64(src, route.as_deref()))
+    };
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     let root = me.library_root.clone();
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     let href = |f: &super::types::FileData| -> Option<String> {
         use base64::Engine;
         if let Some(u) = &f.data_url { return Some(u.clone()); }
@@ -318,14 +326,16 @@ fn write_picture(me: &mut BoardView, bd: &crate::whiteboard::Board, png: bool, c
         return;
     }
     let Some(bytes) = rasterize(&svg, 2.).and_then(|p| super::encode::encode_png_metadata(&p, &scene).ok()) else { return };
-    let img = Image::from_bytes(ImageFormat::Png, bytes);
     let mut fake = crate::clipboard::FAKE_CLIPBOARD.lock().unwrap();
     if let Some(f) = fake.as_mut() {
-        *f = crate::clipboard::FakeClipboard { images: vec![img], ..Default::default() };
+        *f = crate::clipboard::FakeClipboard { images: vec![Image::from_bytes(ImageFormat::Png, bytes)], ..Default::default() };
         return;
     }
     drop(fake);
-    cx.write_to_clipboard(ClipboardItem::new_image(&img));
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    crate::browser_sync::copy_board_image(&bytes);
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+    cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, bytes)));
 }
 
 /// An SVG drawn at `scale` as PNG bytes.
@@ -369,15 +379,46 @@ fn embedded_scene(bytes: &[u8], mime: &str) -> Option<super::restore::SceneData>
 pub fn paste(me: &mut BoardView, plain: bool, window: &mut Window, cx: &mut Context<BoardView>) {
     me.finish_pending(window, cx);
     let fake = crate::clipboard::FAKE_CLIPBOARD.lock().unwrap().clone();
-    let (text, html, images): (Option<String>, Option<String>, Vec<Image>) = match fake {
-        Some(f) => ((!f.text.is_empty()).then_some(f.text), f.html, f.images),
-        None => {
-            let item = cx.read_from_clipboard();
-            let text = item.as_ref().and_then(|i| i.text());
-            let images = item.map(|i| i.entries().iter().filter_map(|e| if let ClipboardEntry::Image(img) = e { Some(img.clone()) } else { None }).collect()).unwrap_or_default();
-            (text, if plain { None } else { crate::clipboard::clipboard_html() }, images)
-        }
-    };
+    if let Some(f) = fake {
+        paste_content(me, plain, (!f.text.is_empty()).then_some(f.text), f.html, f.images, window, cx);
+        return;
+    }
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    {
+        let read = cx.read_from_clipboard_async();
+        cx.spawn_in(window, async move |board, cx| {
+            let result = read.await;
+            let _ = board.update_in(cx, |me, window, cx| {
+                if !me.focus.is_focused(window) { return; }
+                match result {
+                    Ok(Some(item)) => {
+                        crate::browser_sync::board_clipboard_feedback(Ok(()));
+                        paste_item(me, plain, Some(item), None, window, cx);
+                    }
+                    Ok(None) => {}
+                    Err(error) => crate::browser_sync::board_clipboard_feedback(Err(error)),
+                }
+            });
+        }).detach();
+    }
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+    {
+        let item = cx.read_from_clipboard();
+        let html = if plain { None } else { crate::clipboard::clipboard_html() };
+        paste_item(me, plain, item, html, window, cx);
+    }
+}
+
+fn paste_item(me: &mut BoardView, plain: bool, item: Option<ClipboardItem>, html: Option<String>, window: &mut Window, cx: &mut Context<BoardView>) {
+    let text = item.as_ref().and_then(ClipboardItem::text);
+    let images = item.into_iter().flat_map(|item| item.entries).filter_map(|entry| match entry {
+        ClipboardEntry::Image(image) => Some(image),
+        _ => None,
+    }).collect();
+    paste_content(me, plain, text, html, images, window, cx);
+}
+
+fn paste_content(me: &mut BoardView, plain: bool, text: Option<String>, html: Option<String>, images: Vec<Image>, window: &mut Window, cx: &mut Context<BoardView>) {
     let data = parse_clipboard(text.as_deref(), html.as_deref(), plain);
     let mimes: Vec<&str> = images.iter().map(|i| i.format.mime_type()).collect();
     let at = me.scene_point(me.pointer);

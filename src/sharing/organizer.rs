@@ -3,12 +3,7 @@ use super::*;
 use crate::store::{Entry, Meta, Store};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const KEY: &str = "shared-personal-folders";
-#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Placement {
-    pub(crate) title: Option<String>,
-    pub(crate) parent: Option<String>,
-}
+pub(crate) use crate::shared_placement::{KEY, Placement};
 #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Organizer(pub BTreeMap<String, Placement>);
 impl Global for Organizer {}

@@ -104,8 +104,33 @@ impl Workspace {
     }
 
     pub(crate) fn reading_document(&self, id: &str) -> bool {
-        if self.is_shared() { return self.store.settings().shared_reading.contains(id); }
+        if crate::web_shared_route(id) { return self.store.settings().shared_reading.contains(id); }
         self.entries.iter().find(|e| e.id == id).is_some_and(|e| e.meta.reading)
+    }
+
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) fn web_can_switch_shared_mode(&self, cx: &App) -> bool {
+        self.preview.is_none() && self.current.as_deref().filter(|id| crate::web_shared_route(id)).is_some_and(|id|
+            self.editor.as_ref().is_some_and(|editor| !editor.read(cx).board_file && crate::browser_sync::can_edit(id, &editor.read(cx).core.doc)))
+    }
+
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) fn web_shared_mode_button(&self, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if !crate::settings::feishu() || !self.web_can_switch_shared_mode(cx) { return None; }
+        let bounds = self.mode_btn_bounds.clone();
+        let label = if self.reading() { crate::settings::tr("阅读", "Read") } else { crate::settings::tr("编辑", "Edit") };
+        Some(crate::ui::grouped_toolbar_control(div().id("web-shared-mode").no_drag().relative().flex_none()
+            .h(px(crate::app::HEADER_ACTIONS_H)).px(px(7.)).gap(px(4.)).flex().items_center().cursor_pointer(),
+            8., Theme::fill_hover, Some(Theme::fill_pressed))
+            .child(crate::ui::icon(if self.reading() { "eye-open" } else { "pen-line" }, 16., Theme::icon()))
+            .when(window.viewport_size().width >= px(500.), |d| d.child(label))
+            .child(canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
+            .tip(label, None)
+            .on_click(cx.listener(|w, _, _, cx| {
+                w.doc_menu = false;
+                w.mode_menu = !w.mode_menu;
+                cx.notify();
+            })))
     }
 
     pub fn set_mode(&mut self, reading: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -142,6 +167,10 @@ impl Workspace {
         self.mode_menu = false;
         cx.notify();
         let Some(id) = self.current.clone() else { return };
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if !crate::browser_sync::writable() || (!reading && self.editor.as_ref().is_some_and(|ed| !crate::browser_sync::can_edit(&id, &ed.read(cx).core.doc))) { return; }
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if crate::web_shared_route(&id) && !self.web_can_switch_shared_mode(cx) { return; }
         if self.reading() == reading {
             return;
         }
@@ -150,12 +179,11 @@ impl Workspace {
             if !self.save_before(cx, move |w, window, cx| w.set_mode_with_focus(reading, focus_input, show_confirmation, window, cx)) {
                 return;
             }
-            if self.is_shared() {
+            if crate::web_shared_route(&id) {
                 let mut settings = self.store.settings();
-                if reading { settings.shared_reading.insert(id); }
-                else { settings.shared_reading.remove(&id); }
+                if reading { settings.shared_reading.insert(id.clone()); } else { settings.shared_reading.remove(&id); }
                 if self.store.save_settings(&settings).is_err() {
-                    self.show_toast_kind(ToastKind::Error, crate::settings::tr("无法保存阅读设置", "Could not save reading preference"), cx);
+                    self.show_toast_kind(ToastKind::Error, crate::settings::tr("无法保存阅读偏好", "Could not save reading preference"), cx);
                     return;
                 }
             } else {
@@ -185,8 +213,41 @@ impl Workspace {
         let _ = self.store.update_meta(&id, |m| m.info = info);
     }
 
+    pub(crate) fn web_compact_document_mode(&self, _window: &Window, _cx: &mut Context<Self>) -> Option<crate::design::Button> {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        {
+            let cx = _cx;
+            let window = _window;
+            let editor = self.editor.as_ref()?;
+            let state = editor.read(cx);
+            if self.preview.is_some() || state.board_open() || state.table_open() || !crate::browser_sync::writable() { return None; }
+            if let Some(id) = &self.current {
+                if crate::web_shared_route(id) || !crate::browser_sync::can_edit(id, &state.core.doc) { return None; }
+            }
+            let active = state.focus.is_focused(window) && !state.read_only;
+            let label = if active { crate::settings::tr("完成", "Done") } else { crate::settings::tr("编辑", "Edit") };
+            Some(crate::design::Button::ghost("compact-web-edit").min_w(px(44.)).h(px(44.)).label(label)
+                .on_mouse_down(MouseButton::Left, |_, window, cx| { window.prevent_default(); cx.stop_propagation(); })
+                .on_click(cx.listener(move |w, _, window, cx| {
+                    if active {
+                        w.web_format_open = false;
+                        crate::gpui_compat::focus(window, &w.focus, cx);
+                    } else if w.reading() {
+                        w.set_mode(false, window, cx);
+                    } else if let Some(editor) = &w.editor {
+                        crate::gpui_compat::focus(window, &editor.read(cx).focus_handle(cx), cx);
+                    }
+                    cx.notify();
+                })))
+        }
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        { None }
+    }
+
     pub(crate) fn document_mode_button(&self, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if !crate::FEI_NOTES || self.current.is_none() || self.preview.is_some() { return None; }
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if !crate::browser_sync::writable() || self.current.as_deref().is_some_and(crate::web_shared_route) { return None; }
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if self.is_shared() && (crate::cloud_sync::shared::editing_paused(&self.store, cx)
             || !crate::cloud_sync::shared::access(&self.store, cx).is_some_and(|access| access.can_write())) { return None; }

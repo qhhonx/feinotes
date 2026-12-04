@@ -18,6 +18,35 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
+#[derive(Default)]
+struct PastedContent {
+    text: Option<String>,
+    xml: Option<String>,
+    html: Option<String>,
+    images: Vec<Image>,
+    files: Vec<std::path::PathBuf>,
+}
+
+impl PastedContent {
+    fn from_item(item: ClipboardItem) -> Self {
+        let mut content = Self::default();
+        for entry in item.entries {
+            match entry {
+                ClipboardEntry::String(s) if content.text.is_none() => {
+                    content.xml = s.metadata_json::<String>();
+                    #[cfg(target_family = "wasm")]
+                    { content.html = s.metadata_json::<ClipboardHtml>().map(|data| data.html); }
+                    content.text = Some(s.into_text());
+                }
+                ClipboardEntry::Image(image) => content.images.push(image),
+                ClipboardEntry::ExternalPaths(files) if content.files.is_empty() => content.files.extend_from_slice(files.paths()),
+                _ => {}
+            }
+        }
+        content
+    }
+}
+
 pub enum EditorEvent {
     Changed,
     CommentsChanged,
@@ -158,6 +187,10 @@ enum ScrollIntent { RevealCaret, PreserveViewport }
 
 pub struct Editor {
     pub(crate) library_root: std::path::PathBuf,
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) web_shared_route: Option<String>,
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub(crate) web_document_id: Option<String>,
     pub core: Core,
     pub focus: FocusHandle,
     pub cache: LayoutCache,
@@ -195,7 +228,7 @@ pub struct Editor {
     pub probes: RefCell<Vec<(super::overlays::Probe, Option<Bounds<Pixels>>)>>,
     pub marked: Option<(BlockId, Range<usize>)>,
     /// Keep the committed document and selection for a background save.
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
     composition_start: Option<Core>,
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     pub cloud_history: bool,
@@ -203,6 +236,8 @@ pub struct Editor {
     pub(super) author_rail: super::author_rail::AuthorRail,
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     pub remote_selections: Vec<crate::cloud_sync::presence::RemoteSelection>,
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    pub remote_selections: Vec<crate::browser_sync::RemoteSelection>,
     pub dragging: bool,
     #[cfg(target_os = "ios")]
     pub(super) touch: super::touch::TouchState,
@@ -486,6 +521,10 @@ impl Editor {
         subs.extend(rm_subs);
         let mut e = Editor {
             library_root: crate::store::Store::root_dir(),
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            web_shared_route: None,
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            web_document_id: None,
             core: Core::new(doc),
             focus: cx.focus_handle(),
             cache: Default::default(),
@@ -507,13 +546,14 @@ impl Editor {
             content_origin: Rc::new(Cell::new(Point::default())),
             probes: RefCell::new(vec![]),
             marked: None,
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
             composition_start: None,
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             cloud_history: false,
             block_authors: None,
             author_rail: Default::default(),
-            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"),
+                all(target_family = "wasm", feature = "web-sync")))]
             remote_selections: vec![],
             dragging: false,
             #[cfg(target_os = "ios")]
@@ -913,7 +953,12 @@ impl Editor {
         let panel_cells = _own_history.then_some(()).and(self.table_menu.as_ref()).and(self.core.cell_sel);
         #[cfg(target_os = "ios")]
         if _own_history && self.table_menu.is_some() { self.reset_touch_gestures(); } else { self.reset_touch_selection(); }
-        let board_at = if crate::FEI_NOTES { self.discard_open_board(); None } else { self.open_board_at() };
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if !self.retain_board_preview(core, cx) { self.discard_open_board(); }
+        let board_at = if crate::FEI_NOTES && !crate::WEB_LIBRARY {
+            self.discard_open_board();
+            None
+        } else { self.open_board_at() };
         if self.core.doc.theme != core.doc.theme { self.handoff_theme = None; }
         self.cancel_image_resize();
         self.cancel_crop(cx);
@@ -956,27 +1001,35 @@ impl Editor {
         cx.notify();
     }
 
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
     pub fn composing(&self) -> bool { self.marked.is_some() }
 
-    fn take_marked_text(&mut self) -> Option<(BlockId, Range<usize>)> {
-        #[cfg(target_os = "ios")]
+    pub(super) fn take_marked_text(&mut self) -> Option<(BlockId, Range<usize>)> {
+        #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
         { self.composition_start = None; }
         self.marked.take()
     }
 
-    #[cfg(target_os = "ios")]
-    pub(crate) fn cancel_background_composition(&mut self, cx: &mut Context<Self>) -> bool {
+    #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
+    fn restore_before_composition(&mut self) -> bool {
         let Some(mut core) = self.composition_start.take() else { return false };
         self.marked = None;
         core.generation = self.core.generation.wrapping_add(1);
         self.core = core;
+        true
+    }
+
+    #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
+    pub(crate) fn cancel_background_composition(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.restore_before_composition() { return false; }
         self.refresh_find(false, cx);
         cx.notify();
         true
     }
 
     pub fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if self.core.dirty { self.remote_selections.clear(); }
         self.changed_with_scroll(ScrollIntent::RevealCaret, window, cx);
     }
 
@@ -1588,11 +1641,18 @@ impl Editor {
     }
 
     fn insert_image_bytes(&mut self, bytes: &[u8], ext: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let b = match super::image::image_block_from(&self.library_root, bytes, ext) {
+        let b = match super::image::image_block_from(&self.library_root, bytes, ext, self.shared_asset_route()) {
             Ok(b) => b,
             Err(msg) => return self.toast(msg, cx),
         };
         self.insert_image_block(b,window,cx);
+    }
+
+    fn shared_asset_route(&self) -> Option<&str> {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        { self.web_shared_route.as_deref() }
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        { None }
     }
 
     fn insert_image_block(&mut self, b: Block, window: &mut Window, cx: &mut Context<Self>) {
@@ -2491,35 +2551,82 @@ impl Editor {
         self.changed(window, cx);
     }
 
-    pub(super) fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+    fn clipboard_selection(&self) -> Option<(String, String)> {
         let cells = self.core.cell_sel.is_some();
+        if !self.core.in_block_mode() && !cells && self.core.sel.is_collapsed() { return None; }
         let blocks = if cells { self.core.selected_cells_content() } else { self.core.selected_blocks_content() };
         let text = if self.core.in_block_mode() || cells {
             Document { blocks: blocks.clone(), ..Default::default() }.plain_text()
         } else {
-            if self.core.sel.is_collapsed() {
-                return false;
-            }
             self.core.selected_text()
         };
         let xml = docxml::serialize(&Document { blocks, ..Default::default() });
+        Some((text, xml))
+    }
+
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+    pub(super) fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((text, xml)) = self.clipboard_selection() else { return false; };
         cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(text, xml));
         true
     }
 
     /// The image toolbar's 复制: that image alone, as ⌘C copies it when it
     /// is block-selected. ⌘C itself is unchanged.
-    pub(super) fn copy_image(&mut self, id: BlockId, cx: &mut Context<Self>) -> bool {
-        let Some(b) = self.core.block(id).cloned() else { return false };
+    pub(super) fn copy_image(&mut self, id: BlockId, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(b) = self.core.block(id).cloned() else { return };
         let doc = Document { blocks: vec![b], ..Default::default() };
         let (text, xml) = (doc.plain_text(), docxml::serialize(&doc));
-        // A script's stand-in clipboard (devtools `clip`) instead of the system one.
-        if let Some(f) = crate::clipboard::FAKE_CLIPBOARD.lock().unwrap().as_mut() {
-            *f = crate::clipboard::FakeClipboard { text: xml, ..Default::default() };
-            return true;
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        self.write_web_clipboard(text, xml, false, true, _window, cx);
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        {
+            // A script's stand-in clipboard (devtools `clip`) instead of the system one.
+            let fake = if let Some(f) = crate::clipboard::FAKE_CLIPBOARD.lock().unwrap().as_mut() {
+                *f = crate::clipboard::FakeClipboard { text: xml.clone(), ..Default::default() };
+                true
+            } else { false };
+            if !fake { cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(text, xml)); }
+            self.toast_kind(crate::editor_ui::ToastKind::Success, crate::settings::text("已复制图片"), cx);
         }
-        cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(text, xml));
-        true
+    }
+
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    fn clipboard_target(&self) -> (u64, Selection, Option<core::BlockSel>, Option<super::table_ops::CellSel>) {
+        (self.core.generation, self.core.sel, self.core.block_sel, self.core.cell_sel)
+    }
+
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    fn write_web_selection(&self, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if cut && (self.read_only || self.preview || self.composing()) { return; }
+        let Some((text, xml)) = self.clipboard_selection() else { return; };
+        self.write_web_clipboard(text, xml, cut, false, window, cx);
+    }
+
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    fn write_web_clipboard(&self, text: String, xml: String, cut: bool, image: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let pending = crate::browser_sync::write_document_clipboard(&text, &xml, cut);
+        let target = self.clipboard_target();
+        cx.spawn_in(window, async move |editor, cx| {
+            let written = wasm_bindgen_futures::JsFuture::from(pending).await;
+            let _ = editor.update_in(cx, |editor, window, cx| {
+                if !editor.focus.is_focused(window) { return; }
+                if let Err(error) = written {
+                    let name = js_sys::Reflect::get(&error, &"name".into()).ok().and_then(|name| name.as_string());
+                    let message = if name.as_deref() == Some("NotSupportedError") {
+                        crate::settings::tr("无法保留所选内容的完整格式，请分段剪切。", "The clipboard cannot preserve this selection’s formatting. Cut a smaller section.")
+                    } else {
+                        crate::settings::tr("无法写入剪贴板，请检查浏览器权限。", "Could not write to the clipboard. Check your browser permissions.")
+                    };
+                    editor.toast(message, cx);
+                    return;
+                }
+                if cut && !editor.read_only && !editor.preview && !editor.composing() && editor.clipboard_target() == target {
+                    editor.remove_cut_selection(window, cx);
+                }
+                if image { editor.toast_kind(crate::editor_ui::ToastKind::Success, crate::settings::text("已复制图片"), cx); }
+            });
+        }).detach();
     }
 
     /// 复制为 Markdown (#60): the selection, or the whole document when
@@ -2558,13 +2665,23 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        self.write_web_selection(false, window, cx);
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
         self.copy_selection(cx);
     }
 
     fn on_cut(&mut self, _: &k::Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.guard(window, cx) || !self.copy_selection(cx) {
+        if !self.guard(window, cx) {
             return;
         }
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        self.write_web_selection(true, window, cx);
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        if self.copy_selection(cx) { self.remove_cut_selection(window, cx); }
+    }
+
+    fn remove_cut_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.core.cell_sel.is_some() {
             self.core.table_clear_cells();
         } else if self.core.in_block_mode() {
@@ -2591,29 +2708,54 @@ impl Editor {
             return;
         }
         let fake = crate::clipboard::FAKE_CLIPBOARD.lock().unwrap().clone();
-        let item = if fake.is_some() { None } else { cx.read_from_clipboard() };
-        let (text, meta, image) = match (&fake, &item) {
-            (Some(f), _) => (Some(f.text.clone()), None, (!f.images.is_empty()).then(|| f.images.iter().collect::<Vec<_>>())),
-            (None, Some(item)) => {
-                let s = item.entries().iter().find_map(|e| match e {
-                    ClipboardEntry::String(s) => Some(s),
-                    _ => None,
+        if let Some(f) = fake {
+            self.paste_content(plain, PastedContent { text: Some(f.text), html: f.html, images: f.images, ..Default::default() }, window, cx);
+            return;
+        }
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        {
+            if self.read_only || self.preview || self.composing() { return; }
+            let pending = gpui_web::read_browser_clipboard(plain, Some(crate::browser_sync::DOCXXML_CLIPBOARD_FORMAT));
+            let target = self.clipboard_target();
+            cx.spawn_in(window, async move |editor, cx| {
+                let result = pending.await;
+                let _ = editor.update_in(cx, |editor, window, cx| {
+                    if !editor.focus.is_focused(window) || editor.read_only || editor.preview || editor.composing() || editor.clipboard_target() != target { return; }
+                    let data = match result {
+                        Ok(data) => data,
+                        Err(ClipboardReadError::UnsupportedContent) => return,
+                        Err(_) => {
+                            editor.toast(crate::settings::tr("请允许飞记读取剪贴板，再试一次。", "Allow Fei Notes to read the clipboard and try again."), cx);
+                            return;
+                        }
+                    };
+                    let mut content = data.item.map(PastedContent::from_item).unwrap_or_default();
+                    content.xml = data.extra_text;
+                    editor.paste_content(plain, content, window, cx);
                 });
-                let images: Vec<_> = item.entries().iter().filter_map(|e| match e {
-                    ClipboardEntry::Image(img) => Some(img),
-                    _ => None,
-                }).collect();
-                let image = (!images.is_empty()).then_some(images);
-                (s.map(|s| s.text().clone()), s.and_then(|s| s.metadata_json::<String>()), image)
+            }).detach();
+        }
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        if let Some(item) = cx.read_from_clipboard() {
+            let mut content = PastedContent::from_item(item);
+            if !plain && !content.text.as_deref().is_some_and(crate::paste::has_math) {
+                content.html = crate::clipboard::clipboard_html();
             }
-            (None, None) => return,
-        };
-        // A macOS file copy (including WeChat) can contain only native file
-        // references. GPUI returns these before looking for bitmap data.
-        let file_refs = item.as_ref().and_then(|item| item.entries().iter().find_map(|entry| match entry {
-            ClipboardEntry::ExternalPaths(files) => Some(files.paths()),
-            _ => None,
-        }));
+            self.paste_content(plain, content, window, cx);
+        }
+    }
+
+    fn paste_content(&mut self, plain: bool, content: PastedContent, window: &mut Window, cx: &mut Context<Self>) {
+        let PastedContent { text, xml, html, images, files } = content;
+        if text.is_none() && xml.is_none() && html.is_none() && images.is_empty() && files.is_empty() { return; }
+        let internal = xml.and_then(|xml| docxml::parse(&xml).ok()).filter(|d| !d.blocks.is_empty());
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if !plain && let (Some(doc), Some(route)) = (&internal, self.shared_asset_route()) {
+            if crate::web_protocol::content::local_assets(doc).iter().any(|path| crate::browser_sync::asset_size(path, Some(route)).is_none()) {
+                self.toast(crate::settings::tr("请在此共享文档中重新插入图片或附件。", "Insert the image or attachment again in this shared document."), cx);
+                return;
+            }
+        }
         if self.core.in_block_mode() {
             // Paste after the selected blocks.
             if let Some(last) = self.core.block_sel_ids().last().copied() {
@@ -2626,17 +2768,10 @@ impl Editor {
         // Into a Markdown file only what it can keep (no 高亮块, 分栏, attachments, 提醒 ...).
         let md = self.markdown;
         let keep = |b: Vec<Block>| if md { crate::markdown::keepable(b) } else { b };
-        let internal = meta.and_then(|xml| docxml::parse(&xml).ok()).map(|d| keep(d.blocks)).filter(|b| !b.is_empty());
-        let html = match &fake {
-            Some(f) => f.html.clone(),
-            None if !plain && internal.is_none() && rich_target && !text.as_deref().is_some_and(crate::paste::has_math) => {
-                crate::clipboard::clipboard_html()
-            }
-            None => None,
-        };
+        let internal = internal.map(|doc| keep(doc.blocks)).filter(|blocks| !blocks.is_empty());
         let html = html.filter(|_| !plain && rich_target).map(|h| {
             let mut b = keep(crate::paste::html_to_blocks(&h));
-            super::image::localize_pasted_images(&self.library_root, &mut b);
+            super::image::localize_pasted_images(&self.library_root, &mut b, self.shared_asset_route());
             b
         });
         // HTML that only restates the text (a lone link to it, or the text
@@ -2659,14 +2794,14 @@ impl Editor {
             }
         } else if let Some(b) = internal {
             self.core.paste_blocks(b);
-        } else if let Some(b) = html.filter(|b| !b.is_empty() && !restates(b) && !(image.is_some() && b.iter().all(|b| matches!(b.kind, BlockKind::Image { .. })))) {
+        } else if let Some(b) = html.filter(|b| !b.is_empty() && !restates(b) && !(!images.is_empty() && b.iter().all(|b| matches!(b.kind, BlockKind::Image { .. })))) {
             let remote = super::image::pasted_remote(&b);
             self.core.paste_blocks(b);
             self.adopt_pasted(remote, cx);
-        } else if let Some(images) = image.filter(|_| rich_target) {
+        } else if rich_target && !images.is_empty() {
             let mut blocks = Vec::new();
-            for img in images {
-                match super::image::clipboard_image_data(img).and_then(|(bytes, ext)| super::image::image_block_from(&self.library_root, &bytes, ext)) {
+            for img in &images {
+                match super::image::clipboard_image_data(img).and_then(|(bytes, ext)| super::image::image_block_from(&self.library_root, &bytes, ext, self.shared_asset_route())) {
                     Ok(b) => blocks.push(b),
                     Err(msg) => self.toast(msg, cx),
                 }
@@ -2680,8 +2815,8 @@ impl Editor {
         } else {
             let files = if !rich_target {
                 None
-            } else if let Some(paths) = file_refs.filter(|paths| !paths.is_empty()) {
-                paths.iter().all(|p| super::image::is_local_image_file(p)).then(|| paths.to_vec())
+            } else if !files.is_empty() {
+                files.iter().all(|p| super::image::is_local_image_file(p)).then_some(files)
             } else {
                 text.as_deref().and_then(|s| {
                     s.lines().map(str::trim).filter(|line| !line.is_empty())
@@ -3191,7 +3326,7 @@ impl Editor {
         self.menu = None;
         self.menu_hovered = false;
         self.slash = None;
-        self.marked = None;
+        self.take_marked_text();
         self.hide_link_card(cx);
         if self.read_only {
             // Nothing to change, but what is selected can still be copied.
@@ -3405,7 +3540,14 @@ impl Editor {
     }
 
     pub fn block_menu_action(&mut self, block: BlockId, act: BlockAct, window: &mut Window, cx: &mut Context<Self>) {
-        self.apply_block_menu_action(block,act,cx);
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if matches!(act, BlockAct::Cut | BlockAct::Copy) {
+            self.menu = None;
+            self.core.select_block(block);
+            self.write_web_selection(matches!(act, BlockAct::Cut), window, cx);
+            return;
+        }
+        self.apply_block_menu_action(block, act, cx);
         crate::gpui_compat::focus(window, &self.focus, cx);
         self.changed(window, cx);
     }
@@ -3418,11 +3560,13 @@ impl Editor {
         match act {
             BlockAct::Cut => {
                 self.core.select_block(block);
+                #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
                 self.copy_selection(cx);
                 self.core.delete_selected_blocks();
             }
             BlockAct::Copy => {
                 self.core.select_block(block);
+                #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
                 self.copy_selection(cx);
             }
             BlockAct::Delete => {
@@ -3564,6 +3708,12 @@ pub enum BlockAct {
 }
 
 impl EntityInputHandler for Editor {
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) || self.read_only || self.preview || self.composing()
+            || self.cd.dialog.is_some() || self.tables_focused(window, cx) { return; }
+        self.paste_content(false, PastedContent::from_item(item), window, cx);
+    }
     fn text_for_range(
         &mut self,
         range: Range<usize>,
@@ -3604,7 +3754,18 @@ impl EntityInputHandler for Editor {
 
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.pointer_hidden = true;
-        if self.core.in_block_mode() {
+        if self.read_only || self.core.in_block_mode() {
+            return;
+        }
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if range.is_none() && self.composition_start.is_some() {
+            if text.is_empty() {
+                self.cancel_background_composition(cx);
+            } else if self.restore_before_composition() {
+                self.core.break_coalescing();
+                self.type_text(text, window, cx);
+                self.core.break_coalescing();
+            }
             return;
         }
         let head = self.core.sel.head.block;
@@ -3631,10 +3792,15 @@ impl EntityInputHandler for Editor {
         cx: &mut Context<Self>,
     ) {
         self.pointer_hidden = true;
-        if self.core.in_block_mode() {
+        if self.read_only || self.core.in_block_mode() {
             return;
         }
-        #[cfg(target_os = "ios")]
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if text.is_empty() {
+            self.cancel_background_composition(cx);
+            return;
+        }
+        #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
         if self.marked.is_none() && !text.is_empty() {
             self.composition_start = Some(self.core.clone());
         }

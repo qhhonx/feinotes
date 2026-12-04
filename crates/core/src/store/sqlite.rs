@@ -2,13 +2,14 @@
 //! codec, and the search fields are persisted alongside the body in each row.
 
 use super::*;
+use super::legacy::{legacy_trash_body, rewrite_import_references};
 use crate::model::{Block, BlockId};
 use super::blocks::{Payload, assign_seed_ids};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::{cell::OnceCell, path::Path, time::Duration};
 
 pub const SQLITE_FILE: &str = "library.sqlite3";
-const SCHEMA_VERSION: u32 = 7;
+use super::sqlite_format::{self, VERSION as SCHEMA_VERSION};
 
 pub(super) struct Library {
     path: PathBuf,
@@ -46,27 +47,8 @@ fn schema(db: &mut Connection) -> Result<()> {
     Store::ensure_sqlite_wal(db)?;
     if version == SCHEMA_VERSION { return Ok(()); }
     let tx = db.transaction()?;
-    if version == 0 { tx.execute_batch("
-        CREATE TABLE library_entries (id TEXT PRIMARY KEY, meta TEXT NOT NULL);
-        CREATE TABLE library_trash (id TEXT PRIMARY KEY, meta TEXT NOT NULL);
-        CREATE TABLE library_documents (
-            id TEXT PRIMARY KEY, trashed INTEGER NOT NULL,
-            header TEXT NOT NULL, front TEXT NOT NULL,
-            title TEXT NOT NULL, icon TEXT, plain TEXT NOT NULL, reminders TEXT NOT NULL, links TEXT NOT NULL,
-            revision INTEGER NOT NULL DEFAULT 1
-        );
-        CREATE TABLE library_blocks (
-            document TEXT NOT NULL, block INTEGER NOT NULL, parent INTEGER, position INTEGER NOT NULL,
-            payload TEXT NOT NULL, PRIMARY KEY (document, block)
-        ) WITHOUT ROWID;
-        CREATE TABLE library_values (key TEXT PRIMARY KEY, value BLOB NOT NULL);
-    ")?; }
-    tx.execute_batch("
-        CREATE TABLE IF NOT EXISTS library_search_blocks (
-            document TEXT NOT NULL, position INTEGER NOT NULL, fragment TEXT NOT NULL,
-            PRIMARY KEY (document, position)
-        ) WITHOUT ROWID;
-    ")?;
+    if version == 0 { tx.execute_batch(sqlite_format::LIBRARY)?; }
+    tx.execute_batch(sqlite_format::SEARCH)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(())
@@ -156,8 +138,7 @@ fn write_document(db: &Connection, id: &str, trashed: bool, doc: &Document, fron
 fn write_search_blocks(db: &Connection, id: &str, doc: &Document) -> Result<()> {
     let mut query = db.prepare("SELECT fragment FROM library_search_blocks WHERE document = ?1 ORDER BY position")?;
     let previous = query.query_map([id], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut fragments = Vec::new();
-    doc.for_each_search_fragment(|part| fragments.push(part));
+    let fragments = sqlite_format::search_fragments(doc);
     let mut upsert = db.prepare("INSERT INTO library_search_blocks VALUES (?1, ?2, ?3)
         ON CONFLICT (document, position) DO UPDATE SET fragment = excluded.fragment")?;
     for (position, part) in fragments.iter().enumerate().filter(|(i, part)| previous.get(*i) != Some(*part)) {
@@ -238,63 +219,6 @@ fn stage_copy_assets(doc: &mut Document, source: &Path, stage: &Path, prefix: &P
         }
         Ok(())
     }, ids)
-}
-
-fn rewrite_import_references(doc: &mut Document, source: &mut impl FnMut(&mut String) -> Result<()>,
-    ids: &HashMap<String, String>) -> Result<()> {
-    use crate::model::{BlockKind, InlineKind, RichText};
-    fn rich(text: &mut RichText, source: &mut impl FnMut(&mut String) -> Result<()>,
-        ids: &HashMap<String, String>) -> Result<()> {
-        for run in &mut text.runs {
-            let Some(inline) = &mut run.marks.inline else { continue; };
-            match &mut inline.kind {
-                InlineKind::File(file) if file.src_kind == "path" => {
-                    source(&mut file.src)?;
-                    *inline = docxml::to_inline(InlineKind::File(file.clone()));
-                }
-                InlineKind::DocLink(link) if ids.contains_key(&link.id) => {
-                    link.id = ids[&link.id].clone();
-                    *inline = docxml::to_inline(InlineKind::DocLink(link.clone()));
-                }
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-    fn visit(blocks: &mut [Block], source: &mut impl FnMut(&mut String) -> Result<()>,
-        ids: &HashMap<String, String>) -> Result<()> {
-        for block in blocks {
-            match &mut block.kind {
-                BlockKind::Board(board) => {
-                    for file in std::sync::Arc::make_mut(board).files.values_mut() {
-                        if let Some(path) = &mut file.path { source(path)?; }
-                    }
-                }
-                BlockKind::Image { src, .. } => source(src)?,
-                BlockKind::File(file) if file.src_kind == "path" => source(&mut file.src)?,
-                BlockKind::Table(table) => {
-                    for cell in table.rows.iter_mut().flatten() { visit(&mut cell.blocks, source, ids)?; }
-                }
-                _ => {}
-            }
-            rich(&mut block.text, source, ids)?;
-            visit(&mut block.children, source, ids)?;
-        }
-        Ok(())
-    }
-    if let Some(cover) = &mut doc.cover { source(&mut cover.src)?; }
-    rich(&mut doc.title, source, ids)?;
-    visit(&mut doc.blocks, source, ids)
-}
-
-fn legacy_trash_body(snapshot: &Store, id: &str, meta: &Meta) -> Result<(Document, String)> {
-    let text = std::fs::read_to_string(snapshot.trash_path(id))?;
-    Ok(if meta.kind == DocKind::Board {
-        (crate::whiteboard::parse_file(&text, meta.name.as_deref().unwrap_or_default())?, String::new())
-    } else if meta.markdown {
-        let title = meta.name.as_deref().unwrap_or_default();
-        (crate::markdown::parse_file(&text, title, None), crate::markdown::front_matter(&text).0.to_owned())
-    } else { (docxml::parse(&text)?, String::new()) })
 }
 
 fn copy_legacy_item(source: &Path, destination: &Path) -> Result<()> {
@@ -398,10 +322,9 @@ impl Store {
         let index = read_map(&db, "library_entries")?;
         let trash = read_map(&db, "library_trash")?;
         let key = library_key(&root);
-        let mut store = Self { sqlite: Some(sqlite), flat: true, migrated: None, batch: Default::default(), file_changes: vec![], top_dir: root, index, foreign: Default::default(), trash, warnings: vec![],
-            loaded: Default::default(), copied: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), writes: Default::default(), view: Default::default(),
-            v5: false, me: Default::default(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key, place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(),
-            name_later: Default::default(), here: Default::default(), clean_due: None };
+        let mut store = Self { sqlite: Some(sqlite), checked: Default::default(), writes: Default::default(), name_later: Default::default(), here: Default::default(), clean_due: None, flat: true, migrated: None, batch: Default::default(), file_changes: vec![], top_dir: root, index, foreign: Default::default(), trash, warnings: vec![],
+            loaded: Default::default(), copied: Default::default(), parsed: HashMap::new(), view: Default::default(),
+            v5: false, me: Default::default(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key, place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default() };
         store.restore_recoveries();
         Ok(store)
     }

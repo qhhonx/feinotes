@@ -26,6 +26,7 @@
   <dialog id="library-backup-export" aria-labelledby="library-backup-export-title">
     <form method="dialog">
       <h2 id="library-backup-export-title">创建整库备份</h2>
+      <p id="library-backup-export-detail" hidden></p>
       <p id="library-backup-export-status" role="status"></p>
       <div class="actions">
         <button id="library-backup-export-download" type="button" hidden>下载备份</button>
@@ -73,7 +74,49 @@
       <h2 id="browser-libraries-title">打开文档库</h2>
       <ul id="browser-library-list"></ul>
       <p id="browser-library-status" role="status"></p>
-      <div class="actions"><button value="close">关闭</button></div>
+      <div class="actions"><button id="browser-libraries-close" value="close">关闭</button></div>
+    </form>
+  </dialog>
+  <dialog id="create-shared-app" aria-labelledby="create-shared-app-title">
+    <form method="dialog">
+      <h2 id="create-shared-app-title">在飞记 App 中新建共享</h2>
+      <p id="create-shared-app-detail">在飞记 App 的「共享」侧栏点「＋」，可新建共享文档、画板或文件夹。</p>
+      <div class="actions">
+        <button id="create-shared-app-close" value="close">关闭</button>
+        <a id="create-shared-app-get" class="action-link" href="https://feinotes.app/" target="_blank" rel="noopener">获取飞记 App</a>
+        <a id="create-shared-app-open" class="action-link primary-action" href="feinotes://">打开飞记 App</a>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="create-shared" aria-labelledby="create-shared-title">
+    <form id="create-shared-form" method="dialog">
+      <h2 id="create-shared-title">新建共享</h2>
+      <label for="create-shared-name" data-share-copy="名称">名称</label>
+      <input id="create-shared-name" type="text" maxlength="120" required autofocus>
+      <label for="create-shared-access" data-share-copy="共享对象">共享对象</label>
+      <select id="create-shared-access">
+        <option value="targeted" data-share-copy="指定 Apple 账号">指定 Apple 账号</option>
+        <option value="private" data-share-copy="仅自己">仅自己</option>
+        <option value="public" data-share-copy="任何持有链接的人 · 只读">任何持有链接的人 · 只读</option>
+      </select>
+      <div id="create-shared-recipient">
+        <label for="create-shared-email" data-share-copy="受邀者的 Apple 账号">受邀者的 Apple 账号</label>
+        <input id="create-shared-email" type="email" maxlength="254" spellcheck="false" autocomplete="off">
+        <label for="create-shared-permission" data-share-copy="权限">权限</label>
+        <select id="create-shared-permission">
+          <option value="READ_WRITE" data-share-copy="可编辑">可编辑</option>
+          <option value="READ_ONLY" data-share-copy="只读">只读</option>
+        </select>
+      </div>
+      <p id="create-shared-status" role="status"></p>
+      <input id="create-shared-link" type="url" readonly hidden aria-label="共享邀请链接">
+      <div class="actions">
+        <button id="create-shared-close" type="button" data-share-copy="关闭">关闭</button>
+        <a id="create-shared-open-app" class="action-link" href="feinotes://" hidden>在飞记 App 打开</a>
+        <button id="create-shared-sign-in" type="button" data-share-copy="重新登录 Apple 账号" hidden>重新登录 Apple 账号</button>
+        <button id="create-shared-copy" type="button" data-share-copy="复制邀请链接" hidden>复制邀请链接</button>
+        <button id="create-shared-submit" class="primary-action" type="submit" data-share-copy="创建">创建</button>
+      </div>
     </form>
   </dialog>
   <dialog id="share-members" aria-labelledby="share-members-title">
@@ -85,6 +128,7 @@
       <div class="actions">
         <button id="share-members-leave" type="button" hidden>离开共享…</button>
         <button id="share-members-refresh" type="button">刷新成员</button>
+        <a id="share-members-open-app" class="action-link" href="feinotes://" hidden>在飞记 App 打开</a>
         <button value="close">关闭</button>
       </div>
     </form>
@@ -99,6 +143,7 @@
       <div class="actions">
         <button id="leave-share-cancel" value="cancel" autofocus>取消</button>
         <button id="leave-share-confirm" type="button">离开共享</button>
+        <a id="leave-share-open-app" class="action-link" href="feinotes://" hidden>在飞记 App 打开</a>
       </div>
     </form>
   </dialog>
@@ -180,6 +225,17 @@
         <button id="object-link-close" value="close">关闭</button>
         <button id="object-link-retry" type="button">重试</button>
         <button id="object-link-sign-in" type="button">登录 Apple 账号</button>
+        <a id="object-link-open-app" class="action-link primary-action" href="feinotes://" hidden>在飞记 App 打开</a>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="shared-open-app" aria-labelledby="shared-open-app-title" aria-describedby="shared-open-app-detail">
+    <form method="dialog">
+      <h2 id="shared-open-app-title">打开共享项目</h2>
+      <p id="shared-open-app-detail"></p>
+      <div class="actions">
+        <button id="shared-open-app-close" value="close">关闭</button>
+        <a id="shared-open-app-link" class="action-link primary-action" href="feinotes://">在飞记 App 打开</a>
       </div>
     </form>
   </dialog>

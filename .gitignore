@@ -30,3 +30,10 @@ __pycache__/
 
 # The web demo (web/build.sh, web/bundle.py): build output, deployed with the site.
 /site/public/demo/
+
+# Generated Fei Notes browser bundle and offline manifest
+/packaging/web/www/wasm/
+/packaging/web/www/sw.js
+/packaging/web/deploy-bundle/
+/packaging/web/upload-manifest.json
+/packaging/web/reference/cloudkit.js

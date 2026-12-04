@@ -129,6 +129,10 @@ impl Workspace {
         let record = if redo { self.file_history.redo.last() } else { self.file_history.undo.last() }.cloned();
         let Some(record) = record else { self.file_history.requests.clear(); return; };
         if !self.flush(cx) { self.file_history.requests.clear(); return; }
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        { self.run_web_file_history(record, redo, window, cx); return; }
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        {
         for c in &record.changes {
             let content = c.before.is_none() || c.after.is_none() || c.before.as_ref().zip(c.after.as_ref()).is_some_and(|(a,b)| a.title != b.title);
             if content && !self.document_peers(&c.id, window, cx).is_empty() {
@@ -198,5 +202,38 @@ impl Workspace {
             });
         }).detach();
         cx.notify();
+        }
+    }
+
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    fn run_web_file_history(&mut self, record: Record, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = crate::browser_sync::apply_file_history(&record.changes, redo) {
+            self.file_history.requests.clear();
+            self.show_toast_kind(crate::ui::ToastKind::Error, &error.to_string(), cx);
+            return;
+        }
+        for change in &record.changes {
+            let target = if redo { &change.after } else { &change.before };
+            if let Some(parent) = target.as_ref().and_then(|state| state.parent.as_ref()) { self.expanded.insert(parent.clone()); }
+        }
+        if self.current.as_ref().is_some_and(|id| record.changes.iter().any(|change|
+            &change.id == id && if redo { change.after.is_none() } else { change.before.is_none() })) {
+            self.current = None;
+            self.editor = None;
+            self.editor_sub = None;
+            self.web_saved_group = None;
+            if self.view == View::Doc { self.show_view(View::Home, cx); }
+            crate::gpui_compat::focus(window, &self.focus, cx);
+        }
+        let label = record.label;
+        if redo { self.file_history.redo.pop(); self.file_history.undo.push(record); }
+        else { self.file_history.undo.pop(); self.file_history.redo.push(record); }
+        self.file_history.prefer_files = true;
+        self.batch = None;
+        self.row_menu = None;
+        self.refresh_web_library(cx);
+        self.sync_sub_pages(cx);
+        let result = if redo { crate::settings::tr("已重做：", "Redone: ") } else { crate::settings::tr("已撤销：", "Undone: ") };
+        self.show_toast(&format!("{result}{label}"), cx);
     }
 }

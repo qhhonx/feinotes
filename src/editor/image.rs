@@ -161,9 +161,23 @@ struct Lightbox {
     rotated: Option<(u8, BlockId, Option<Arc<RenderImage>>)>,
 }
 
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+struct BrowserPicture {
+    path: PathBuf,
+    checksum: [u8; 32],
+    used: Instant,
+}
+
+#[cfg(all(target_family = "wasm", feature = "web-sync"))]
+impl Drop for BrowserPicture {
+    fn drop(&mut self) { let _ = fdl_core::vfs::remove_file(&self.path); }
+}
+
 pub struct ImageUi {
     root: PathBuf,
     dims: RefCell<HashMap<PathBuf, Option<(f32, f32)>>>,
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    browser_pictures: RefCell<HashMap<String, BrowserPicture>>,
     /// Box of every image drawn this frame (window coordinates).
     pub(super) boxes: Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>,
     /// Width of the column each image was last laid out in.
@@ -624,6 +638,8 @@ impl ImageUi {
         ImageUi {
             root: Store::root_dir(),
             dims: RefCell::default(),
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            browser_pictures: RefCell::default(),
             boxes: Rc::default(),
             containers: RefCell::default(),
             hover: None,
@@ -677,13 +693,40 @@ impl ImageUi {
         }
     }
 
+    /// Make a private, short-lived VFS copy for the same decoder as desktop.
+    /// Check workspace access before returning even a cached copy.
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    fn browser_picture(&self, src: &str, route: Option<&str>) -> Option<PathBuf> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use sha2::{Digest, Sha256};
+        let mut pictures = self.browser_pictures.borrow_mut();
+        let path = crate::browser_sync::with_asset(src, route, |encoded| {
+            let checksum: [u8; 32] = Sha256::digest(encoded.as_bytes()).into();
+            if let Some(picture) = pictures.get_mut(src).filter(|p| p.checksum == checksum) {
+                picture.used = Instant::now();
+                return Some(picture.path.clone());
+            }
+            let root = fdl_core::vfs::temp_dir();
+            let path = root.join(format!("fei-picture-{}", uuid::Uuid::new_v4()));
+            let bytes = STANDARD.decode(encoded).ok()?;
+            fdl_core::vfs::create_dir_all(&root).and_then(|()| fdl_core::vfs::write(&path, bytes)).ok()?;
+            if let Some(old) = pictures.insert(src.to_owned(), BrowserPicture { path: path.clone(), checksum, used: Instant::now() }) {
+                self.dims.borrow_mut().remove(&old.path);
+            }
+            Some(path)
+        }).flatten();
+        if path.is_none() && let Some(old) = pictures.remove(src) { self.dims.borrow_mut().remove(&old.path); }
+        path
+    }
+
     /// Pixel size from the file header (cached).
     pub(super) fn dims(&self, p: &Path) -> Option<(f32, f32)> {
         if let Some(d) = self.dims.borrow().get(p) {
             return *d;
         }
         use image::ImageDecoder as _;
-        let d = image::ImageReader::open(p).ok()
+        let d = fdl_core::vfs::File::open(p).ok()
+            .map(|f| image::ImageReader::new(std::io::BufReader::new(f)))
             .and_then(|r| r.with_guessed_format().ok())
             .and_then(|r| r.into_decoder().ok())
             .map(|mut decoder| {
@@ -694,13 +737,6 @@ impl ImageUi {
             });
         self.dims.borrow_mut().insert(p.to_path_buf(), d);
         d
-    }
-
-    pub(super) fn local(&self, src: &str) -> Option<PathBuf> {
-        match self.resolve(src) {
-            Src::Local(p) => Some(p),
-            _ => None,
-        }
     }
 }
 
@@ -875,7 +911,7 @@ impl R<'_> {
         if !self.ghost {
             ui.containers.borrow_mut().insert(id, container);
         }
-        let source = ui.resolve(src);
+        let source = ed.image_source(src);
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         let source = match source {
             Src::Missing if crate::cloud_sync::shared_attachment_pending(&ed.library_root, src, cx) => Src::Pending,
@@ -887,11 +923,12 @@ impl R<'_> {
         };
         let (width, height) = if self.ghost { (*width, *height) } else { ed.image_resize_size(id).unwrap_or((*width, *height)) };
         let g = geometry(width, height, *crop, natural, container);
-        let cropping = !cfg!(target_os = "ios") && !self.ghost && ui.crop.as_ref().is_some_and(|c| c.id == id);
+        let can_edit = !ed.read_only && !ed.preview && !self.ghost;
+        let cropping = !cfg!(target_os = "ios") && can_edit && ui.crop.as_ref().is_some_and(|c| c.id == id);
         let (bw, bh) = if cropping { crop_display(&g, container) } else { (g.w, g.h) };
         let active = !self.ghost && ed.image_active(id, self.focused);
         let hovered = !self.ghost && ui.hover == Some(id);
-        let show_caption = caption.as_ref().is_some_and(|c| !c.is_empty() || (active && !ed.read_only));
+        let show_caption = caption.as_ref().is_some_and(|c| !c.is_empty() || (active && can_edit));
         let ok = matches!(source, Src::Local(_));
         // The accent marks only the selection; the pointer gets a
         // quiet darker hairline.
@@ -949,7 +986,7 @@ impl R<'_> {
         let handles_available = (ed.menu.is_none() || matches!(ed.menu,Some(super::view::Menu::NativeImage { block }) if block == id)) && ui.crop.is_none();
         #[cfg(not(target_os = "ios"))]
         let handles_available = true;
-        let handles = (ok && !self.ghost && !cropping && !ed.read_only && (active || hovered && !cfg!(target_os = "ios"))
+        let handles = (ok && can_edit && !cropping && (active || hovered && !cfg!(target_os = "ios"))
             && handles_available).then(|| {
             resize_handles(id, active, false, cx, move |e, (x, _), cursor, p, window, cx| e.start_resize(id, x < 0, cursor, p.x, window, cx))
         });
@@ -960,6 +997,7 @@ impl R<'_> {
                 .absolute()
                 .inset_0()
         });
+        let browse_on_click = can_edit || (cfg!(all(target_family = "wasm", feature = "web-sync")) && !self.ghost);
         let image_box = div()
             .id(("image-box", id.0))
             .relative()
@@ -975,8 +1013,9 @@ impl R<'_> {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |e, ev: &MouseDownEvent, window, cx| {
-                    // A click on the selected image opens the viewer.
-                    if ev.click_count == 1 && !ev.modifiers.shift && e.img.crop.is_none() && e.image_active(id, e.focus.is_focused(window)) {
+                    // Reading mode has no edit selection, but can still open a loaded image.
+                    if ok && ev.click_count == 1 && !ev.modifiers.shift && e.img.crop.is_none()
+                        && (e.image_active(id, e.focus.is_focused(window)) || (browse_on_click && e.read_only)) {
                         cx.stop_propagation();
                         window.prevent_default();
                         e.open_lightbox(id, window, cx);
@@ -988,7 +1027,7 @@ impl R<'_> {
         // the caption grey, centred.
         let caption_el = show_caption.then(|| {
             let wrap = div().id(("image-caption", id.0)).mt(px(6.)).w_full().flex().font_family(theme::DOC_UI_FONT);
-            match ed.caption_field(id).filter(|_| !self.ghost) {
+            match ed.caption_field(id).filter(|_| can_edit) {
                 Some(f) => wrap
                     .child(f)
                     .on_mouse_down(
@@ -1143,11 +1182,23 @@ impl Editor {
         self.active_image(focused) == Some(id)
     }
 
+    fn image_source(&self, src: &str) -> Src {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        {
+            let route = self.web_shared_route.as_deref();
+            if let Some(path) = self.img.browser_picture(src, route) { return Src::Local(path); }
+            if crate::browser_sync::shared_asset_loading(route, src) { return Src::Pending; }
+            Src::Missing
+        }
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        self.img.resolve(src)
+    }
+
     /// Geometry and column width of an image as last laid out.
     fn image_geo(&self, id: BlockId) -> Option<(Geo, f32)> {
         let BlockKind::Image { src, width, height, crop, .. } = self.core.kind_of(id)? else { return None };
         let container = self.img.containers.borrow().get(&id).copied().unwrap_or(self.content_width());
-        let natural = self.img.local(src).and_then(|p| self.img.dims(&p));
+        let natural = match self.image_source(src) { Src::Local(p) => self.img.dims(&p), _ => None };
         let (width, height) = self.image_resize_size(id).unwrap_or((*width, *height));
         Some((geometry(width, height, *crop, natural, container), container))
     }
@@ -1218,7 +1269,7 @@ impl Editor {
     // ---- resize
 
     pub(super) fn start_resize(&mut self, id: BlockId, left: bool, cursor: CursorStyle, x: Pixels, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only { return; }
+        if self.read_only || self.preview { return; }
         #[cfg(target_os = "ios")]
         if !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
         let Some((g, container)) = self.image_geo(id) else { return };
@@ -1243,6 +1294,14 @@ impl Editor {
         self.core.sel = Selection::caret(Pos::new(id, 0));
         self.img.resize = Some(resize);
         cx.notify();
+    }
+
+    /// An access change may arrive in the middle of a pointer gesture.
+    pub(super) fn discard_image_edit(&mut self, cx: &mut Context<Self>) {
+        self.cancel_file_resize();
+        self.cancel_image_resize();
+        self.cancel_crop(cx);
+        self.img.caption_focus = None;
     }
 
     pub(super) fn resizing_image(&self) -> bool { self.img.resize.is_some() }
@@ -1322,7 +1381,7 @@ impl Editor {
     }
 
     fn start_crop(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only { return; }
+        if self.read_only || self.preview { return; }
         #[cfg(target_os = "ios")]
         if !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
         if self.img.crop.as_ref().is_some_and(|c| c.id != id) {
@@ -1339,6 +1398,7 @@ impl Editor {
     /// Writes the live box (4 decimals) as one undo step; the shown size
     /// keeps the zoom the whole image had while cropping.
     pub(super) fn save_crop(&mut self, reselect: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only || self.preview { self.cancel_crop(cx); return; }
         let Some(c) = self.img.crop.take() else { return };
         #[cfg(target_os = "ios")]
         let can_edit = crate::cloud_sync::shared::can_edit_in(&self.library_root,cx);
@@ -1512,6 +1572,7 @@ impl Editor {
     /// 裁剪 · 重置图片 | 添加描述 | 左 · 中 · 右 | 复制 above the selected image.
     #[cfg(not(target_os = "ios"))]
     pub(super) fn image_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.read_only || self.preview { return None; }
         let focused = self.focus.is_focused(window);
         let id = match &self.img.crop {
             Some(c) => c.id,
@@ -1534,7 +1595,7 @@ impl Editor {
         }
         let b = self.core.block(id)?;
         let BlockKind::Image { src, caption, crop, .. } = &b.kind else { return None };
-        let ok = self.img.local(src).is_some();
+        let ok = matches!(self.image_source(src), Src::Local(_));
         let cropping = self.img.crop.as_ref().is_some_and(|c| c.id == id);
         let reset = match &self.img.crop {
             Some(c) if cropping => c.rect != FULL,
@@ -1619,6 +1680,7 @@ impl Editor {
                         cx.listener(move |e, _, window, cx| {
                             cx.stop_propagation();
                             window.prevent_default();
+                            if e.read_only || e.preview { return; }
                             e.core.set_align(&[id], a);
                             e.changed_preserving_viewport(window, cx);
                         }),
@@ -1630,9 +1692,7 @@ impl Editor {
             bar = bar.child(sep()).child(
                 btn("itb-copy", "copy")
                     .tip_above(crate::settings::text("复制"), None)
-                    .on_mouse_down(MouseButton::Left, act(|e, id, _, cx| {
-                        if e.copy_image(id, cx) { e.toast_kind(ToastKind::Success, crate::settings::text("已复制图片"), cx); }
-                    })),
+                    .on_mouse_down(MouseButton::Left, act(|e, id, window, cx| e.copy_image(id, window, cx))),
             );
             widths.extend([tw::SEPARATOR, tw::BUTTON]);
         }
@@ -1737,7 +1797,7 @@ impl Editor {
     /// Path, crop and pixel size of the visible part of image `id`.
     fn lb_source(&self, id: BlockId) -> Option<(PathBuf, [f32; 4], f32, f32)> {
         let BlockKind::Image { src, crop, .. } = self.core.kind_of(id)? else { return None };
-        let p = self.img.local(src)?;
+        let Src::Local(p) = self.image_source(src) else { return None };
         let c = valid_crop(*crop).unwrap_or(FULL);
         let (w, h) = match self.img.dims(&p) {
             Some((w, h)) => (w * (c[2] - c[0]), h * (c[3] - c[1])),
@@ -1861,8 +1921,26 @@ impl Editor {
     fn lb_download(&mut self, cx: &mut Context<Self>) {
         let Some(lb) = &self.img.lightbox else { return };
         let Some((path, crop, _, _)) = lb.ids.get(lb.ix).and_then(|id| self.lb_source(*id)) else { return };
-        let fmt = image::ImageReader::open(&path).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.format());
+        let fmt = fdl_core::vfs::File::open(&path).ok()
+            .and_then(|f| image::ImageReader::new(std::io::BufReader::new(f)).with_guessed_format().ok())
+            .and_then(|r| r.format());
         let ext = fmt.and_then(|f| f.extensions_str().first().copied()).unwrap_or("png");
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        {
+            let _ = cx;
+            if crop == FULL {
+                if let Ok(bytes) = fdl_core::vfs::read(&path) {
+                    crate::browser_sync::download_bytes(&format!("image.{ext}"), &bytes, fmt.map_or("application/octet-stream", |f| f.to_mime_type()));
+                }
+            } else if let Ok((im, _, _)) = shrunk(&path, 0) {
+                let mut bytes = std::io::Cursor::new(Vec::new());
+                if image_crop(im, crop).write_to(&mut bytes, image::ImageFormat::Png).is_ok() {
+                    crate::browser_sync::download_bytes("image.png", &bytes.into_inner(), "image/png");
+                }
+            }
+        }
+        #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+        {
         let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
         let rx = cx.prompt_for_new_path(&dir, Some(&format!("image.{ext}")));
         let bg = cx.background_executor().clone();
@@ -1872,15 +1950,13 @@ impl Editor {
                 if crop == FULL {
                     let _ = fdl_core::vfs::copy(&path, &dest);
                 } else if let Ok((im, _, _)) = shrunk(&path, 0) {
-                    let (w, h) = (im.width() as f32, im.height() as f32);
-                    let (x, y) = ((crop[0] * w).round() as u32, (crop[1] * h).round() as u32);
-                    let (cw, ch) = (((crop[2] - crop[0]) * w).round().max(1.) as u32, ((crop[3] - crop[1]) * h).round().max(1.) as u32);
-                    let _ = im.crop_imm(x, y, cw, ch).save(&dest);
+                    let _ = image_crop(im, crop).save(&dest);
                 }
             })
             .await;
         })
         .detach();
+        }
     }
 
     /// Decodes the rotated pixels of the current image off the main thread.
@@ -1914,6 +1990,13 @@ impl Editor {
 
     /// Animations, the fit and the end of the closing fade.
     pub(super) fn tick_image_ui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        self.img.browser_pictures.get_mut().retain(|_, picture| {
+            if picture.used.elapsed() < Duration::from_secs(30) { return true; }
+            self.img.dims.get_mut().remove(&picture.path);
+            DocImages::remove(&picture.path, cx);
+            false
+        });
         if self.img.toast.as_ref().is_some_and(|(_, _, t)| t.elapsed() >= Duration::from_secs(3)) {
             self.img.toast = None;
         }
@@ -2461,16 +2544,20 @@ pub(crate) fn download_ios(url: &str, destination: &Path, https_only: bool) -> b
     receiver.recv().unwrap_or(false)
 }
 
+fn image_crop(im: image::DynamicImage, crop: [f32; 4]) -> image::DynamicImage {
+    if crop == FULL { return im; }
+    let (w, h) = (im.width(), im.height());
+    let x = ((crop[0] * w as f32).round() as u32).min(w - 1);
+    let y = ((crop[1] * h as f32).round() as u32).min(h - 1);
+    let cw = (((crop[2] - crop[0]) * w as f32).round() as u32).clamp(1, w - x);
+    let ch = (((crop[3] - crop[1]) * h as f32).round() as u32).clamp(1, h - y);
+    im.crop_imm(x, y, cw, ch)
+}
+
 /// Crops and turns the image `rot` quarter turns counter-clockwise (BGRA).
 fn decode_rotated(path: &Path, crop: [f32; 4], rot: u8) -> Option<Arc<RenderImage>> {
     let (im, _, _) = shrunk(path, 0).ok()?;
-    let (w, h) = (im.width() as f32, im.height() as f32);
-    let im = if crop == FULL {
-        im
-    } else {
-        let (x, y) = ((crop[0] * w).round() as u32, (crop[1] * h).round() as u32);
-        im.crop_imm(x, y, (((crop[2] - crop[0]) * w).round() as u32).max(1), (((crop[3] - crop[1]) * h).round() as u32).max(1))
-    };
+    let im = image_crop(im, crop);
     let im = match rot {
         1 => im.rotate270(),
         2 => im.rotate180(),
@@ -2486,7 +2573,9 @@ fn decode_rotated(path: &Path, crop: [f32; 4], rot: u8) -> Option<Arc<RenderImag
 
 /// A new image block for pasted or picked bytes, stored in the assets
 /// folder (format, size and pixel checks on upload).
-pub(super) fn image_block_from(root: &Path, bytes: &[u8], ext: &str) -> Result<Block, &'static str> { image_block_named(root, bytes, ext, None) }
+pub(super) fn image_block_from(root: &Path, bytes: &[u8], ext: &str, shared_route: Option<&str>) -> Result<Block, &'static str> {
+    image_block_named(root, bytes, ext, None, shared_route)
+}
 
 /// macOS screenshots may only offer TIFF. Store those as lossless PNG;
 /// other clipboard formats keep their original bytes (including animation).
@@ -2517,32 +2606,35 @@ pub(crate) fn clipboard_image_data(img: &gpui::Image) -> Result<(std::borrow::Co
 }
 
 /// `image_block_from` for a file that has a name of its own, which its copy keeps.
-fn image_block_named(root: &Path, bytes: &[u8], ext: &str, name: Option<&str>) -> Result<Block, &'static str> {
-    let mut block = image_block_in(&Store::assets_in(root), bytes, ext, name)?;
-    if let BlockKind::Image { src, .. } = &mut block.kind { *src = crate::store::asset_source_in(root, Path::new(src)); }
-    Ok(block)
+fn image_block_named(root: &Path, bytes: &[u8], ext: &str, name: Option<&str>, shared_route: Option<&str>) -> Result<Block, &'static str> {
+    let path = store_image_named(root, bytes, ext, name, shared_route)?;
+    let src = if crate::WEB_LIBRARY { fdl_core::paths::portable_in(&path, root).ok_or(BAD_DIMS)? }
+        else { crate::store::asset_source_in(root, &path) };
+    Ok(image_block_at(src))
 }
 
 /// An importer owns its destination assets; it need not be the active library.
 fn image_block_in(assets: &Path, bytes: &[u8], ext: &str, name: Option<&str>) -> Result<Block, &'static str> {
     let path = store_image_in(assets, bytes, ext, name)?;
+    Ok(image_block_at(path.to_string_lossy().into_owned()))
+}
+
+fn image_block_at(src: String) -> Block {
     let mut b = Block::new(
-        BlockKind::Image { src_kind: "src".into(), src: path.to_string_lossy().into_owned(), width: None, height: None, caption: None, crop: None },
+        BlockKind::Image { src_kind: "src".into(), src, width: None, height: None, caption: None, crop: None },
         RichText::default(),
     );
     b.align = Align::Center;
-    Ok(b)
+    b
 }
 
 /// Checks picked or pasted image bytes and copies them into the assets folder.
-pub(crate) fn store_image(root: &Path, bytes: &[u8], ext: &str) -> Result<PathBuf, &'static str> { store_image_named(root, bytes, ext, None) }
+pub(crate) fn store_image(root: &Path, bytes: &[u8], ext: &str) -> Result<PathBuf, &'static str> { store_image_named(root, bytes, ext, None, None) }
 
 /// `store_image`; an image with a `name` (a picked or dropped file) is kept
 /// as `<8 hex>-<name>.<ext>`, so its name survives in the library and in the
 /// copy beside a Markdown file. A pasted one is just `<uuid>.<ext>`.
-pub(crate) fn store_image_named(root: &Path, bytes: &[u8], ext: &str, name: Option<&str>) -> Result<PathBuf, &'static str> { store_image_in(&Store::assets_in(root), bytes, ext, name) }
-
-fn store_image_in(assets: &Path, bytes: &[u8], ext: &str, name: Option<&str>) -> Result<PathBuf, &'static str> {
+pub(crate) fn store_image_named(root: &Path, bytes: &[u8], ext: &str, name: Option<&str>, shared_route: Option<&str>) -> Result<PathBuf, &'static str> {
     let ext = ext.to_ascii_lowercase();
     if !FORMATS.contains(&ext.as_str()) {
         return Err(BAD_FORMAT);
@@ -2556,6 +2648,30 @@ fn store_image_in(assets: &Path, bytes: &[u8], ext: &str, name: Option<&str>) ->
         .and_then(|r| r.into_dimensions().ok())
         .ok_or(BAD_DIMS)?;
     let id = uuid::Uuid::new_v4().to_string();
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    {
+        let _ = name;
+        let source = format!("assets/{id}.{ext}");
+        crate::browser_sync::store_picture(&source, bytes, shared_route).map_err(|_| BAD_DIMS)?;
+        return Ok(root.join(source));
+    }
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+    {
+    let _ = shared_route;
+    store_image_with_id(&Store::assets_in(root), bytes, &ext, name, &id)
+    }
+}
+
+fn store_image_in(assets: &Path, bytes: &[u8], ext: &str, name: Option<&str>) -> Result<PathBuf, &'static str> {
+    let ext = ext.to_ascii_lowercase();
+    if !FORMATS.contains(&ext.as_str()) { return Err(BAD_FORMAT); }
+    if bytes.len() as u64 > MAX_BYTES { return Err(TOO_BIG); }
+    image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()
+        .and_then(|r| r.into_dimensions().ok()).ok_or(BAD_DIMS)?;
+    store_image_with_id(assets, bytes, &ext, name, &uuid::Uuid::new_v4().to_string())
+}
+
+fn store_image_with_id(assets: &Path, bytes: &[u8], ext: &str, name: Option<&str>, id: &str) -> Result<PathBuf, &'static str> {
     let name: Option<String> = name.map(|n| n.chars().map(|c| if matches!(c, '/' | '\\' | ':') || c.is_control() { '_' } else { c }).take(80).collect::<String>())
         .map(|n| n.trim().trim_start_matches('.').to_string()).filter(|n| !n.is_empty());
     let file = match name { Some(n) => format!("{}-{n}.{ext}", &id[..8]), None => format!("{id}.{ext}") };
@@ -2626,17 +2742,17 @@ pub fn cached_remote_in(root: &Path, url: &str) -> Option<PathBuf> {
 
 /// Pasted HTML images: `data:` URIs and local files become owned assets;
 /// unreadable ones are dropped. Remote images stay remote.
-pub(crate) fn localize_pasted_images(root: &Path, blocks: &mut Vec<Block>) { localize_images_at(&Store::assets_in(root), Some(root), blocks) }
+pub(crate) fn localize_pasted_images(root: &Path, blocks: &mut Vec<Block>, shared_route: Option<&str>) { localize_images_at(&Store::assets_in(root), Some(root), blocks, shared_route) }
 
-pub(crate) fn localize_images_in(assets: &Path, blocks: &mut Vec<Block>) { localize_images_at(assets, None, blocks) }
+pub(crate) fn localize_images_in(assets: &Path, blocks: &mut Vec<Block>) { localize_images_at(assets, None, blocks, None) }
 
-fn localize_images_at(assets: &Path, root: Option<&Path>, blocks: &mut Vec<Block>) {
+fn localize_images_at(assets: &Path, root: Option<&Path>, blocks: &mut Vec<Block>, shared_route: Option<&str>) {
     use base64::Engine;
     blocks.retain_mut(|b| {
-        localize_images_at(assets, root, &mut b.children);
+        localize_images_at(assets, root, &mut b.children, shared_route);
         if let BlockKind::Table(t) = &mut b.kind {
             for cell in t.rows.iter_mut().flatten() {
-                localize_images_at(assets, root, &mut cell.blocks);
+                localize_images_at(assets, root, &mut cell.blocks, shared_route);
                 if cell.blocks.is_empty() && !cell.is_covered() {
                     cell.blocks.push(Block::text(""));
                 }
@@ -2647,8 +2763,9 @@ fn localize_images_at(assets: &Path, root: Option<&Path>, blocks: &mut Vec<Block
             let Some((head, payload)) = data.split_once(',') else { return false };
             let ext = head.split(';').next().unwrap_or_default().replace("jpeg", "jpg");
             let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(payload.trim()) else { return false };
-            match root { Some(root) => image_block_from(root, &bytes, &ext), None => image_block_in(assets, &bytes, &ext, None) }
+            match root { Some(root) => image_block_from(root, &bytes, &ext, shared_route), None => image_block_in(assets, &bytes, &ext, None) }
         } else if let Some(file) = local_file(src) {
+            if shared_route.is_some() { return false; }
             match root { Some(root) => image_block_from_file(root, &file), None => image_block_from_file_in(assets, &file) }
         } else {
             return true;

@@ -1,141 +1,200 @@
-//! The header of 主页 and every folder page: one row, the same on each level — the path on the
-//! left, five glyphs on the right (搜索 · 批量管理 · 显示 · … · "+").
+//! Shared controls for the library home and folder headers.
+
+pub(crate) const CRUMB_SIZE: f32 = 14.;
 
 use super::{HomeSort, HomeTab, SortDir};
-use crate::app::Workspace;
+use crate::app::{View, Workspace};
 use crate::design::{Align, Button, ButtonSize, MenuItem, MenuLabel, MenuSeparator, Popover, hang};
 use crate::settings::tr;
 use crate::store::Entry;
 use crate::theme::Theme;
 use crate::ui::{TipExt, TitleBarExt};
 use gpui::{prelude::FluentBuilder, *};
-use std::rc::Rc;
-
-/// The `RowMenu::from` of a folder page's header "…".
-pub(crate) const TB_MORE: &str = "tb-more";
 
 impl Workspace {
-    /// What a page lists: 主页's level or a folder's, or, with 只看收藏 on, every starred
-    /// document below it, flat (主页: the whole library), as 收藏 always listed them.
-    pub(crate) fn page_entries(&self, folder: Option<&str>, cx: &App) -> Rc<Vec<Entry>> {
-        let Some(id) = folder else { return self.home_entries(cx) };
-        if self.home.tab == HomeTab::Recent { return self.level_entries(Some(id)) }
-        Rc::new(self.sorted_entries(self.entries.iter()
-            .filter(|e| e.meta.folder.is_none() && e.meta.starred > 0 && self.ancestors(&e.id).iter().any(|a| a.id == id)).cloned().collect()))
-    }
-
-    fn main_w(&self, window: &Window) -> f32 {
-        f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. }
-    }
-
-    /// 主页 alone, or a folder's path as its page shows it (`folder_crumbs`); `fold`: a tight header folds the middle.
-    fn topbar_crumbs(&self, folder: Option<&str>, fold: bool, cx: &mut Context<Self>) -> Div {
-        match folder {
-            Some(id) => self.folder_crumbs(id, fold, cx),
-            None => div().min_w_0().flex().items_center().text_size(px(crate::ui::CRUMB_SIZE)).line_height(px(20.))
-                .child(div().px(px(4.)).whitespace_nowrap().text_color(crate::ui::crumb_page()).child(crate::settings::label(crate::settings::text("主页")))),
+    pub(crate) fn dismiss_library_view_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.view, View::Home | View::Folder) || self.search_open || self.confirm.is_some() {
+            return false;
         }
+        if !std::mem::take(&mut self.home.sort_menu) { return false; }
+        cx.notify();
+        true
     }
 
-    /// The header of 主页 (`folder` None) or a folder's page; in 批量管理 the whole row is its toolbar.
-    /// The same five glyphs on both: 搜索 · 批量管理 · 显示 · … · "+". 主页's "+" opens a folder, a
-    /// folder's makes or imports; a folder's "…" and "+" are its sidebar row's, 主页's "+" is 我的文档's.
-    pub(crate) fn topbar(&self, folder: Option<&str>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let main = self.main_w(window);
-        if let Some(sel) = &self.batch { return self.batch_bar(folder, sel.len(), main, cx) }
-        let left = div().relative().min_w_0().overflow_hidden().flex().items_center().child(self.topbar_crumbs(folder, main < 640., cx));
-        let icon_btn = crate::ui::header_icon;
-        // Menu state at render: a popover's outside press clears it on mouse-down, before a click would fire.
-        let view_open = self.home.view_menu;
+    pub(crate) fn library_topbar(&self, title: impl IntoElement, can_batch: bool, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let mobile = crate::ui::web_compact();
+        let icon_btn = |id, icon| crate::ui::header_icon(id, icon).when(mobile, |d| d.size(px(44.)));
         let search = icon_btn("tb-search", "search")
             .tip(tr("搜索文档", "Search documents"), Some(crate::shortcuts::hint("workspace::FocusSearch", "⌘ + J")))
             .on_click(cx.listener(|w, _, window, cx| w.open_search(window, cx)));
-        let batch = icon_btn("tb-batch", "batch").relative().child(self.home.track("tb-batch")).tip(crate::settings::text("批量管理"), None)
-            .on_click(cx.listener(|w, _, _, cx| { w.batch = Some(vec![]); w.row_menu = None; w.home.view_menu = false; cx.notify(); }));
-        let display = icon_btn("home-view", "view-settings").relative().selected(view_open).child(self.home.track("home-view"))
-            .when(!view_open, |d| d.tip(tr("显示", "View"), None))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.home.view_menu = !view_open; cx.notify(); }));
-        let more = match folder {
-            // 主页's "…": the other ways in from this computer (打开文件夹 is its own button).
-            None => self.place_button("home-more", None, cx),
-            // A folder's "…": its sidebar row's menu (`folder_row_menu`), as its "+" is the row's "+".
-            Some(id) => {
-                let (id, open) = (id.to_string(), self.row_menu.as_ref().is_some_and(|m| m.from.as_deref() == Some(TB_MORE)));
-                icon_btn("tb-more", "ellipsis").relative().selected(open).child(self.home.track("tb-more"))
-                    .when(!open, |d| d.tip(tr("更多", "More"), None))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| {
-                        cx.stop_propagation();
-                        let Some(b) = w.home.anchor("tb-more") else { return };
-                        let (pos, corner) = hang(b, Align::End, None);
-                        w.row_menu = (!open).then(|| crate::app::RowMenu { id: id.clone(), pos, corner, sub: false, batch: false, from: Some(TB_MORE.into()) });
-                        cx.notify();
-                    }))
-            }
-        };
-        // The level's main action, last and in sight: on 主页, 打开文件夹 (a folder hung under 主页, used
-        // where it is); in a folder, "+" — the 新建 menu every "+" opens, 导入 at its end.
-        // One "+" on both, the same glyph in the same place; what its menu holds is the level's: 主页
-        // only opens (打开文件夹), a folder makes and imports (`render_create_menu`).
-        let primary = if folder.is_none() {
-            icon_btn("tb-home-new", "plus").relative().child(self.home.track("create-home"))
-                .tip(tr("打开文件夹", "Open a folder"), Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + Shift + O")))
-                .on_click(cx.listener(|w, _, window, cx| w.open_folder_dialog(window, cx)))
-        } else {
-            let (key, id, parent) = match folder { None => ("create-home", "tb-home-new", None), Some(f) => ("create-folder", "folder-new", Some(f.to_string())) };
-            let open = self.create_menu.as_ref().is_some_and(|(_, pos)| self.home.anchor(key).is_some_and(|b| hang(b, Align::End, None).0 == *pos));
-            let tip = if folder.is_none() { (tr("打开文件夹", "Open a folder"), crate::shortcuts::hint("workspace::OpenFolder", "⌘ + Shift + O")) } else { (tr("新建", "New"), crate::shortcuts::hint("workspace::NewDoc", "⌘ + N")) };
-            icon_btn(id, "plus").relative().selected(open).child(self.home.track(key))
-                .when(!open, |d| d.tip(tip.0, Some(tip.1)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| { let Some(b) = w.home.anchor(key) else { return }; let pos = hang(b, Align::End, None).0; w.create_menu = if w.create_menu.is_some() { None } else { Some((crate::folders::CreateTarget::Library(parent.clone()), pos)) }; cx.notify(); }))
-        };
         let right = div().relative().flex_none().flex().items_center().gap(px(2.))
-            .child(search).child(batch).child(display).child(more).child(primary).child(self.home.track("tb-right"));
-        crate::trash::page_header_with(self, left, 18., cx).child(div().w(px(16.)).flex_none()).child(right).into_any_element()
+            .child(search).child(self.library_actions(can_batch, mobile, false, window, cx));
+        let left = div().relative().min_w_0().overflow_hidden().flex().items_center().child(title)
+            .children({
+                #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
+                { (self.view == View::Home && self.home.shared() && self.batch.is_none()).then(|| self.shared_source_tabs(cx).ml(px(if mobile {4.} else {16.}))) }
+                #[cfg(not(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
+                { None::<crate::design::Segmented> }
+            });
+        crate::trash::page_header_with(self, left, 18., cx).child(div().w(px(if mobile { 2. } else { 16. })).flex_none()).child(right)
     }
 
-    /// 批量管理's row: 全选 and the count where the path was, the actions where the controls were.
-    fn batch_bar(&self, folder: Option<&str>, n: usize, main: f32, cx: &mut Context<Self>) -> AnyElement {
-        use crate::sidebar::{BATCH_LIMIT, Check, checkbox};
-        let ids: Vec<String> = self.page_entries(folder, cx).iter().take(BATCH_LIMIT).map(|e| e.id.clone()).collect();
-        let all = n > 0 && ids.iter().all(|id| self.batch.as_ref().is_some_and(|s| s.contains(id)));
-        let compact = main < 640.;
+    pub(crate) fn library_actions(&self, can_batch: bool, mobile: bool, labeled: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+        let view_open = self.home.sort_menu;
+        let compact = window.viewport_size().width - px(if self.sidebar_open { self.sidebar_w(window) } else { 0. }) < px(680.);
+        let batch = || crate::ui::header_icon("tb-batch", "batch").tip(crate::settings::text("批量管理"), None)
+            .when(labeled && !compact, |d| d.w_auto().px(px(8.)).gap(px(6.)).text_size(px(13.))
+                .child(crate::settings::text("批量管理")))
+            .on_click(cx.listener(|w, _, _, cx| w.begin_topbar_batch(cx)));
+        let display = crate::ui::header_icon("home-view", if mobile { "ellipsis" } else { "sort-down" })
+            .when(mobile, |d| d.size(px(44.))).relative().selected(view_open).child(self.home.track("home-view"))
+            .when(!mobile && !compact, |d| d.w_auto().px(px(8.)).gap(px(6.)).text_size(px(13.)).child(crate::settings::label(self.home.order().label())))
+            .when(!view_open, |d| d.tip(if mobile { tr("更多", "More") } else { tr("排序", "Sort by") }, None))
+            .when(mobile, |d| d.on_click(cx.listener(move |w, _, _, cx| {
+                w.home.sort_menu = !view_open;
+                cx.notify();
+            })))
+            .when(!mobile, |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |w, _, window, cx| {
+                cx.stop_propagation();
+                if !view_open { crate::gpui_compat::focus(window, &w.focus, cx); }
+                w.home.sort_menu = !view_open;
+                cx.notify();
+            })));
+        div().relative().flex_none().flex().items_center().gap(px(2.))
+            .when(can_batch && !mobile, |d| d.child(batch()))
+            .when(mobile || !self.fixed_library_order(), |d| d.child(display))
+            .when(!mobile, |d| d.child(self.view_switch(cx).ml(px(8.))))
+            .when(mobile, |d| d.child(crate::ui::header_icon("compact-view-mode", if self.home.grid { "view-grid" } else { "view-list" }).size(px(44.))
+                .tip(if self.home.grid { tr("切换为列表视图", "View as List") } else { tr("切换为宫格视图", "View as Gallery") }, None)
+                .on_click(cx.listener(|w, _, _, cx| {
+                    w.home.grid = !w.home.grid;
+                    w.save_home();
+                    cx.notify();
+                }))))
+    }
+
+    fn begin_topbar_batch(&mut self, cx: &mut Context<Self>) {
+        if !self.batch_available() { return; }
+        let shared = self.view == View::Home && self.home.shared();
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        if shared { self.begin_web_shared_batch(cx); return; }
+        self.begin_personal_batch();
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        { self.sharing.batch = shared; }
+        let _ = shared;
+        self.row_menu = None;
+        self.home.sort_menu = false;
+        cx.notify();
+    }
+
+    pub(crate) fn library_batch_bar(&self, entries: &[Entry], window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let sel = self.batch.as_deref().unwrap_or(&[]);
+        let main = window.viewport_size().width - px(if !crate::ui::web_compact() && self.sidebar_open { self.sidebar_w(window) } else { 0. });
+        let compact = main < px(640.);
+        let text_btn = |id: &'static str, ic: &'static str, label: &'static str, enabled: bool| {
+            Button::ghost(id).icon(ic).no_drag().disabled(!enabled)
+                .when(!compact, |d| d.label(crate::settings::label(label)))
+                .when(compact, |d| d.size(px(crate::app::HEADER_ACTIONS_H)).tip(label, None))
+        };
+        let ids: Vec<String> = entries.iter().filter(|e| self.web_batch_eligible(e) && (!self.shared_batch() || e.meta.folder.is_none()))
+            .take(crate::sidebar::BATCH_LIMIT).map(|e| e.id.clone()).collect();
+        let n = sel.len();
+        let copy = n > 0 && self.batch_can_copy();
+        let all = n > 0 && ids.iter().all(|id| sel.contains(id));
+        use crate::sidebar::{Check, checkbox};
         let left = div().flex().items_center().min_w_0()
             .child(div().id("home-batch-all").no_drag().flex_none().ml(px(4.)).size(px(14.)).cursor_pointer().group("home-batch-all")
                 .child(checkbox(if all { Check::On } else if n > 0 { Check::Partial } else { Check::Off }, false))
                 .tip(crate::settings::text("全选"), None)
                 .on_click(cx.listener(move |w, _, _, cx| { w.batch = Some(if all { vec![] } else { ids.clone() }); cx.notify(); })))
-            .child(div().ml(px(10.)).text_size(px(15.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text()).whitespace_nowrap()
-                .child(crate::localized_format!("已选 {n} 项", "Selected: {n}")));
-        let act = |id: &'static str, ic: &'static str, label: &'static str| Button::ghost(id).icon(ic).no_drag().disabled(n == 0)
-            .when(!compact, |d| d.label(crate::settings::label(label))).when(compact, |d| d.size(px(crate::app::HEADER_ACTIONS_H)).tip(label, None));
+            .child(div().ml(px(10.)).text_size(px(15.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD)
+                .text_color(Theme::text()).whitespace_nowrap().child(crate::localized_format!("已选 {n} 项", "Selected: {n}")));
         let right = div().flex_none().flex().items_center().gap(px(2.))
-            .child(act("home-batch-copy", "copy", crate::settings::text("创建副本")).when(n > 0, |d| d.on_click(cx.listener(|w, _, _, cx| w.batch_copy(cx)))))
-            .child(act("home-batch-move", "folder-input", crate::settings::text("移动到")).when(n > 0, |d| d.on_click(cx.listener(|w, _, window, cx| w.batch_move(window, cx)))))
-            .child(act("home-batch-delete", "bin", crate::settings::text("删除")).when(n > 0, |d| d.on_click(cx.listener(|w, _, window, cx| w.ask_batch_delete(window, cx)))))
-            .child(Button::secondary("home-batch-exit").sized(ButtonSize::Sm).no_drag().ml(px(6.)).label(tr("完成", "Done")).relative().child(self.home.track("home-batch-exit"))
+            // The sidebar's 批量操作 actions: 创建副本 | 移动到 | 删除.
+            .child(text_btn("home-batch-copy", "copy", crate::settings::text("创建副本"), copy)
+                .when(copy, |d| d.on_click(cx.listener(|w, _, _, cx| w.batch_copy(cx)))))
+            .when(self.batch_can_move(cx), |d| d.child(text_btn("home-batch-move", "folder-input", crate::settings::text("移动到"), n > 0).ml(px(4.))
+                .when(n > 0, |d| d.on_click(cx.listener(|w, _, window, cx| w.batch_move(window, cx))))))
+            .children({
+                #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                { self.shared_batch().then(|| {
+                    let leave = self.web_batch_can_leave();
+                    text_btn("home-batch-leave", "bin", crate::settings::tr("离开所选共享…", "Leave selected shares…"), leave)
+                        .ml(px(4.)).when(leave, |d| d.on_click(cx.listener(|w, _, _, cx| w.web_leave_batch(cx))))
+                }) }
+                #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+                { None::<Stateful<Div>> }
+            })
+            .when(!crate::WEB_LIBRARY || !self.shared_batch() && !self.batch_contains_shared(cx), |d| d.child(
+                text_btn("home-batch-delete", "bin", crate::settings::text("删除"), n > 0).ml(px(4.))
+                    .when(n > 0, |d| d.on_click(cx.listener(|w, _, window, cx| w.ask_batch_delete(window, cx))))))
+            .child(Button::secondary("home-batch-exit").sized(ButtonSize::Sm).no_drag().ml(px(6.)).label(tr("完成", "Done"))
                 .tip(crate::settings::text("退出批量操作"), None)
                 .on_click(cx.listener(|w, _, _, cx| { w.batch = None; w.row_menu = None; cx.notify(); })));
-        crate::trash::page_header_with(self, left, 18., cx).child(right).into_any_element()
+        crate::trash::page_header_with(self, left, 18., cx).child(right)
     }
 
-    /// The sort rows, shared by the sort dropdown and 显示: the orders, then 升序 / 降序 for
-    /// the automatic ones, then 文件夹优先.
-    pub(crate) fn sort_rows(&self, mut menu: Popover, cx: &mut Context<Self>) -> Popover {
-        for (index, order) in [HomeSort::Manual, HomeSort::Visited, HomeSort::Modified, HomeSort::Created, HomeSort::Title].into_iter().enumerate() {
-            let g = SharedString::from(format!("home-order-{index}"));
-            menu = menu.child(MenuItem::new(g).label(crate::settings::label(order.label())).checked(self.home.sort == order)
-                .on_click(cx.listener(move |w, _, _, cx| { w.home.view_menu = false; w.sort_by(order, cx) })));
+    /// The view and sort choices used by both library pages.
+    pub(crate) fn render_home_menus(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if !matches!(self.view, View::Home | View::Folder) || !self.home.sort_menu || self.batch.is_some() {
+            return vec![];
         }
-        if self.home.sort.directional() {
+        let Some(bounds) = self.home.anchor("home-view") else { return vec![] };
+        let mobile = crate::ui::web_compact();
+        let mut menu = Popover::new("view-menu").menu().min_w(px(220.))
+            .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.home.sort_menu = false; cx.notify(); }));
+        if mobile {
+            let parent = self.folder_current.clone().filter(|_| self.view == View::Folder);
+            let local = !self.home.shared() && !parent.as_deref().is_some_and(crate::web_shared_route);
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            if local && crate::browser_sync::writable() {
+                let (at, _) = hang(bounds, Align::End, None);
+                menu = menu.child(MenuItem::new("compact-web-import").icon("import").label(tr("导入…", "Import…"))
+                    .on_click(cx.listener(move |w, _, _, cx| {
+                        w.home.sort_menu = false;
+                        w.import_menu = Some((parent.clone(), at));
+                        cx.notify();
+                    })));
+            }
+            #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+            let _ = local;
+            menu = menu.when(self.batch_available(), |d| d.child(MenuItem::new("compact-web-batch").icon("batch")
+                .label(tr("批量管理", "Manage documents"))
+                .on_click(cx.listener(|w, _, _, cx| w.begin_topbar_batch(cx)))));
+        }
+        // Shared folder rows keep the order projected by the sharing layer.
+        if !self.fixed_library_order() {
+            if mobile { menu = menu.child(MenuSeparator::new()).child(MenuLabel::new(tr("排序", "Sort by"))); }
+            menu = self.library_sort_rows(menu, cx);
+        }
+        let (pos, corner) = hang(bounds, Align::End, None);
+        vec![deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(8.))
+            .child(menu.fit(crate::design::room(pos, corner)))).with_priority(2).into_any_element()]
+    }
+
+    fn fixed_library_order(&self) -> bool {
+        self.view == View::Folder && (self.is_shared() || self.folder_current.as_deref().is_some_and(crate::web_shared_route))
+    }
+
+    fn library_sort_rows(&self, mut menu: Popover, cx: &mut Context<Self>) -> Popover {
+        let selected_order = self.home.order();
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        let selected_order = if self.home.shared() { self.shared_order(&self.shared_collection_entries(cx)) } else { selected_order };
+        for (index, order) in [HomeSort::Manual, HomeSort::Visited, HomeSort::Modified, HomeSort::Created, HomeSort::Title, HomeSort::Kind].into_iter().enumerate() {
+            if self.home.tab == HomeTab::Starred && order == HomeSort::Manual { continue; }
+            let g = SharedString::from(format!("home-order-{index}"));
+            menu = menu.child(MenuItem::new(g).label(crate::settings::label(order.label())).checked(selected_order == order)
+                .on_click(cx.listener(move |w, _, _, cx| w.sort_by(order, cx))));
+        }
+        // 升序 / 降序 belongs to the automatic orders only.
+        if selected_order.directional() {
             menu = menu.child(MenuSeparator::new());
             for (index, dir) in [SortDir::Asc, SortDir::Desc].into_iter().enumerate() {
-                menu = menu.child(MenuItem::new(SharedString::from(format!("home-dir-{index}"))).label(dir.label()).checked(self.home.sort_dir == dir)
+                menu = menu.child(MenuItem::new(SharedString::from(format!("home-dir-{index}"))).label(dir.label()).checked(self.home.direction() == dir)
                     .on_click(cx.listener(move |w, _, _, cx| {
-                        w.home.sort_dir = dir;
+                        w.home.set_direction(dir);
                         w.save_home();
-
-                        w.home.view_menu = false;
+                        w.home.sort_menu = false;
                         w.home.grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
                         w.home.folder_grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
                         w.home.list_scroll.set_offset(point(px(0.), px(0.)));
@@ -144,22 +203,14 @@ impl Workspace {
                     })));
             }
         }
-        menu.child(MenuSeparator::new()).child(MenuItem::new("home-folders-first").label(tr("文件夹优先", "Folders first")).checked(self.home.current_folders_first() && self.home.order() != HomeSort::Manual)
-            .when(self.home.order() == HomeSort::Manual, |d| d.opacity(0.4))
-            .on_click(cx.listener(|w, _, _, cx| { if w.home.order() == HomeSort::Manual { return; } w.home.toggle_current_folders_first(); w.save_home(); w.home.view_menu = false; cx.notify(); })))
-    }
-
-    /// 显示 (Finder's and Notion's view options): 视图 and 排序 in one menu; 只看收藏 stays out, a star of its own.
-    pub(crate) fn view_menu(&self, cx: &mut Context<Self>) -> Popover {
-        let view = |id: &'static str, ic: &'static str, label: &'static str, grid: bool| MenuItem::new(id).icon(ic).label(label).checked(self.home.grid == grid)
-            .on_click(cx.listener(move |w, _, _, cx| { w.home.grid = grid; w.save_home(); w.home.view_menu = false; cx.notify(); }));
-        let menu = Popover::new("view-menu").menu().min_w(px(220.))
-            .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.home.view_menu = false; cx.notify(); }))
-            .child(MenuLabel::new(tr("视图", "View")))
-            .child(view("tb-grid", "view-grid", tr("宫格", "Grid"), true))
-            .child(view("tb-list", "view-list", tr("列表", "List"), false))
-            .child(MenuSeparator::new())
-            .child(MenuLabel::new(tr("排序", "Sort by")));
-        self.sort_rows(menu, cx)
+        let manual = selected_order == HomeSort::Manual;
+        menu = menu.child(MenuSeparator::new()).child(
+            MenuItem::new("home-folders-first")
+                .label(crate::settings::tr("文件夹优先", "Folders first"))
+                .checked(self.home.current_folders_first() && !manual)
+                .disabled(manual)
+                .on_click(cx.listener(|w, _, _, cx| { if w.home.order() == HomeSort::Manual { return; } w.home.toggle_current_folders_first(); w.save_home(); w.home.sort_menu = false; cx.notify(); })),
+        );
+        menu
     }
 }

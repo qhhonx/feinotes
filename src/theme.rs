@@ -497,7 +497,26 @@ impl Theme {
 /// 外观 › 界面字号: the sidebar and the settings page scale together.
 /// Module level on purpose — callers reach it as `theme::ui_font()`.
 pub fn ui_font() -> f32 {
-    match crate::settings::prefs().ui_font.as_str() { "small" => 12., "large" => 15., _ => 13. }
+    ui_font_size(&crate::settings::prefs().ui_font)
+}
+
+pub(crate) const UI_FONT_MIN: u8 = 12;
+pub(crate) const UI_FONT_MAX: u8 = 22;
+pub(crate) const UI_FONT_PRESETS: [&str; 4] = ["small", "", "large", "xlarge"];
+
+pub(crate) fn custom_ui_font(pref: &str) -> Option<u8> {
+    pref.parse::<u8>().ok().filter(|n| (UI_FONT_MIN..=UI_FONT_MAX).contains(n))
+}
+
+pub(crate) fn ui_font_size(pref: &str) -> f32 {
+    let size = custom_ui_font(pref).unwrap_or(match pref {
+        "small" => 12, "large" => 15, "xlarge" => 17, _ => 13,
+    });
+    f32::from(size)
+}
+
+pub(crate) fn ui_font_offset() -> f32 {
+    if crate::FEI_NOTES && (crate::WEB_LIBRARY || cfg!(target_os = "macos")) { ui_font() - 13. } else { 0. }
 }
 
 /// The same scale for secondary rows (descriptions, counts).
@@ -557,7 +576,8 @@ fn split(name: &str) -> Option<(&str, bool)> {
 
 /// Font colour swatches as the colour panel shows them (first = default).
 pub fn text_color(name: &str) -> Option<Hsla> {
-    crate::palette::literal(name).map(|c| adapt(rgbaf(c.r, c.g, c.b, c.a))).or_else(|| hue::of(name).map(|h| lift(c(h.0), 4.5)))
+    crate::palette::literal(name).map(|c| adapt(rgbaf(c.r, c.g, c.b, c.a))).or_else(|| hue::of(name).map(|h| c(h.0)))
+        .map(|color| lift(color, 4.5))
 }
 
 /// Text highlight: the marker colours at 35% (yellow #FFF100 → #FFFAA6
@@ -614,7 +634,7 @@ pub const SIDEBAR_MIN_CONTENT: f32 = 540.0;
 /// Left inset of the header controls that sit beside the macOS traffic lights.
 // On PC, 12pt padding + 4pt margin + half the 28pt button aligns with the sidebar icon at 30pt.
 // The web demo is framed as a macOS window, its traffic lights drawn by the page.
-pub const TRAFFIC_LIGHTS_W: f32 = if cfg!(any(target_os = "macos", target_family = "wasm")) { 92.0 } else { 12.0 };
+pub const TRAFFIC_LIGHTS_W: f32 = if cfg!(target_os = "macos") || (cfg!(target_family = "wasm") && !crate::WEB_LIBRARY) { 92.0 } else { 12.0 };
 
 /// (font size, line height, margin top, margin bottom) per block.
 pub struct BlockMetrics {

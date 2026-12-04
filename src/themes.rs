@@ -293,6 +293,14 @@ impl ThemeColor {
             None => crate::theme::adapt(self.light),
         }
     }
+    fn for_property(self, minimum: Option<f32>, checkbox: bool) -> Hsla {
+        if !crate::theme::dark() { return self.light }
+        // Fei Notes themes can provide an explicit dark colour with `light-dark()`.
+        if let Some(dark) = self.dark { return dark }
+        if checkbox { return self.light }
+        let color = self.resolved();
+        minimum.map_or(color, |ratio| crate::theme::lift(color, ratio))
+    }
 }
 
 impl Style {
@@ -321,30 +329,14 @@ impl Style {
     }
     /// A colour property: its own value, its token's, or `None` (inherit).
     pub fn color(&self, key: &str) -> Option<Hsla> {
-        // a link and the list markers are coloured text on the page: lifted until they read in the
-        // dark (`theme::lift`; 4.5:1 for the link, 3:1 for a marker and the checkbox edge)
-        let min = match key { "a.color" => Some(4.5), "bullet.color" | "number.color" | "task.border" => Some(3.), _ => None };
-        // the check mark sits on the checkbox's vivid fill, which keeps its lightness in the dark: it
-        // stays the colour the theme gives (white), not mirrored to near-black (the home cards draw it white)
-        if key == "task.check" {
-            return match self.values.get(key) {
-                Some(Val::C(c)) => Some(if crate::theme::dark() { c.dark.unwrap_or(c.light) } else { c.light }),
-                Some(Val::Inherit) => None,
-                _ => match self.def(key) { Def::Rgb(v) => Some(gpui::rgb(v).into()), _ => self.color_raw(key) },
-            };
-        }
-        let c = self.color_raw(key);
-        match min { Some(m) => c.map(|c| crate::theme::lift(c, m)), None => c }
-    }
-    fn color_raw(&self, key: &str) -> Option<Hsla> {
-        match self.values.get(key) {
-            Some(Val::C(c)) => Some(c.resolved()),
-            Some(Val::Inherit) => None,
-            _ => match self.def(key) {
-                Def::Tok(t) => Some(self.token(t)),
-                Def::Rgb(v) => Some(crate::theme::c(v)),
-                _ => None,
-            },
+        let minimum = match key { "a.color" | "a.hover" => Some(4.5), "bullet.color" | "number.color" | "task.border" => Some(3.), _ => None };
+        let check = key == "task.check";
+        if let Some(Val::C(value)) = self.values.get(key).copied() { return Some(value.for_property(minimum, check)); }
+        if matches!(self.values.get(key), Some(Val::Inherit)) { return None; }
+        match self.def(key) {
+            Def::Tok(name) => Some(self.token_at(Self::token_index(name), minimum)),
+            Def::Rgb(value) => Some(ThemeColor { light: gpui::rgb(value).into(), dark: None }.for_property(minimum, check)),
+            _ => None,
         }
     }
     pub fn flag(&self, key: &str) -> bool {
@@ -365,9 +357,16 @@ impl Style {
             _ => match self.def(key) { Def::Line(l) => l, _ => LineStyle::Dotted },
         }
     }
+    fn token_index(name: &str) -> usize { TOKENS.iter().position(|t| *t == name).unwrap_or(0) }
+    fn token_at(&self, index: usize, minimum: Option<f32>) -> Hsla {
+        if let Some(value) = self.tokens[index] { value.for_property(minimum, false) }
+        else {
+            let value = crate::editor_theme::base_color(index, self.feishu);
+            minimum.map_or(value, |ratio| crate::theme::lift(value, ratio))
+        }
+    }
     pub fn token(&self, name: &str) -> Hsla {
-        let i = TOKENS.iter().position(|t| *t == name).unwrap_or(0);
-        self.tokens[i].map(ThemeColor::resolved).unwrap_or_else(|| crate::editor_theme::base_color(i, self.feishu))
+        self.token_at(Self::token_index(name), name.starts_with("link").then_some(4.5))
     }
     /// A named colour the theme sets (`kind` is color / background / callout / highlight / border).
     pub fn palette(&self, kind: &str, name: &str) -> Option<Hsla> {
@@ -478,9 +477,8 @@ pub(crate) fn select_interface(choice: crate::settings::InterfaceStyle) {
     INTERFACE.store(style as *const Style as *mut Style, Ordering::Relaxed);
 }
 pub fn color(i: usize) -> Option<Hsla> {
-    let c = active().tokens.get(i).copied().flatten().map(ThemeColor::resolved)?;
-    // a link is coloured text on the page: lifted until it reads in the dark, like `a.color`
-    Some(if TOKENS[i].starts_with("link") { crate::theme::lift(c, 4.5) } else { c })
+    let value = active().tokens.get(i).copied().flatten()?;
+    Some(value.for_property(TOKENS[i].starts_with("link").then_some(4.5), false))
 }
 
 /// 设置 › 文档字体: a family every piece of body text and every heading is
@@ -538,9 +536,14 @@ pub fn doc_size_pt(pref: &str, body: f32) -> f32 { custom_size(pref).unwrap_or(b
 /// 正文字号, for the active theme.
 pub fn doc_len(n: f32) -> f32 { doc_len_in(active(), n) }
 
+pub(crate) fn doc_base_size(st: &Style) -> f32 {
+    if crate::ui::web_compact() { st.num_override("mobile.page.size").unwrap_or(17.) }
+    else { st.num("page.size") }
+}
+
 /// `doc_len` for a theme that need not be the active one (外观's sample).
 pub fn doc_len_in(st: &Style, n: f32) -> f32 {
-    let body = st.num("page.size");
+    let body = doc_base_size(st);
     // a custom size is absolute: its step is from this theme's body, so every theme lands on it
     let abs = f32::from_bits(DOC_ABS.load(Ordering::Relaxed));
     let step = if abs > 0. { (abs - body).round() as i32 } else { DOC_STEP.load(Ordering::Relaxed) };
@@ -1301,6 +1304,15 @@ mod tests {
         expected("attachment.bg", "#fff", "#2c2c2e");
         assert_eq!(st.tokens[TOKENS.iter().position(|t| *t == "text_caption").unwrap()].unwrap().dark, parse_color("#bbbbbb"));
         assert!(parse_theme_color("light-dark(#fff)").is_none());
+        let override_css = ":root { --token-link: light-dark(#123456, #202020); } a:hover { color: light-dark(#111, #222); }";
+        let (links, _, warnings) = parse(override_css, &[]).unwrap();
+        assert!(warnings.is_empty());
+        for (dark, normal, hover) in [(false, "#123456", "#111"), (true, "#202020", "#222")] {
+            crate::theme::with_dark(dark, || {
+                assert_eq!(links.color("a.color"), parse_color(normal));
+                assert_eq!(links.color("a.hover"), parse_color(hover));
+            });
+        }
     }
 
     #[test]

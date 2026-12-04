@@ -59,12 +59,35 @@ impl Mods {
 pub fn canvas_element(me: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
     let (painter, entity) = (me.painter.clone(), cx.entity().downgrade());
     let layout = entity.clone();
+    #[cfg(target_family = "wasm")]
+    let bounds = me.bounds.clone();
     canvas(
         move |b, _window, cx| {
+            #[cfg(not(target_family = "wasm"))]
             if let Some(e) = layout.upgrade()
                 && e.update(cx, |v, cx| v.layout_canvas(b, cx))
             {
                 _window.request_animation_frame();
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                let _previous = bounds.replace(b).size;
+                // The first browser layout can precede the real viewport resize.
+                // Wait for a canvas with room for the toolbar and fit margins.
+                let offsets = super::FIT_OFFSETS;
+                if b.size.width > px((offsets.left + offsets.right) as f32)
+                    && b.size.height > px((offsets.top + offsets.bottom) as f32)
+                    && let Some(e) = layout.upgrade() {
+                    e.update(cx, |v, cx| {
+                        if !v.fitted {
+                            v.fitted = true;
+                            v.zoom_to_fit(cx);
+                        } else {
+                            #[cfg(target_family = "wasm")]
+                            v.resize_canvas(_previous, b.size, cx);
+                        }
+                    });
+                }
             }
             #[cfg(target_os = "ios")]
             return _window.insert_hitbox(b, HitboxBehavior::Normal);
@@ -233,7 +256,7 @@ pub fn view_only_listeners(d: Stateful<Div>, cx: &mut Context<BoardView>) -> Sta
 }
 
 /// `handleWheel`: GPUI's deltas point the other way from the DOM's.
-fn wheel(me: &mut BoardView, ev: &ScrollEvent, _: &mut Window, cx: &mut Context<BoardView>) {
+pub(super) fn wheel(me: &mut BoardView, ev: &ScrollEvent, _: &mut Window, cx: &mut Context<BoardView>) {
     let (dx, dy) = match ev.delta {
         ScrollDelta::Pixels(p) => (-f32::from(p.x) as f64, -f32::from(p.y) as f64),
         ScrollDelta::Lines(l) => (-l.x as f64 * 40., -l.y as f64 * 40.),
