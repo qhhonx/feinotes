@@ -401,6 +401,11 @@ final class InlineParagraphUITests: XCTestCase {
             }
         }
         let row = try seekObject(type, matches)
+        if type == "reminder" {
+            XCTAssertFalse(button("fei.edit.quick-checklist").isHittable)
+            XCTAssertFalse(button("fei.new.editor").isHittable)
+            scene("reminder-before-first-tap")
+        }
         let more = button("fei.edit.object-tools")
         let done = button("fei.object.save")
         if let rect = row.atoms?.first(where:{ $0.kind == type })?.rect {
