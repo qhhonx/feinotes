@@ -1909,9 +1909,9 @@
   ],
   "inputs": {
     "LICENSE": "b8f39925b1c36ca531c5e663aeb7ba427f94a526495785b4d1b2797fae8f2546",
-    "LICENSES.md": "12308794a361aacbe4e06f91a619e0ab1c37a437579d31b998521870597f498b",
+    "LICENSES.md": "cae5b2d323f96a803e59bbdaf88bd06011a646dab75c5502a603d1ebd6ca28c9",
     "LICENSE-FEINOTES.md": "ffcca38841adb694b6f380647e15f17c446a4d1656fed51a1e2041d064c94cc8",
-    "THIRD_PARTY.md": "23925f8050fadeb9f5a62e5c77cde7b73b9d6a663d8e4d05702dd6556107d18b",
+    "THIRD_PARTY.md": "e1103c5b5c5185cf0f898fa0cc0e4dbeb88885576ddc07d626f28f79c133dbf5",
     "assets/icons/LICENSE-lucide": "09d08e8c10d6fd7f8f2e782b93b526c5d3429795147a950f1fb9a43d35ebe5b0",
     "assets/editor-icons/LICENSE-lucide": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
     "assets/fonts/katex/LICENSE": "766ccc1f306c885aa45542a9846bbd0a505b27a0374f146778171c2254ce18e3",
@@ -1928,7 +1928,7 @@
     "packaging/ios/.gpui-core/Cargo.toml": "17c581884c21901f604eec93d32171dd17518606ce726fd7e59f9a442abc07de",
     "packaging/ios/.gpui-core/LICENSE-APACHE": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a"
   },
-  "output_sha256": "5a7f0110ef97ba97bc71b0232a2c441e9e6462f3244692b41d89162f76dd9fd1",
+  "output_sha256": "00e184411e5e5ccfff683ae5190beb7e94029e38c924af70614bbd11ce5b3bc8",
   "file_list_sha256": "b20887e64609116e2c8dc18ae4f8e4d38df232a1e9ab62348846b440805a8b29",
-  "catalogue_sha256": "513be000d1ae6fd2c1825c786f36a8f43f75bb14c5a6116a11e3802134d25c62"
+  "catalogue_sha256": "e20681f329245181f2a9dcecd6910484d629864c637a472253e66ea1e9e50024"
 }
