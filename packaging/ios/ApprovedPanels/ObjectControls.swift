@@ -175,7 +175,8 @@ extension ApprovedPanel {
       }
       if route != .image {
         HStack(spacing: 8) {
-          ElementAction(PanelStrings.text("打开原件"), .label("arrow.up.right.square")) { openAsset() }
+          ElementAction(PanelStrings.text("预览"), .label("arrow.up.right.square")) { openAsset() }
+            .accessibilityIdentifier(ax("preview-original"))
             .frame(
               maxWidth: .infinity)
           ElementAction(PanelStrings.text("分享"), .label("square.and.arrow.up")) {

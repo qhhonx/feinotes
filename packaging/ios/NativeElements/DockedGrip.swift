@@ -67,7 +67,7 @@ public struct SixDotMark: View {
   }()
 }
 
-/// Retains a command bar's last resting position while its inspector is on screen.
+/// Stores the resting position in fractions of the current document column.
 public final class DockPosition {
   fileprivate weak var stage: GripStage?
   @MainActor func commandHit(_ point: CGPoint, from view: UIView, event: UIEvent?) -> UIView? {
@@ -77,7 +77,31 @@ public final class DockPosition {
   fileprivate var edge: CGFloat?
   fileprivate var preferred: CGPoint?
   fileprivate var folded = false
-  public init() {}
+  private let preferenceKey: String?
+  private struct Placement: Codable {
+    let edge: CGFloat?
+    let point: CGPoint?
+    let folded: Bool
+  }
+  public init(preferenceKey: String? = nil) {
+    self.preferenceKey = preferenceKey
+    guard let preferenceKey, let data = UserDefaults.standard.data(forKey: preferenceKey),
+          let value = try? JSONDecoder().decode(Placement.self, from: data) else { return }
+    edge = value.edge
+    preferred = value.point
+    folded = value.folded
+  }
+  fileprivate func save(edge: CGFloat?, point: CGPoint?, folded: Bool) {
+    self.edge = edge
+    self.preferred = point
+    self.folded = folded
+    guard let preferenceKey else { return }
+    if edge == nil && point == nil {
+      UserDefaults.standard.removeObject(forKey: preferenceKey)
+    } else if let data = try? JSONEncoder().encode(Placement(edge: edge, point: point, folded: folded)) {
+      UserDefaults.standard.set(data, forKey: preferenceKey)
+    }
+  }
 }
 public struct CommandDock<Content: View>: View {
   let width: CGFloat
@@ -279,9 +303,7 @@ private final class GripStage: UIView {
     animator = nil
   }
   func settle(_ velocity: CGPoint = .zero) {
-    position?.edge = edge
-    position?.preferred = preferred
-    position?.folded = folded
+    position?.save(edge: edge, point: preferred, folded: folded)
     interrupt()
     let target = geometry()
     let source = glass.frame

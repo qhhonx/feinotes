@@ -27,10 +27,10 @@ extension ApprovedPanel {
         }
       } else if route == .structure {
         labeledActions("插入") {
-          word("上方插行") { insertAxis(true, after: false) }
-          word("下方插行") { insertAxis(true, after: true) }
-          word("左侧插列") { insertAxis(false, after: false) }
-          word("右侧插列") { insertAxis(false, after: true) }
+          icon("上方插行", "arrow.up.to.line") { insertAxis(true, after: false) }
+          icon("下方插行", "arrow.down.to.line") { insertAxis(true, after: true) }
+          icon("左侧插列", "arrow.left.to.line") { insertAxis(false, after: false) }
+          icon("右侧插列", "arrow.right.to.line") { insertAxis(false, after: true) }
         }
         labeledActions("移动") {
           axisCommands(true)
@@ -99,9 +99,9 @@ extension ApprovedPanel {
 
   var structureDeletion: some View {
     labeledActions("删除") {
-      ElementAction(PanelStrings.text("删除行"), .text, role: .destructive) { deleteAxis(true) }
+      ElementAction(PanelStrings.text("删除行"), .icon("rectangle.split.1x2"), role: .destructive) { deleteAxis(true) }
         .disabled(rowCount <= 1)
-      ElementAction(PanelStrings.text("删除列"), .text, role: .destructive) { deleteAxis(false) }
+      ElementAction(PanelStrings.text("删除列"), .icon("rectangle.split.2x1"), role: .destructive) { deleteAxis(false) }
         .disabled(columnCount <= 1)
     }
   }

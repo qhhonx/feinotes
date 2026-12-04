@@ -20,19 +20,20 @@ final class EditorToolbarUITests: XCTestCase {
         let bar = app.toolbars["fei.editor.toolbar"]
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in !app.keyboards.firstMatch.exists },object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [hidden],timeout: 6),.completed)
-        XCTAssertTrue(bar.buttons["fei.new.editor"].waitForExistence(timeout:6))
+        XCTAssertTrue(app.buttons["fei.edit.move-toolbar"].waitForExistence(timeout:6))
+        XCTAssertFalse(app.buttons["fei.new.editor"].exists)
         XCTAssertFalse(bar.buttons["fei.new-board.editor"].exists)
-        for id in ["fei.new.editor","fei.edit.quick-checklist","fei.edit.quick-insert","fei.edit.undo","fei.edit.mode"] {
+        for id in ["fei.edit.move-toolbar","fei.edit.quick-checklist","fei.edit.insert","fei.edit.undo","fei.edit.keyboard"] {
             XCTAssertTrue(bar.buttons[id].isHittable,"A primary action must not be hidden in More: "+id+"\n"+bar.debugDescription)
         }
         shot("idle-toolbar-document-and-editing-actions")
-        bar.buttons["fei.edit.mode"].tap()
+        bar.buttons["fei.edit.keyboard"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         app.buttons["fei.edit.keyboard"].tap()
         app.switchToReadingMode(); app.switchToEditingMode()
         XCTAssertFalse(app.keyboards.firstMatch.exists)
         XCTAssertTrue(bar.buttons["fei.edit.undo"].isHittable)
-        XCTAssertTrue(bar.buttons["fei.edit.mode"].isHittable)
+        XCTAssertTrue(bar.buttons["fei.edit.keyboard"].isHittable)
         shot("idle-toolbar-after-reading-return")
     }
     func testNativeToolbarKeyboardMenusAndReadingMode() {
@@ -72,14 +73,14 @@ final class EditorToolbarUITests: XCTestCase {
         app.buttons["fei.insert.done"].tap()
         app.switchToReadingMode()
         XCTAssertTrue(app.buttons["fei.note-mode"].waitForExistence(timeout: 5),app.debugDescription)
-        XCTAssertFalse(bar.buttons["fei.edit.mode"].exists)
+        XCTAssertFalse(bar.buttons["fei.edit.keyboard"].exists)
         XCTAssertFalse(bar.buttons["fei.edit.insert"].exists)
         let settled = Date().addingTimeInterval(2)
         let repaint = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in Date() >= settled },object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [repaint],timeout: 3),.completed)
         shot("toolbar-02-reading-mode")
         app.switchToEditingMode(); keyboard(false)
-        let idleKeyboard = bar.buttons["fei.edit.mode"]
+        let idleKeyboard = bar.buttons["fei.edit.keyboard"]
         XCTAssertTrue(idleKeyboard.waitForExistence(timeout: 5))
         idleKeyboard.tap(); keyboard(true)
         XCTAssertTrue(bar.buttons["fei.edit.insert"].isHittable)

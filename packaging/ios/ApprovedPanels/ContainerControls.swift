@@ -36,18 +36,18 @@ extension ApprovedPanel {
           Spacer(minLength: 0)
           compact { moveButtons }
           Spacer(minLength: 0)
-          word("收回到单块") {
+          icon("收回到单块", "square") {
             run("collapse")
           }
         }
       } else {
         HStack(spacing: 0) {
-          word("插入") { go(.insert) }.frame(maxWidth: .infinity)
-          word("转换") { go(.paragraph) }.frame(maxWidth: .infinity)
-          word("选择块") {
+          icon("插入", "plus") { go(.insert) }.frame(maxWidth: .infinity)
+          icon("转换", "textformat") { go(.paragraph) }.frame(maxWidth: .infinity)
+          icon("选择块", "square.dashed") {
             selectBlock()
           }.frame(maxWidth: .infinity)
-          word("扩选块") { go(.range) }.frame(maxWidth: .infinity)
+          icon("扩选块", "square.stack") { go(.range) }.frame(maxWidth: .infinity)
         }
         ViewThatFits(in: .horizontal) {
           HStack(spacing: 4) {

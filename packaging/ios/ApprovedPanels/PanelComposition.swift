@@ -28,7 +28,7 @@ extension ApprovedPanel {
   {
     SegmentedChoice(label, items: items, value: bind(key))
   }
-  func align() -> some View {
+  func align(slot: CGFloat = 44) -> some View {
     compact {
       ForEach(
         [("左", "text.alignleft"), ("中", "text.aligncenter"), ("右", "text.alignright")], id: \.0
@@ -36,7 +36,7 @@ extension ApprovedPanel {
         mark(t + "对齐", s, v.alignment == t) { change { $0.alignment = t } }.accessibilityIdentifier(
           ax(
             (connection.menu?.panelNamespace == "table" ? "format:" : "") + "align-"
-              + (PanelConnection.alignKeys[t] ?? t)))
+              + (PanelConnection.alignKeys[t] ?? t))).frame(width: slot)
       }
     }
   }
@@ -109,6 +109,10 @@ extension ApprovedPanel {
   }
   @ViewBuilder func formatControls(_ formatWidth: CGFloat) -> some View {
     let slot = max(44, (formatWidth - 8) / 9)
+    let trailingWidth = slot * 3
+    let leadingWidth = max(0, formatWidth - trailingWidth - 8)
+    let indentSlot = max(44, (leadingWidth - 4) / 6)
+    let listWidth = max(44, leadingWidth - indentSlot * 2 - 4)
     VStack(alignment: .leading, spacing: 5) {
       HStack(spacing: 8) {
         StyleRail(
@@ -128,7 +132,7 @@ extension ApprovedPanel {
           }
         }
       }
-      HStack(spacing: 5) {
+      HStack(spacing: formatWidth >= 404 ? 8 : 5) {
         OverflowRail {
           HStack(spacing: 0) {
             ForEach(
@@ -137,12 +141,14 @@ extension ApprovedPanel {
                 ("链接", "link"), ("行内代码", "chevron.left.forwardslash.chevron.right"),
               ], id: \.0
             ) { t, s in
-              if s == "link" {
-                icon(t, s) { go(.link) }.accessibilityIdentifier(ax("quick.link")).disabled(
-                  !can("link"))
-              } else {
-                fontButton(t, s)
-              }
+              Group {
+                if s == "link" {
+                  icon(t, s) { go(.link) }.accessibilityIdentifier(ax("quick.link")).disabled(
+                    !can("link"))
+                } else {
+                  fontButton(t, s)
+                }
+              }.frame(width: max(44, leadingWidth / 6))
             }
           }
         }
@@ -150,24 +156,26 @@ extension ApprovedPanel {
           paletteButton("字色", \.ink).frame(maxWidth: .infinity)
           paletteButton("底色", \.fill).frame(maxWidth: .infinity)
         }
-        .frame(width: max(88, min(slot * 3, formatWidth - 269)))
+        .frame(width: formatWidth >= 404 ? trailingWidth : max(88, formatWidth - 269))
       }
       if formatWidth >= 360 {
-        HStack(spacing: 4) {
-          listChoices.frame(width: formatWidth - 228)
-          indentation.frame(width: 88)
-          align().frame(width: 132)
+        HStack(spacing: 8) {
+          HStack(spacing: 4) {
+            listChoices(slot: max(44, listWidth / 4)).frame(width: listWidth)
+            indentation(slot: indentSlot)
+          }
+          align(slot: slot)
         }
       } else {
         strip {
-          listChoices.frame(width: 132)
-          indentation
+          listChoices().frame(width: 132)
+          indentation()
           align()
         }
       }
     }
   }
-  var listChoices: some View {
+  func listChoices(slot: CGFloat = 44) -> some View {
     ScrollViewReader { reader in
       OverflowRail {
         HStack(spacing: 0) {
@@ -179,7 +187,7 @@ extension ApprovedPanel {
           ) { title, symbol in
             mark(title, symbol, v.list == title) {
               change { $0.list = $0.list == title ? "" : title }
-            }.disabled(PanelConnection.listKeys[title].map { !can($0) } ?? true).id(title)
+            }.disabled(PanelConnection.listKeys[title].map { !can($0) } ?? true).frame(width: slot).id(title)
           }
         }.scrollTargetLayout()
       }.scrollTargetBehavior(.viewAligned)
@@ -187,10 +195,10 @@ extension ApprovedPanel {
         .onAppear { if !v.list.isEmpty { reader.scrollTo(v.list, anchor: .center) } }
     }
   }
-  var indentation: some View {
+  func indentation(slot: CGFloat = 44) -> some View {
     compact {
-      icon("减少缩进", "decrease.indent") { change { $0.indent -= 1 } }.disabled(!can("outdent"))
-      icon("增加缩进", "increase.indent") { change { $0.indent += 1 } }.disabled(!can("indent"))
+      icon("减少缩进", "decrease.indent") { change { $0.indent -= 1 } }.disabled(!can("outdent")).frame(width: slot)
+      icon("增加缩进", "increase.indent") { change { $0.indent += 1 } }.disabled(!can("indent")).frame(width: slot)
     }
   }
 

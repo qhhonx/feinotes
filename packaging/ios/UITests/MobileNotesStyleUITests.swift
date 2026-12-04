@@ -480,10 +480,9 @@ final class MobileNotesStyleUITests: XCTestCase {
         shot("mobile-notes-04-editing-tools")
         app.switchToReadingMode()
         let compose = app.buttons["fei.new.editor"]
-        XCTAssertTrue(compose.waitForExistence(timeout: 5))
+        XCTAssertFalse(compose.exists)
         XCTAssertFalse(toolbar.buttons["fei.edit.quick-checklist"].isHittable)
-        shot("mobile-notes-05-reading-compose")
-        compose.tap()
+        shot("mobile-notes-05-reading")
         XCTAssertTrue(app.buttons["fei.more"].waitForExistence(timeout: 5))
         back(app)
         XCTAssertTrue(app.tables["fei.notes.list"].waitForExistence(timeout: 5))

@@ -31,7 +31,6 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
     private var state: FeiNavigationState?
     private var mode: String?
     private var topTools = false
-    private var showingCompose = false
     let componentBar = UIToolbar()
     private(set) var hasComponentRow = false
     var onComponentRowChanged: (() -> Void)?
@@ -50,7 +49,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
     private(set) var inlineFormatMode: FeiNavigationState.InlineFormat.Mode?
     private var inlineFormatItems: [UIBarButtonItem] = []
     private(set) var navigationItems: [UIBarButtonItem] = []
-    private let dockPosition = DockPosition()
+    private let dockPosition = DockPosition(preferenceKey: "fei.editor.commandDock.position")
     private var dockHost: UIHostingController<ApprovedQuickBar>?
     private var dockItems: [UIBarButtonItem] = []
     private let symbols = NSMapTable<UIBarButtonItem, NSString>.weakToStrongObjects()
@@ -214,11 +213,9 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
         let blockTools = next.can_edit && (!compact || nextMode == "editing" || next.block_selected)
         let labelsChanged = labels != next.labels
         if labelsChanged { phoneEditingCommands = nil }
-        let showCompose = compact && next.kind == "note" && next.current != nil && next.can_create && !typing
         if scopeChanged || slashChanged || selectedTextChanged || targetChanged || inlineToolsChanged || presentationChanged || mode != nextMode || labelsChanged || hasComponentRow != stacked || editingAllowed != next.can_edit || showsBlockActions != blockTools ||
-            self.topTools != topTools || showingCompose != showCompose || next.block_range != nil && rangeChanged {
+            self.topTools != topTools || next.block_range != nil && rangeChanged {
             self.topTools = topTools
-            showingCompose = showCompose
             let rowChanged = hasComponentRow != stacked
             hasComponentRow = stacked
             editingAllowed = next.can_edit
@@ -250,7 +247,6 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                 if blockTools { navigationItems.append(button("square.stack","block-actions","block-actions",#selector(blockActions))) }
                 if topTools && typing { navigationItems.append(keyboardButton) }
             }
-            let compose = showCompose ? makeComposeItem() : nil
             if let slash = next.slash_row, next.can_edit && !next.busy {
                 let showSymbols = slash.scope.split(separator:":",maxSplits:2,omittingEmptySubsequences:false).last?.isEmpty == true
                 let actions = slash.items.map { option in
@@ -419,27 +415,16 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                 setItems(nil,animated: false)
             } else {
                 if nextMode == "read-only" {
-                    items = compose.map { [$0,spacer()] }
-                    if let compose { commandButtons = [compose] }
+                    items = nil
                 } else if nextMode == "idle" {
                     let checklist = button("checklist","todo","quick-checklist",#selector(quickChecklist))
-                    let insert = button("plus","insert","quick-insert",#selector(quickInsert))
-                    var list: [UIBarButtonItem] = []
-                    if let compose { list += [compose,spacer()] }
-                    list += [checklist,insert]
-                    if blockTools { list.append(block) }
-                    list.append(spacer())
-                    commandButtons = [checklist,insert]
-                    if compact && next.can_edit {
-                        let undo = undoItem()
-                        list.append(undo); commandButtons.append(undo)
-                    }
-                    if next.can_edit {
-                        let keyboard = button("keyboard","keyboard","mode",#selector(keyboardCommand))
-                        list.append(keyboard); commandButtons.append(keyboard)
-                    }
-                    if let compose { commandButtons.append(compose) }
-                    items = list
+                    let insert = button("plus","insert","insert",#selector(insertCommand))
+                    let commands = [checklist,insert,undoItem(),keyboardButton]
+                    commandButtons = commands
+                    if compact {
+                        setItems(nil,animated:false)
+                        setPhoneEditingItems(commands)
+                    } else { items = commands }
                 } else {
                     let status = UILabel()
                     status.font = .preferredFont(forTextStyle: .subheadline)
@@ -451,12 +436,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                     status.text = labels["not-editable"]
                     status.accessibilityIdentifier = "fei.editor.read-only"
                     let message = [spacer(),UIBarButtonItem(customView: status),spacer()]
-                    if let compose {
-                        let balance = UIBarButtonItem(barButtonSystemItem: .fixedSpace,target: nil,action: nil)
-                        balance.width = compose.width
-                        items = [compose] + message + [balance]
-                        commandButtons = [compose]
-                    } else { items = message }
+                    items = message
                 }
             }
             if rowChanged { onComponentRowChanged?() }
@@ -490,7 +470,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
             }
         }
         if dockHost != nil {
-            updatePhoneEditingStrip(visible: compact && (nextMode == "editing" || nextMode == "block-range" || insertScope != nil || inlineFormatMode != nil || next.slash_row != nil || next.can_edit && !next.busy && (next.context_object != nil || next.image_target != nil || next.table_active)))
+            updatePhoneEditingStrip(visible: compact && (nextMode == "editing" || nextMode == "idle" || nextMode == "block-range" || insertScope != nil || inlineFormatMode != nil || next.slash_row != nil || next.can_edit && !next.busy && (next.context_object != nil || next.image_target != nil || next.table_active)))
         }
     }
     private func rangeItems(_ range: FeiNavigationState.BlockRange,busy: Bool,topTools: Bool) -> [UIBarButtonItem] {
@@ -516,17 +496,6 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
         let more = button("ellipsis","block-actions","block-range-more",#selector(rangePanel))
         more.isEnabled = range.count > 0 && !busy
         return [hint,up,down,more] + (topTools ? [] : [undoItem()]) + [done]
-    }
-
-    private func makeComposeItem() -> UIBarButtonItem {
-        let action = UIAction(title: labels["new"] ?? "") { [weak self] _ in
-            self?.coordinator?.composeFromEditor()
-        }
-        let item = UIBarButtonItem(systemItem: .compose,primaryAction: action)
-        item.width = 44
-        item.accessibilityLabel = action.title
-        item.accessibilityIdentifier = "fei.new.editor"
-        return item
     }
 
     private func setPhoneEditingItems(_ items: [UIBarButtonItem]) {
@@ -713,7 +682,6 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
     @objc private func listCommand() { send("todo") }
     @objc private func tableCommand() { send(state?.table_active == true ? "table-tools" : "table") }
     @objc private func quickChecklist() { send("quick-checklist") }
-    @objc private func quickInsert() { insertCommand() }
     private func setInlineFormatScope(_ scope: String?) {
         guard let state else { return }
         inlineFormatScope = scope

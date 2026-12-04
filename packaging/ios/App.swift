@@ -605,7 +605,6 @@ final class EditorHost: FeiRouteController {
         contextTools.isHidden = !contextVisible
         let contextSize: CGFloat = contextVisible ? 44 : 0
         contextHeight?.constant = contextSize
-        // A note has no bottom toolbar until the cursor, selection or object supplies its commands.
         let hasCommands = toolbarState?.kind != "note" || editorToolbar.showsCommandDock
         let show = isEditor && hasCommands && visible && (!toolbarAtTop || contextVisible) && editingPanel == nil
         editorToolbar.isHidden = toolbarAtTop
