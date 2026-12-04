@@ -148,7 +148,12 @@ final class FeiFindCoordinator: NSObject, UIFindInteractionDelegate {
         if notify { previous?.send("find-close") }
     }
     func findInteraction(_ interaction: UIFindInteraction, sessionFor view: UIView) -> UIFindSession? {
-        return session
+        if let session { return session }
+        // UIKit also requests sessions directly, e.g. from the system Find command.
+        if pending == nil, let navigation = EditorHost.active?.navigationCoordinator, navigation.canNavigateDocument {
+            DispatchQueue.main.async { [weak navigation] in navigation?.openDocumentNavigation("find") }
+        }
+        return nil
     }
     func findInteraction(_ interaction: UIFindInteraction, didEnd session: UIFindSession) {
         guard session === self.session else { return }

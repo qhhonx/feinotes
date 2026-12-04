@@ -27,6 +27,13 @@ if [ "${FEI_MOBILE_QA:-0}" = 1 ]; then
     rust_features=cloudkit-sync,mobile-qa
 fi
 
+if [ "${FEI_EDITOR_PANEL_EXAMPLE:-0}" = 1 ]; then
+    case "$configuration" in
+        Product|TestFlight) echo 'Editor preview resources are only for the local candidate'; exit 1 ;;
+    esac
+    rust_features="$rust_features,editor-panel-example"
+fi
+
 profile=${RUST_PROFILE:-debug}
 case "$profile" in
     debug) set -- ;;

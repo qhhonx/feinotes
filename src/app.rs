@@ -1386,7 +1386,7 @@ impl Workspace {
         let editor = cx.new(|cx| {
             let mut e = Editor::new(doc, modified, width, window, cx);
             e.set_library_root(self.store.document_root(id));
-            e.cat_pinned = pinned;
+            e.cat_pinned = pinned && !crate::settings::prefs().hide_outline;
             e.markdown = meta.as_ref().is_some_and(|m| m.markdown);
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             {

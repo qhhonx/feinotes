@@ -1767,7 +1767,9 @@ impl Editor {
         let blocks = self.block_bounds.borrow();
         let mut board = None;
         let mut visible_blocks = Vec::new();
+        let mut block_order = Vec::new();
         self.core.doc.for_each_block(|b| {
+            block_order.push(b.id.0);
             let Some(rect) = blocks.get(&b.id) else { return };
             let bounds = [rect.left(), rect.top(), rect.size.width, rect.size.height].map(f32::from);
             if matches!(b.kind, BlockKind::Board(_)) { board = Some(bounds); }
@@ -1789,7 +1791,7 @@ impl Editor {
             }
         });
         serde_json::json!({
-            "reading":reading,"selection":selection,"caret":caret,"board":board,"blocks":visible_blocks,"databaseOpen":self.table_open(),
+            "reading":reading,"selection":selection,"caret":caret,"board":board,"blocks":visible_blocks,"blockOrder":block_order,"databaseOpen":self.table_open(),
             "body":self.core.doc.plain_text().chars().take(12000).collect::<String>(),"marked":self.marked.is_some(),"editing":!self.read_only,
             "viewport":[f32::from(view.top()),f32::from(view.size.width),f32::from(view.size.height)]
         })

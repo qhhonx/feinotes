@@ -95,6 +95,45 @@ pub(crate) enum CommentView {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum DocumentNavigation {
+    Outline,
+    Index { attachments: bool, query: String },
+    Find { query: String, replace: bool, current: Option<usize> },
+}
+
+impl DocumentNavigation {
+    fn capture(editor: &crate::editor::view::Editor, cx: &App) -> Option<Self> {
+        if let Some(find) = &editor.find {
+            return Some(Self::Find { query: editor.find_field.read(cx).text.chars().take(96).collect(), replace: find.replace, current: find.current });
+        }
+        #[cfg(target_os = "ios")]
+        {
+            unsafe extern "C" { fn fei_ios_document_navigation(bytes: *mut u8, capacity: usize) -> usize; }
+            let mut bytes = [0;640];
+            let len = unsafe { fei_ios_document_navigation(bytes.as_mut_ptr(),bytes.len()) };
+            serde_json::from_slice(bytes.get(..len)?).ok().or_else(|| editor.catalogue_visible().then_some(Self::Outline))
+        }
+        #[cfg(target_os = "macos")]
+        { editor.cat_pinned.then_some(Self::Outline) }
+    }
+
+    fn restore(&self, editor: &mut crate::editor::view::Editor, window: &mut Window, cx: &mut Context<crate::editor::view::Editor>) {
+        match self {
+            Self::Find { query, replace, current } => editor.resume_navigation_find(query,*replace,*current,window,cx),
+            #[cfg(target_os = "macos")]
+            Self::Outline => { editor.cat_pinned = true; cx.notify(); }
+            #[cfg(target_os = "macos")]
+            Self::Index {..} => {}
+            #[cfg(target_os = "ios")]
+            Self::Outline => { editor.restore_catalogue(); cx.notify(); }
+            #[cfg(target_os = "ios")]
+            Self::Index { attachments,query } => editor.present_object_index(*attachments,query,cx),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct DisplayedPosition {
     // Keep the location fields in their existing position object. Older
     // clients ignore extra fields here, but reject them on the activity.
@@ -108,10 +147,12 @@ struct DisplayedPosition {
     comments: Option<CommentView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     comment_markers_hidden: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    navigation: Option<DocumentNavigation>,
 }
 
 impl From<Position> for DisplayedPosition {
-    fn from(location: Position) -> Self { Self { location, authors: None, theme: None, comments: None, comment_markers_hidden: None } }
+    fn from(location: Position) -> Self { Self { location, authors: None, theme: None, comments: None, comment_markers_hidden: None, navigation: None } }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -314,7 +355,7 @@ impl Outgoing {
         // appearance needs a session fallback when devices use different defaults.
         let theme = editor_state.core.doc.theme.is_none().then(|| editor_state.handoff_theme
             .or_else(|| crate::model::DocumentTheme::parse(&crate::settings::prefs().theme_id()))).flatten();
-        let position = Some(DisplayedPosition { location: position, authors, theme, comment_markers_hidden: (!editor_state.comment_markers_visible()).then_some(true), comments: editor_state.handoff_comments() });
+        let position = Some(DisplayedPosition { location: position, authors, theme, navigation: DocumentNavigation::capture(editor_state,cx), comment_markers_hidden: (!editor_state.comment_markers_visible()).then_some(true), comments: editor_state.handoff_comments() });
         Ok(Activity { version: 1, document: link.url(), library, revision, position, caret, shared_room })
     }
 }
@@ -631,7 +672,7 @@ impl Workspace {
     fn finish_handoff(&mut self, id: &str, activity: &Activity, window: &mut Window, cx: &mut Context<Self>) {
         let local_edit = self.handoff.local_edit;
         self.handoff = Handoff::default();
-        if let Some(DisplayedPosition { location: mut position, authors, theme, comments, comment_markers_hidden }) = activity.position.clone()
+        if let Some(DisplayedPosition { location: mut position, authors, theme, comments, comment_markers_hidden, navigation }) = activity.position.clone()
             && !local_edit && !self.unsaved && let Some(editor) = self.editor.clone()
             && editor.read(cx).marked.is_none()
         {
@@ -658,10 +699,14 @@ impl Workspace {
             editor.update(cx, |editor, cx| editor.set_comment_markers_visible(!comment_markers_hidden.unwrap_or(false), window, cx));
             let comments_restored = comments.is_some_and(|view| editor.update(cx, |editor, cx| editor.restore_handoff_comments(view, cx)));
             if comments_restored { trace(c"comments restored", c"comments"); }
+            #[cfg(target_os = "macos")]
+            if !comments_restored && let Some(nav) = navigation {
+                editor.update(cx,|ed,cx|nav.restore(ed,window,cx));
+            }
             #[cfg(target_os = "ios")]
-            if restored == c"editing" && !comments_restored {
+            if !comments_restored && (navigation.is_some() || restored == c"editing") {
                 let context = match position { Position::Editing { context,.. } => context, _ => None };
-                self.resume_handoff_input(&editor,context,window,cx);
+                self.resume_handoff_input(&editor,context,navigation,window,cx);
             }
         } else if let Some(position) = &activity.position {
             trace(c"position skipped", position.location.kind());
@@ -670,7 +715,7 @@ impl Workspace {
     }
 
     #[cfg(target_os = "ios")]
-    fn resume_handoff_input(&self, editor: &Entity<crate::editor::view::Editor>, context: Option<EditContext>, window: &mut Window, cx: &mut Context<Self>) {
+    fn resume_handoff_input(&self, editor: &Entity<crate::editor::view::Editor>, context: Option<EditContext>, navigation: Option<DocumentNavigation>, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(scope) = CString::new(crate::ipad::editor_scope(self)) else { return; };
         let id = self.current.clone();
         let editor_id = editor.entity_id();
@@ -685,8 +730,12 @@ impl Workspace {
                     let Some(editor) = ws.editor.as_ref().filter(|editor| editor.entity_id() == editor_id) else { return true; };
                     let entity = editor.clone();
                     let editor = entity.read(cx);
-                    if editor.read_only || editor.board_open() || editor.core.sel != selection || editor.marked.is_some() { return true; }
+                    if (editor.read_only && navigation.is_none()) || editor.board_open() || editor.core.sel != selection || editor.marked.is_some() { return true; }
                     if !unsafe { fei_ios_handoff_editor_ready(scope.as_ptr()) } { return false; }
+                    if let Some(nav) = navigation.as_ref() {
+                        entity.update(cx,|ed,cx|nav.restore(ed,window,cx));
+                        return true;
+                    }
                     let focus = editor.focus_handle(cx);
                     crate::gpui_compat::focus(window, &focus, cx);
                     if let Some(context) = context && context.tool.is_some() {
@@ -804,6 +853,20 @@ mod tests {
         activity.revision = Revision::Clock("not-an-encoded-clock".into());
         assert_eq!(Activity::decode(&encode(&activity)), None);
         assert_eq!(Activity::decode(&"a".repeat(MAX_PAYLOAD + 1)), None);
+    }
+
+    #[test]
+    fn browsing_state_extends_the_legacy_document_position() {
+        let anchor = Anchor { pos: Pos::new(TITLE,0), row: 4 };
+        let reading = Position::Reading { anchor };
+        let mut packet = activity(Revision::Digest(document_digest(&Document::default())),reading.clone());
+        for nav in [super::DocumentNavigation::Outline, super::DocumentNavigation::Index { attachments: true, query: "河岸".into() },
+            super::DocumentNavigation::Find { query: "河岸".into(), replace: false, current: Some(1) }] {
+            packet.position.as_mut().unwrap().navigation = Some(nav);
+            let value = serde_json::to_value(&packet).unwrap();
+            assert_eq!(Activity::decode(&value.to_string()),Some(packet.clone()));
+            assert_eq!(serde_json::from_value::<Position>(value["position"].clone()).unwrap(),reading);
+        }
     }
 
     #[test]

@@ -60,10 +60,9 @@ targets:
       - Printing.swift
       - ThemeEditor.swift
       - TextActions.swift
+      - ApprovedPanels
       - NativeElements
-      - AlignedReviewPanel.swift
       - ObjectEditingPanel.swift
-      - StructuralEditingPanel.swift
       - EditorControls.swift
       - Comments.swift
       - LinkForm.swift

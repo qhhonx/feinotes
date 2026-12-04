@@ -147,15 +147,14 @@ final class RoadmapM3UITests: XCTestCase {
             let entry = app.buttons[save ? "fei.edit.image-crop" : "fei.edit.image-adjust"]
             XCTAssertTrue(entry.isHittable,app.debugDescription)
             entry.tap()
-            let form = app.tables["fei.object.form"]
+            let form = app.descendants(matching:.any)["fei.editor.panel"].firstMatch
             XCTAssertTrue(form.waitForExistence(timeout: 5))
             if !save {
                 shot("image-inline-settings")
-                let cropAction = form.cells["fei.object.row.crop"]
-                if !cropAction.isHittable { form.swipeUp() }
+                let cropAction = app.buttons["fei.object.crop"]
                 cropAction.tap()
             }
-            let grip = app.otherElements["fei.image.crop.-1.-1"]
+            let grip = app.descendants(matching:.any)["crop.corner.0"].firstMatch
             XCTAssertTrue(grip.waitForExistence(timeout: 5))
             let start = grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5,dy: 0.5))
             start.press(forDuration: 0.05,thenDragTo: start.withOffset(CGVector(dx: 35,dy: 25)))
@@ -253,8 +252,13 @@ final class RoadmapM3UITests: XCTestCase {
         wait("Table scrolls horizontally and stays in this document") { (table()?["x"] as? CGFloat ?? 0) < -25 && self.more.isHittable }
         shot("table-03-horizontal-scroll")
         let page = probe()["page"] as? [Double]
-        point(wide.midX,y+40).press(forDuration: 0.06,thenDragTo: point(wide.midX,y-120),
-            withVelocity: .fast,thenHoldForDuration: 0)
+        // The full table may extend past the editor after scrolling horizontally.
+        let visible = rect(table()).intersection(surface.frame)
+        XCTAssertGreaterThan(visible.height, 20)
+        let startY = min(surface.frame.maxY - 16, visible.maxY - 8)
+        let endY = max(surface.frame.minY + 16, startY - 180)
+        point(visible.midX,startY).press(forDuration:0.06,thenDragTo:point(visible.midX,endY),
+            withVelocity:.fast,thenHoldForDuration:0)
         wait("An upward drag scrolls the whole document") { self.probe()["page"] as? [Double] != page }
         shot("table-04-document-scroll")
         reopen(title)

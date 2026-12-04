@@ -24,7 +24,7 @@ final class InlineParagraphUITests: XCTestCase {
 
     private struct Selection: Decodable, Equatable { let anchor: Point; let head: Point }
 
-    private struct Probe: Decodable { let databaseOpen: Bool?; let blocks: [Row]; let selection: Selection; let viewport: [CGFloat] }
+    private struct Probe: Decodable { let blockOrder: [UInt64]?; let databaseOpen: Bool?; let blocks: [Row]; let selection: Selection; let viewport: [CGFloat] }
 
     private var probe: Probe? {
         guard surface.exists,let value = surface.value as? String else { return nil }
@@ -125,10 +125,12 @@ final class InlineParagraphUITests: XCTestCase {
         wait("Document mode changed"){live()==editing}
     }
 
-    private func matchedOpen(_ name:String) throws {
+    private func matchedOpen(_ name:String, bundled:Bool = false, navigationOnly:Bool = false) throws {
         app.launchEnvironment["FEI_QA_EDITING_SESSION"] = UUID().uuidString
         app.launchEnvironment["FEI_NOTES_MODE"] = "local"
-        app.launchEnvironment["FEI_MOBILE_QA_FIXTURES"] = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "PanelFixtures",withExtension:nil)).path
+        if !bundled {
+            app.launchEnvironment["FEI_MOBILE_QA_FIXTURES"] = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "PanelFixtures",withExtension:nil)).path
+        }
         continueAfterFailure = false
         app.launchArguments += ["-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
         app.launchEnvironment["FEI_QA_WINDOW_CONTINUITY"] = "1"
@@ -167,6 +169,11 @@ final class InlineParagraphUITests: XCTestCase {
             note.tap()
         }
         capture("02-document-open")
+        if navigationOnly {
+            wait("Document navigation is available in the opened example") { self.button("fei.note-mode").isHittable && self.m3["qa_title"] as? String == name }
+            if self.button("fei.note-mode").label == "阅读模式" { self.button("fei.note-mode").tap() }
+            return
+        }
         matchedMode(editing:true)
         wait("Real editor opens the requested note") { self.m3["qa_title"] as? String == name && self.probe != nil }
         XCTAssertTrue(bodyText.contains("集合时间与行程") && bodyText.contains("补给清单"))
@@ -290,6 +297,63 @@ final class InlineParagraphUITests: XCTestCase {
         wait("Original first paragraph accepts typing"){self.keyboard.isHittable}
     }
 
+    #if FEI_EDITOR_PANEL_EXAMPLE
+    func testBundledRiverOpensFromLibrary() throws {
+        try matchedOpen(river, bundled: true)
+        let body = try XCTUnwrap(m3["qa_body"] as? String)
+        for section in ["集合时间与行程","河岸照片与随行资料","路线草图与测算","补给清单","出发与返程"] {
+            XCTAssertTrue(body.contains(section), section)
+        }
+        scene("bundled-river-open")
+        try focusFirstRiver()
+        button("fei.edit.styles").tap()
+        button("fei.edit.full-format").tap()
+        XCTAssertTrue(button("fei.format.keyboard").isHittable)
+        scene("bundled-river-format")
+        app.terminate()
+        app.launch()
+        if list.isHittable {
+            let rows = list.cells.containing(.staticText, identifier: river)
+            XCTAssertEqual(rows.count, 1)
+            rows.firstMatch.tap()
+        }
+        wait("Reopen the installed example"){ self.m3["qa_title"] as? String == self.river }
+    }
+    #endif
+
+    private func assertFormatPanelMargins() {
+        let pane = app.descendants(matching: .any)["fei.editor.panel"].firstMatch
+        let close = button("fei.format.done")
+        let heading = pane.staticTexts["格式"].firstMatch
+        wait("Format controls are visible") { pane.isHittable && close.isHittable && heading.exists }
+        let contentWidth = min(CGFloat(548), pane.frame.width)
+        let inset = (pane.frame.width - contentWidth) / 2 + 16
+        let leading = heading.frame.minX - pane.frame.minX
+        let trailing = pane.frame.maxX - close.frame.maxX
+        XCTAssertEqual(leading, inset, accuracy: 2)
+        XCTAssertEqual(trailing, inset, accuracy: 2)
+        if contentWidth - 32 >= 404 {
+            let quote = pane.buttons["引用"].firstMatch
+            let left = button("fei.format.align-left")
+            let right = button("fei.format.align-right")
+            let code = pane.buttons["代码块"].firstMatch
+            let colors = button("fei.format.quick.text-colors")
+            let fill = button("fei.format.quick.text-highlights")
+            XCTAssertEqual(quote.frame.midX, left.frame.midX, accuracy: 2)
+            XCTAssertEqual(code.frame.midX, right.frame.midX, accuracy: 2)
+            XCTAssertEqual((quote.frame.midX + code.frame.midX) / 2,
+                           (colors.frame.midX + fill.frame.midX) / 2, accuracy: 2)
+            let marks = ["粗体","斜体","下划线","删除线","链接","行内代码"].map { pane.buttons[$0].firstMatch.frame.midX }
+            let lists = ["无序","编号","待办","短横线"].map { pane.buttons[$0].firstMatch.frame.midX }
+            for centers in [marks,lists] {
+                for index in 2..<centers.count {
+                    XCTAssertEqual(centers[index] - centers[index-1], centers[1] - centers[0], accuracy: 2)
+                }
+            }
+        }
+        print("FORMAT_MARGINS", pane.frame, leading, trailing)
+    }
+
     func testV7Text() throws {
         try reviewOpen()
         try focusFirstRiver()
@@ -304,6 +368,7 @@ final class InlineParagraphUITests: XCTestCase {
         wait("Original paragraph restored"){self.firstRow?.kind=="Text"}
         button("fei.edit.full-format").tap()
         wait("Native format panel"){self.button("fei.format.keyboard").isHittable}
+        assertFormatPanelMargins()
         scene("format-panel")
         button("fei.format.quick.text-colors").tap()
         scene("color-palette")
@@ -331,8 +396,16 @@ final class InlineParagraphUITests: XCTestCase {
         XCTAssertTrue(bold.isHittable);bold.tap()
         wait("Actual text bold"){self.firstRow?.bold.isEmpty==false}
         scene("selected-bold")
-        button("fei.edit.undo").tap()
+        let selected = try XCTUnwrap(probe?.selection)
+        button("fei.edit.styles").tap()
+        button("fei.edit.full-format").tap()
+        assertFormatPanelMargins()
+        XCTAssertEqual(probe?.selection, selected)
+        scene("selected-format-panel")
+        button("fei.format.undo").tap()
         wait("Undo bold"){self.firstRow?.bold==[]}
+        button("fei.format.keyboard").tap()
+        wait("Keyboard restores the formatted selection") { self.keyboard.isHittable && self.probe?.selection == selected }
     }
 
     func testV7InsertSlash() throws {
@@ -352,6 +425,7 @@ final class InlineParagraphUITests: XCTestCase {
         touch(try XCTUnwrap(probe?.blocks.first(where:{$0.kind=="Text" && $0.text.isEmpty})))
         app.typeText("/")
         wait("Native slash candidates"){self.button("fei.edit.slash.cancel").isHittable}
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'fei.edit.slash.' AND label == '标题 1'")).firstMatch.exists)
         scene("slash-row")
         app.typeText("表格")
         wait("Chinese table result"){self.app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'fei.edit.slash.' AND label == '表格'")).firstMatch.isHittable}
@@ -401,6 +475,11 @@ final class InlineParagraphUITests: XCTestCase {
             }
         }
         let row = try seekObject(type, matches)
+        if type == "reminder" {
+            XCTAssertTrue(button("fei.edit.move-toolbar").isHittable || button("fei.edit.expand-toolbar").isHittable)
+            XCTAssertFalse(button("fei.new.editor").isHittable)
+            scene("reminder-before-first-tap")
+        }
         let more = button("fei.edit.object-tools")
         let done = button("fei.object.save")
         if let rect = row.atoms?.first(where:{ $0.kind == type })?.rect {
@@ -435,7 +514,7 @@ final class InlineParagraphUITests: XCTestCase {
         button("fei.object.duration.15").tap()
         wait("A matching preset alone is selected"){ self.button("fei.object.duration.15").isSelected }
         scene("countdown-duration")
-        button("fei.object.option.date").tap()
+        app.segmentedControls.buttons["日期"].firstMatch.tap()
         let date=app.datePickers["fei.object.end"]
         wait("Deadline uses the native date picker"){date.isHittable}
         scene("countdown-date")
@@ -478,7 +557,7 @@ final class InlineParagraphUITests: XCTestCase {
         button("fei.object.save").tap()
         wait("Back to same image"){self.button("fei.edit.image-crop").isHittable}
         button("fei.edit.image-crop").tap()
-        wait("Real crop handles"){self.app.otherElements["fei.image.crop.1.0"].firstMatch.isHittable}
+        wait("Real crop handles"){self.app.descendants(matching:.any)["crop.edge.5"].firstMatch.isHittable}
         scene("image-crop")
     }
 
@@ -497,6 +576,24 @@ final class InlineParagraphUITests: XCTestCase {
         let rowScope = app.segmentedControls.buttons["行"].firstMatch
         wait("Table scope is available"){rowScope.isHittable}
         scene("table-panel")
+        app.buttons["结构"].firstMatch.tap()
+        let addRow = app.buttons["上方插行"].firstMatch
+        let removeRow = app.buttons["删除行"].firstMatch
+        let removeColumn = app.buttons["删除列"].firstMatch
+        XCTAssertTrue(addRow.isHittable && removeRow.isHittable && removeColumn.isHittable)
+        scene("table-structure-icons")
+        let pane = app.descendants(matching: .any)["fei.editor.panel"].firstMatch
+        func showTableScope() {
+            if pane.staticTexts["表格结构"].exists { pane.buttons["返回"].firstMatch.tap() }
+        }
+        func dimensions(_ rows: Int) -> XCUIElement {
+            pane.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "\(rows) × 2")).firstMatch
+        }
+        addRow.tap()
+        showTableScope()
+        wait("Table now contains four rows"){ dimensions(4).exists }
+        button("fei.table.undo").tap()
+        wait("Undo restores three rows"){ dimensions(3).exists }
         rowScope.tap()
         wait("Whole row active"){(self.m3["cell"] as? [String:Any])?["range"] as? [Int] == [1,0,1,1]}
         scene("table-range")
@@ -556,6 +653,217 @@ final class InlineParagraphUITests: XCTestCase {
         }
         button("fei.block.undo").tap()
         wait("One undo restores every original block"){self.bodyText == original}
+    }
+
+    func testBlockRangeIconContractsSelection() throws {
+        try reviewOpen()
+        let parent = try seekObject("parent") { $0.text == "先在石桥集合" }
+        touch(parent, 40)
+        button("fei.edit.block-actions").tap()
+        button("fei.edit.block-range-more").tap()
+        app.buttons["扩选块"].firstMatch.tap()
+        let pane = app.descendants(matching: .any)["fei.editor.panel"].firstMatch
+        let count = pane.staticTexts.matching(NSPredicate(format: "label CONTAINS '2 个块'")).firstMatch
+        app.buttons["向下扩选"].firstMatch.tap()
+        wait("An adjacent block joined the selection") { count.exists }
+        scene("block-range-icons")
+        app.buttons["收回到单块"].firstMatch.tap()
+        wait("The range contracts to its anchor") {
+            pane.staticTexts.matching(NSPredicate(format: "label CONTAINS '1 个块'")).firstMatch.exists
+        }
+    }
+
+    func testPhotoAndVideoSelectionFrames() throws {
+        try matchedOpen(river, bundled: true)
+        for type in ["photo", "video"] {
+            let matches: (Row) -> Bool = { row in
+                type == "photo" ? row.kind.hasPrefix("Image") : row.kind.hasPrefix("File(") && row.kind.contains("video-15s")
+            }
+            var row = try seekObject(type, matches)
+            // Keep the four handles in the document viewport, above the resting toolbar.
+            for _ in 0..<4 where row.rect[1] + row.rect[3] > surface.frame.height - 70 {
+                let x = surface.frame.width - 12
+                let y = surface.frame.height * 0.74
+                let delta = min(y - 75, max(40, row.rect[1] - 110))
+                pointInSurface(x, y).press(forDuration: 0.04, thenDragTo: pointInSurface(x, y - delta), withVelocity: 250, thenHoldForDuration: 0.25)
+                row = try XCTUnwrap(probe?.blocks.first(where: matches))
+            }
+            touch(row, 55)
+            let tools = button(type == "photo" ? "fei.edit.image-adjust" : "fei.edit.object-tools")
+            if !tools.isHittable { touch(row, 55) }
+            XCTAssertTrue(tools.waitForExistence(timeout: 4))
+            scene(type + "-selection-frame")
+        }
+    }
+
+    private func openBoardThumbnailActions() throws {
+        try matchedOpen(river, bundled: true)
+        let board = try seekObject("board thumbnail") { $0.kind.hasPrefix("Board(") }
+        let y = max(60, min(surface.frame.height - 62, board.rect[1] + min(60, board.rect[3] * 0.2)))
+        pointInSurface(board.rect[0] + board.rect[2] * 0.22, y).tap()
+        let more = button("fei.edit.block-range-more")
+        wait("Board thumbnail offers editing and block actions") { more.isHittable && self.button("fei.edit.edit-board").isHittable }
+    }
+
+    func testBoardBlockMenuAfterSelectingWholeBlock() throws {
+        try openBoardThumbnailActions()
+        button("fei.edit.select-current-block").tap()
+        wait("The board is explicitly selected") { self.button("fei.edit.block-range-done").isHittable }
+        button("fei.edit.block-range-more").tap()
+        XCTAssertTrue(button("fei.block.done").waitForExistence(timeout: 4))
+        scene("board-selected-first-panel")
+    }
+
+    func testBoardThumbnailBlockMenu() throws {
+        try openBoardThumbnailActions()
+        scene("board-thumbnail-actions")
+        button("fei.edit.block-range-more").tap()
+        wait("The selected board opens its full block panel without a text cursor") { self.button("fei.block.done").isHittable }
+        scene("board-block-panel")
+        let order = try XCTUnwrap(probe?.blockOrder)
+        app.buttons["上移"].firstMatch.tap()
+        wait("Moving the board changes document order") { self.probe.map { $0.blockOrder != order } == true }
+        button("fei.block.undo").tap()
+        wait("Undo restores the board to the same place") { self.probe?.blockOrder == order }
+    }
+
+    private func tapOutline(row: Int? = nil) throws {
+        try app.tapDocumentOutline(row: row)
+    }
+
+    func testOutlineAcrossPadWidths() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        try matchedOpen(river,bundled:true,navigationOnly:true)
+        button("fei.ipad.focus").tap()
+        wait("Wide single column") { self.button("fei.ipad.focus").isHittable && self.list.isHittable == false }
+        if !(m3["outlineMode"] as? String ?? "").hasPrefix("Pinned") { try tapOutline() }
+        wait("Wide outline is beside the text") { (self.m3["outlineMode"] as? String ?? "").hasPrefix("Pinned") }
+        try tapOutline(row: 1)
+        XCTAssertTrue((m3["outlineMode"] as? String ?? "").hasPrefix("Pinned"))
+        scene("outline-wide")
+        XCUIDevice.shared.orientation = .portrait
+        wait("Portrait releases the text column") { self.m3["outlineMode"] as? String == "Unpinned" }
+        try tapOutline()
+        wait("Portrait uses an overlay") { self.m3["outlineMode"] as? String == "Forced" }
+        scene("outline-portrait")
+        try tapOutline()
+        wait("Closing preserves browsing") { self.button("fei.edit.find").isHittable && self.m3["outlineMode"] as? String == "Unpinned" }
+    }
+
+    func testObjectIndexFromToolbarAndDocumentMenu() throws {
+        try matchedOpen(river, bundled: true,navigationOnly:true)
+        XCTAssertFalse(button("fei.note.navigation").exists)
+        scene("initial-toolbar")
+        try tapOutline()
+        wait("Outline floats in the current document column") { self.m3["outlineMode"] as? String == "Forced" }
+        scene("outline")
+        let before = m3["qa_selection"] as? [NSNumber]
+        let active = try XCTUnwrap(m3["outlineActive"] as? NSNumber)
+        try tapOutline(row: 1)
+        wait("Jump closes a narrow outline") { self.m3["outlineMode"] as? String == "Unpinned" }
+        XCTAssertEqual(m3["qa_selection"] as? [NSNumber],before)
+        wait("Chapter navigation changes the highlighted heading") { self.m3["outlineActive"] as? NSNumber != active }
+        scene("outline-jump")
+        try tapOutline()
+        wait("Outline reopened") { self.m3["outlineMode"] as? String == "Forced" }
+        let rect = try XCTUnwrap(m3["outlineRect"] as? [CGFloat])
+        let origin = app.otherElements["fei.qa.editor-state"].firstMatch.frame.origin
+        app.coordinate(withNormalizedOffset:.zero).withOffset(CGVector(dx:origin.x+rect[0]+rect[2]+8,dy:origin.y+rect[1]+64)).tap()
+        wait("Tapping outside dismisses the overlay without entering editing") {
+            self.m3["outlineMode"] as? String == "Unpinned" && self.button("fei.edit.find").isHittable && !self.keyboard.isHittable
+        }
+        let index = button("fei.edit.objects-index")
+        let bodyBefore = try XCTUnwrap(m3["qa_body"] as? String)
+        func browse() {
+            wait("Idle toolbar offers the document index") { index.isHittable }
+            index.tap()
+            let filter = app.buttons["附件"].firstMatch
+            XCTAssertTrue(filter.waitForExistence(timeout: 5))
+            scene("document-index")
+            filter.tap()
+            scene("attachment-filter")
+            let video = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND NOT label BEGINSWITH %@", "video-15s.mp4","预览")).firstMatch
+            XCTAssertTrue(video.waitForExistence(timeout: 4),app.debugDescription)
+            video.tap()
+            wait("Locating returns to browsing") { !self.button("fei.objects.done").exists && index.isHittable }
+        }
+        browse()
+        app.switchToReadingMode()
+        browse()
+        XCTAssertEqual(m3["qa_body"] as? String,bodyBefore)
+        index.tap()
+        app.buttons["附件"].firstMatch.tap()
+        let preview = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@ AND label CONTAINS %@","预览","video-15s.mp4")).firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout:5))
+        preview.tap()
+        let close = app.buttons.matching(NSPredicate(format:"label IN %@",["关闭","Close","完成","Done"])).firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout:5),app.debugDescription)
+        scene("attachment-preview")
+        close.tap()
+        button("fei.edit.find").tap()
+        let query = app.searchFields.firstMatch
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        query.typeText("河岸")
+        scene("reading-find")
+        app.buttons["find.settingsButton"].firstMatch.tap()
+        XCTAssertFalse(app.buttons["查找与替换"].exists)
+
+    }
+
+    private func placeCaretInFirstParagraph() throws {
+        let blocks = try XCTUnwrap(m3["blocks"] as? [[String:Any]])
+        let firstParagraph = try XCTUnwrap(blocks.first { ($0["text"] as? String) == first })
+        let rect = try XCTUnwrap(firstParagraph["rect"] as? [CGFloat])
+        let origin = app.otherElements["fei.qa.editor-state"].firstMatch.frame.origin
+        app.coordinate(withNormalizedOffset:.zero).withOffset(CGVector(dx:origin.x + rect[0] + 12, dy:origin.y + rect[1] + 8)).tap()
+        let intro = app.buttons.matching(NSPredicate(format:"label IN {'Continue','继续'}")).firstMatch
+        if intro.isHittable { intro.tap() }
+        wait("Tapping text shows caret commands") { self.button("fei.edit.styles").isHittable && self.keyboard.isHittable }
+    }
+
+    func testFindShortcutFromBrowsing() throws {
+        try matchedOpen(river,bundled:true,navigationOnly:true)
+        app.typeKey("f",modifierFlags:.command)
+        XCTAssertTrue(app.searchFields["find.searchField"].firstMatch.waitForExistence(timeout:5),app.debugDescription)
+    }
+
+    func testDocumentFindKeyboardShortcut() throws {
+        try matchedOpen(river,bundled:true,navigationOnly:true)
+        try placeCaretInFirstParagraph()
+        app.typeKey("f",modifierFlags:.command)
+        XCTAssertTrue(app.searchFields["find.searchField"].firstMatch.waitForExistence(timeout:5),app.debugDescription)
+    }
+
+    func testNavigateAndReplaceInDocument() throws {
+        try matchedOpen(river,bundled:true,navigationOnly:true)
+        button("fei.edit.find").tap()
+        let query = app.searchFields["find.searchField"].firstMatch
+        XCTAssertTrue(query.waitForExistence(timeout:5),app.debugDescription)
+        query.typeText("河岸")
+        let next = app.buttons["find.nextButton"].firstMatch
+        wait("The document has another matching passage") { next.isEnabled }
+        next.tap()
+        app.buttons["find.settingsButton"].firstMatch.tap()
+        app.buttons["查找与替换"].firstMatch.tap()
+        XCTAssertTrue(app.textFields["find.replaceField"].firstMatch.waitForExistence(timeout:5))
+        scene("editable-find")
+    }
+
+    func testIndexLeavesTheCaretToolbar() throws {
+        try matchedOpen(river,bundled:true,navigationOnly:true)
+        let index = button("fei.edit.objects-index")
+        wait("Index is available for browsing") { index.isHittable }
+        try placeCaretInFirstParagraph()
+        XCTAssertFalse(index.isHittable)
+        XCTAssertFalse(button("fei.edit.find").isHittable)
+        let original = m3["qa_selection"] as? [NSNumber]
+        button("fei.edit.keyboard").tap()
+        wait("Hiding input preserves the caret commands") { !self.keyboard.isHittable && self.button("fei.edit.styles").isHittable && !index.isHittable }
+        XCTAssertNotNil(original)
+        XCTAssertEqual(m3["qa_selection"] as? [NSNumber],original)
+        scene("caret-keyboard-hidden")
+        button("fei.edit.done").tap()
+        wait("Done returns to the initial toolbar") { index.isHittable }
     }
 
     func testV7Board() throws {
@@ -645,6 +953,133 @@ final class InlineParagraphUITests: XCTestCase {
         wait("Removing newly added link restores initial content"){self.firstRow?.text == initial && self.firstRow?.runs.compactMap { $0.link } == initialLinks}
     }
 
+    func testFullPanelFollowsDocumentTap() throws {
+        try matchedOpen(river, bundled: true)
+        let photo = try seekObject("photo") { $0.kind.hasPrefix("Image") }
+        touch(photo, 65)
+        let adjust = button("fei.edit.image-adjust")
+        if !adjust.isHittable { touch(photo, 65) }
+        adjust.tap()
+        wait("Photo inspector is open") { self.button("fei.object.save").isHittable }
+        scene("follow-photo")
+        func visibleHeading() -> Row? {
+            probe?.blocks.first { $0.text == "河岸照片与随行资料" && $0.rect[1] > 65 && $0.rect[1]+$0.rect[3] < surface.frame.height-18 }
+        }
+        if visibleHeading() == nil { _ = try seekObject("photo heading") { $0.text == "河岸照片与随行资料" } }
+        let heading = try XCTUnwrap(visibleHeading())
+        scene("follow-before-paragraph-tap")
+        touch(heading, 78)
+        print("FOLLOW_TAP", heading.rect, surface.frame, app.buttons.matching(NSPredicate(format:"identifier IN %@",["fei.format.done","fei.object.save","fei.table.done"])).allElementsBoundByIndex.map { $0.identifier }, String(describing: probe?.selection))
+        scene("follow-after-paragraph-tap")
+        wait("One tap changes the inspector to paragraph formatting") { self.button("fei.format.done").isHittable }
+        XCTAssertFalse(keyboard.isHittable)
+        scene("follow-paragraph")
+        _ = try seekObject("body table") { $0.kind.hasPrefix("Table(") && $0.rect[1]+$0.rect[3] < self.surface.frame.height-25 }
+        let grid = try XCTUnwrap((m3["tables"] as? [[String:Any]])?.first?["rect"] as? [CGFloat])
+        pointInSurface(grid[0]+min(grid[2]-12,210), grid[1]+grid[3]*0.5).tap()
+        let rowScope = app.segmentedControls.buttons["行"].firstMatch
+        wait("The tapped cell owns the table inspector") { rowScope.isHittable }
+        XCTAssertFalse(keyboard.isHittable)
+        scene("follow-table")
+        let target = try seekObject("same photo") { $0.kind.hasPrefix("Image") }
+        touch(target, 65)
+        wait("One tap returns directly to photo properties") { self.button("fei.object.save").isHittable }
+        XCTAssertFalse(keyboard.isHittable)
+        scene("follow-back-to-photo")
+    }
+
+    func testVideoPreviewAction() throws {
+        try matchedOpen(river, bundled: true)
+        let row = try seekObject("video") { $0.kind.hasPrefix("File(") && $0.kind.contains("video-15s") }
+        touch(row, min(56,row.rect[2]/3))
+        let more = button("fei.edit.object-tools")
+        if !button("fei.object.save").isHittable { more.tap() }
+        let preview = button("fei.object.preview-original")
+        wait("Preview action available"){ preview.isHittable }
+        for axis in ["宽", "高"] {
+            let label = app.staticTexts[axis].firstMatch
+            let field = app.textFields[axis + "度"].firstMatch
+            XCTAssertTrue(label.isHittable && field.isHittable, axis)
+            XCTAssertGreaterThanOrEqual(label.frame.width, 12, axis)
+            XCTAssertLessThanOrEqual(label.frame.maxX + 1, field.frame.minX, axis)
+        }
+        scene("video-preview-action")
+        preview.tap()
+        let done = button("fei.file.done")
+        wait("The original video opens in the system viewer"){ done.isHittable }
+        scene("video-system-preview")
+        done.tap()
+    }
+
+    func testIdleDockRestoresAfterRelaunch() throws {
+        try matchedOpen(river, bundled: true)
+        let grip = button("fei.edit.move-toolbar")
+        let folded = button("fei.edit.expand-toolbar")
+        if folded.isHittable { folded.tap() }
+        grip.tap()
+        wait("One dock before the first body tap") {
+            grip.isHittable && self.button("fei.edit.quick-checklist").isHittable && !self.keyboard.isHittable
+        }
+        XCTAssertFalse(button("fei.new.editor").exists)
+        scene("idle-document")
+        let target = app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: surface.frame.maxX - 16, dy: surface.frame.midY))
+        grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.15, thenDragTo: target)
+        wait("Idle dock folds on the right") { folded.isHittable }
+        let resting = folded.frame
+        scene("idle-docked")
+        app.terminate()
+        app.launch()
+        if !folded.isHittable {
+            let note = list.cells.containing(.staticText, identifier: river).firstMatch
+            if note.waitForExistence(timeout: 8) && note.isHittable { note.tap() }
+        }
+        wait("Reopened document restores the folded grip without a keyboard") {
+            folded.isHittable && !self.keyboard.isHittable && self.m3["qa_title"] as? String == self.river
+        }
+        XCTAssertEqual(folded.frame.midX, resting.midX, accuracy: 3)
+        XCTAssertEqual(folded.frame.midY, resting.midY, accuracy: 3)
+        scene("idle-reopened")
+        folded.tap()
+        grip.tap()
+        button("fei.edit.insert").tap()
+        wait("Insert commands use the same dock") { self.button("fei.edit.insert-back").isHittable }
+        button("fei.edit.insert-back").tap()
+        button("fei.edit.keyboard").tap()
+        wait("Dock follows typing") { self.keyboard.isHittable && self.button("fei.edit.styles").isHittable }
+    }
+
+    func testIdleFloatingPositionRestores() throws {
+        try matchedOpen(river, bundled: true)
+        let grip = button("fei.edit.move-toolbar")
+        let folded = button("fei.edit.expand-toolbar")
+        if folded.isHittable { folded.tap() }
+        grip.tap()
+        let origin = grip.frame
+        let destination = app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: origin.midX, dy: surface.frame.midY))
+        grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.15, thenDragTo: destination)
+        wait("Toolbar floats above the resting bottom edge") {
+            grip.isHittable && grip.frame.midY < origin.midY - 40
+        }
+        let resting = grip.frame
+        app.terminate()
+        app.launch()
+        if !grip.isHittable {
+            let note = list.cells.containing(.staticText, identifier: river).firstMatch
+            if note.waitForExistence(timeout: 8) && note.isHittable { note.tap() }
+        }
+        wait("Floating toolbar reopens before a body tap") {
+            grip.isHittable && !self.keyboard.isHittable && self.m3["qa_title"] as? String == self.river
+        }
+        XCTAssertEqual(grip.frame.midX, resting.midX, accuracy: 3)
+        XCTAssertEqual(grip.frame.midY, resting.midY, accuracy: 3)
+        scene("idle-floating-restored")
+        grip.tap()
+    }
+
     func testV9DockAndSelect() throws {
         try reviewOpen()
         try focusFirstRiver()
@@ -696,5 +1131,26 @@ final class InlineParagraphUITests: XCTestCase {
         wait("Moved tab reopens at the new edge") { grip.isHittable }
         grip.tap()
         wait("Reset returns the bar above the keyboard") { grip.isHittable && grip.frame.midY > y }
+    }
+}
+
+
+extension XCUIApplication {
+    func observeDocumentOutline() {
+        launchEnvironment["FEI_QA_M3_PROBE"] = "1"
+        launchEnvironment["FEI_LIVE_CLOUD_PROBE"] = "1"
+    }
+
+    var documentOutlineState: [String:Any] {
+        guard let raw = otherElements["fei.qa.editor-state"].firstMatch.value as? String else { return [:] }
+        return (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String:Any] ?? [:]
+    }
+
+    func tapDocumentOutline(row: Int? = nil) throws {
+        let bounds = try XCTUnwrap(documentOutlineState["outlineRect"] as? [CGFloat])
+        let origin = otherElements["fei.qa.editor-state"].firstMatch.frame.origin
+        let x = row == nil ? 22 : 90
+        let y = row.map { 44 + $0 * 44 + 18 } ?? 22
+        coordinate(withNormalizedOffset:.zero).withOffset(CGVector(dx:origin.x+bounds[0]+CGFloat(x),dy:origin.y+bounds[1]+CGFloat(y))).tap()
     }
 }

@@ -1,6 +1,6 @@
 //! Native format controls use the desktop editor's operations and palettes.
 use super::{core::{BlockSel, Selection}, table_ops::CellSel, view::{Editor, Mark}};
-use crate::{model::{Align, BlockKind, BlockId, ColorName, Marks}, settings::tr, theme};
+use crate::{model::{Align, BlockKind, ColorName, Marks}, settings::tr, theme};
 use gpui::*;
 use serde_json::{Value,json};
 use std::sync::atomic::{AtomicU64,Ordering};
@@ -123,12 +123,9 @@ impl Editor {
             group("text-highlights",tr("文字背景色","Text highlight"),true,palette(&format!("{prefix}highlight:"),&theme::BG_COLORS,bg.as_ref().map(|v|theme::bg_canon(&v.0)),theme::bg_color)),
         ];
         if !nested {
-            let mut writing = vec![control("copy-markdown",tr("复制为 Markdown","Copy as Markdown"),false),
-                control("paste-plain",tr("粘贴为纯文本","Paste as plain text"),false),
-                control("space-document",tr("整理本文中西文空格","Space CJK and Latin text in this document"),false)];
-            if !self.markdown { writing.push(control("last-color",tr("应用上次颜色","Apply last colors"),false)); }
-            sections.push(group("writing",tr("更多文字操作","More text actions"),true,writing));
-            sections[0]["actions"].as_array_mut().unwrap().push(submenu("writing-menu",tr("更多文字操作","More text actions"),"writing"));
+            if !self.markdown {
+                sections[0]["actions"].as_array_mut().unwrap().push(control("last-color",tr("应用上次颜色","Apply last colors"),false));
+            }
             for (key,title,enabled) in [("indent",tr("增加缩进","Indent"),self.core.selected_blocks().iter().any(|id|self.core.can_indent(*id))),
                 ("outdent",tr("减少缩进","Outdent"),self.core.selected_blocks().iter().any(|id|self.core.can_outdent(*id)))] {
                 let mut action = control(key,title,false); action["enabled"] = json!(enabled);
@@ -184,7 +181,7 @@ impl Editor {
         let stamp = SelectionStamp::capture(self,"format");
         let target = if self.core.sel.anchor == self.core.sel.head {
             tr("当前插入点","Insertion point").to_string()
-        } else { self.core.selected_text().lines().next().unwrap_or("").chars().take(40).collect() };
+        } else { tr("已选文字","Selected text").to_string() };
         let request = json!({"serial":stamp.serial,"namespace":"format","command":"format-action","title":tr("文字与段落","Text and paragraph"),
             "done":tr("完成","Done"),"context":target,"resume":tr("继续输入","Continue typing"),"initial":initial.filter(|s|matches!(*s,"blocks"|"writing") || !self.markdown && matches!(*s,"text-colors"|"text-highlights")),"sections":self.native_format_sections("",false)});
         self.format_menu = Some(stamp);
@@ -197,9 +194,6 @@ impl Editor {
         if !stamp.matches(self,serial,"format") || self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { self.invalidate_table_controls(); return; }
         if name == "link" { self.link_from_selection(window,cx); return; }
         match name {
-            "copy-markdown" => self.copy_markdown(cx),
-            "paste-plain" => { crate::gpui_compat::focus(window,&self.focus,cx); self.paste(true,window,cx); }
-            "space-document" => self.space_document_text(window,cx),
             "last-color" if !self.markdown => {
                 let (text,background) = self.last_color.clone();
                 self.apply_color(Some(text),Some(background),window,cx);
@@ -208,31 +202,6 @@ impl Editor {
             _ => {}
         }
         self.present_format_controls(None,cx);
-    }
-
-    pub(crate) fn present_outline_controls(&mut self, _cx: &mut Context<Self>) {
-        self.table_menu = None;
-        let stamp = SelectionStamp::capture(self,"outline");
-        let mut actions: Vec<_> = super::catalogue::entries(&self.core.doc).into_iter().map(|entry| {
-            let mut item = control(&entry.id.0.to_string(),&entry.text,Some(entry.id) == self.cat_active);
-            item["depth"] = json!(entry.level.saturating_sub(1));
-            item
-        }).collect();
-        if actions.is_empty() { actions.push(control(&super::core::TITLE.0.to_string(),&crate::settings::display_title(&self.core.doc.title.text),true)); }
-        let request = json!({"serial":stamp.serial,"namespace":"outline","command":"outline-action","title":tr("文档目录","Outline"),"done":tr("完成","Done"),
-            "context":"","sections":[group("outline",tr("标题","Headings"),false,actions)]});
-        self.format_menu = Some(stamp);
-        self.dismiss_touch_menu();
-        show_format_request(&request);
-    }
-
-    pub(crate) fn mobile_outline_action(&mut self, serial: u64, name: &str, cx: &mut Context<Self>) {
-        let Some(stamp) = self.format_menu.take() else { return };
-        let id = name.parse::<u64>().ok().map(BlockId);
-        let Some(id) = id.filter(|id| *id == super::core::TITLE || super::catalogue::entries(&self.core.doc).iter().any(|entry|entry.id == *id)) else { self.invalidate_table_controls(); return };
-        if !stamp.matches(self,serial,"outline") { self.invalidate_table_controls(); return; }
-        self.invalidate_table_controls();
-        self.jump_to_heading(id,cx);
     }
 }
 

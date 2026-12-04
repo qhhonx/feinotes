@@ -1494,5 +1494,5 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("{n} 个隐藏字段", "{n|one:# champ masqué|other:# champs masqués}"),
     ("符合以下{}条件", "Remplir {} conditions suivantes"),
     ("文档大纲", "Plan du document"),
-    ("在正文左侧显示标题目录。", "Affiche les titres à côté du texte."),
+    ("在宽窗口打开文档时，恢复展开的目录。", "Rétablir le sommaire déplié à l’ouverture d’un document dans une fenêtre large."),
 ];

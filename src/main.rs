@@ -54,6 +54,8 @@ mod board;
 #[global_allocator]
 static ALLOC: big_alloc::Alloc = big_alloc::Alloc;
 mod shared_store;
+#[cfg(all(feature = "editor-panel-example", any(target_os = "ios", target_os = "macos")))]
+mod editor_example;
 mod quick_note;
 mod assets;
 mod changelog;

@@ -785,15 +785,17 @@ fn crop_display(g: &Geo, container: f32) -> (f32, f32) {
 }
 
 pub(super) fn resize_outline(radius: f32, active: bool, hover: Hsla) -> Div {
-    let d = div().absolute().inset_0().rounded(px(radius));
+    let d = div().absolute().inset_0().rounded(px(if active { 0. } else { radius }));
     if active { d.border_2().border_color(Theme::primary()) } else { d.border_1().border_color(hover) }
 }
 
 /// The grip's direction on each axis: left/top = -1, right/bottom = 1.
 pub(super) fn resize_handles(
-    id: BlockId, active: bool, horizontal_only: bool, cx: &mut Context<Editor>,
+    id: BlockId, active: bool, horizontal_only: bool, radius: f32, cx: &mut Context<Editor>,
     start: impl Fn(&mut Editor, (i8, i8), CursorStyle, Point<Pixels>, &mut Window, &mut Context<Editor>) + Copy + 'static,
 ) -> Vec<Stateful<Div>> {
+    let stroke_center = if active { 1. } else { 0.5 };
+    let inset = if active { stroke_center } else { stroke_center + (radius - stroke_center).max(0.) * (1. - std::f32::consts::FRAC_1_SQRT_2) };
     let corners = [("tl", -1, -1), ("tr", 1, -1), ("bl", -1, 1), ("br", 1, 1)];
     corners.into_iter().map(|(key, x, y)| {
         let cursor = if horizontal_only { CursorStyle::ResizeLeftRight }
@@ -803,8 +805,8 @@ pub(super) fn resize_handles(
             .id(SharedString::from(format!("img-handle-{key}-{}", id.0)))
             .absolute()
             .size(px(20.))
-            .map(|d| if x < 0 { d.left(px(-9.)) } else { d.right(px(-9.)) })
-            .map(|d| if y < 0 { d.top(px(-9.)) } else { d.bottom(px(-9.)) })
+            .map(|d| if x < 0 { d.left(px(inset - 10.)) } else { d.right(px(inset - 10.)) })
+            .map(|d| if y < 0 { d.top(px(inset - 10.)) } else { d.bottom(px(inset - 10.)) })
             .flex()
             .items_center()
             .justify_center()
@@ -988,7 +990,7 @@ impl R<'_> {
         let handles_available = true;
         let handles = (ok && can_edit && !cropping && (active || hovered && !cfg!(target_os = "ios"))
             && handles_available).then(|| {
-            resize_handles(id, active, false, cx, move |e, (x, _), cursor, p, window, cx| e.start_resize(id, x < 0, cursor, p.x, window, cx))
+            resize_handles(id, active, false, radius, cx, move |e, (x, _), cursor, p, window, cx| e.start_resize(id, x < 0, cursor, p.x, window, cx))
         });
         let overlay = cropping.then(|| ui.crop.as_ref().map(|c| self.crop_overlay(c, bw, bh, cx))).flatten();
         let boxes = ui.boxes.clone();
@@ -1744,6 +1746,11 @@ impl Editor {
     #[cfg(target_os = "ios")]
     fn open_lightbox(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
         if !self.read_only && crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { self.open_native_image(id,window,cx); return; }
+        self.preview_mobile_image(id,cx);
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(super) fn preview_mobile_image(&mut self, id: BlockId, _cx: &mut Context<Self>) {
         if let Some(BlockKind::Image { src,caption,.. }) = self.core.kind_of(id) && let Some(path) = self.img.local(src)
             && let (Ok(path),Ok(title)) = (std::ffi::CString::new(path.to_string_lossy().as_bytes()),std::ffi::CString::new(caption.as_deref().unwrap_or(crate::settings::tr("图片","Image")))) {
             unsafe extern "C" { fn fei_ios_preview_named_file(path: *const std::ffi::c_char,title: *const std::ffi::c_char); }
@@ -2914,6 +2921,25 @@ impl Editor {
                 Some(("retry",_))=>if let Some(BlockKind::Image { src,.. }) = self.core.kind_of(block) && (src.starts_with("http://") || src.starts_with("https://")) { let src = src.clone(); self.retry_image(&src,cx); },
                 Some(("crop",_))=>self.start_crop(block,window,cx),
                 Some(("reset",_))=>self.reset_crop(block,cx),
+                Some(("crop-rect", value)) => {
+                    if let Ok(rect) = serde_json::from_str::<[f32; 4]>(value)
+                        && (rect == FULL || valid_crop(Some(rect)).is_some())
+                        && let Some(crop) = self.img.crop.as_mut().filter(|crop|crop.id == block)
+                    {
+                        crop.rect = rect;
+                        cx.notify();
+                    }
+                }
+                Some(("reset-size", _)) => {
+                    if matches!(self.core.kind_of(block), Some(BlockKind::Image { width, height, .. }) if width.is_some() || height.is_some()) {
+                        self.core.checkpoint(EditKind::Other);
+                        if let Some(BlockKind::Image { width, height, .. }) = self.core.block_mut(block).map(|b| &mut b.kind) {
+                            *width = None;
+                            *height = None;
+                        }
+                        self.changed_preserving_viewport(window, cx);
+                    }
+                }
                 Some(("crop-start",value))=>{
                     #[derive(serde::Deserialize)] struct Start { hx:i8,hy:i8,x:f32,y:f32 }
                     if let Some(p) = serde_json::from_str::<Start>(value).ok().filter(|p|(-1..=1).contains(&p.hx) && (-1..=1).contains(&p.hy) && p.x.is_finite() && p.y.is_finite()) && let Some((g,container)) = self.image_geo(block) {

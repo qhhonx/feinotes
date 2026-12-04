@@ -384,6 +384,7 @@ fn confirmation_matches(workspace: &crate::app::Workspace, serial: Option<u64>, 
 struct NavigationEnvelope<'a> { revision: u64, #[serde(flatten)] state: &'a NavigationState }
 
 unsafe extern "C" {
+    pub(crate) fn fei_ios_compact_catalogue() -> bool;
     pub(crate) fn fei_ios_is_phone() -> bool;
     pub(crate) fn fei_ios_supports_workspace_browser() -> bool;
 }
@@ -560,7 +561,7 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
         ("undo",tr("撤销","Undo")),("redo",tr("重做","Redo")),
         ("format-text",tr("文字样式","Text style")),("format-block",tr("段落类型","Block type")),("format-more",tr("完整格式","All formatting")),("block-actions",tr("块操作","Block actions")),
         ("append-row",tr("在下方插入行","Insert row below")),("append-column",tr("在右侧插入列","Insert column right")),
-        ("edit-board",tr("编辑画板","Edit board")),("copy-code",tr("复制代码","Copy code")),("wrap-code",tr("自动换行","Wrap lines")),("fold-code",tr("折叠代码","Fold code")),("expand-code",tr("展开代码","Expand code")),("export-file",tr("导出附件","Export attachment")),("open-preview",tr("打开附件预览","Open attachment preview")),
+        ("objects-index",tr("文内索引","Document index")),("edit-board",tr("编辑画板","Edit board")),("copy-code",tr("复制代码","Copy code")),("wrap-code",tr("自动换行","Wrap lines")),("fold-code",tr("折叠代码","Fold code")),("expand-code",tr("展开代码","Expand code")),("export-file",tr("导出附件","Export attachment")),("open-preview",tr("打开附件预览","Open attachment preview")),
         ("open-linked-page",tr("打开链接","Open link")),("timer-minutes",tr("%d 分钟","%d min")),("edit-link",tr("编辑链接文字与地址","Edit link text and URL")),
         ("photo",tr("照片","Photos")),("attachment",tr("附件","Attachment")),("image-adjust",tr("调整图片","Adjust image")),("image-crop",tr("裁剪","Crop")),("select-current-block",tr("选择整块","Select block")),("object-tools",tr("对象设置","Object settings")),
         ("select-blocks",tr("选择整块","Select blocks")),
@@ -779,7 +780,7 @@ fn refresh_navigation(force: bool) {
 }
 
 #[derive(serde::Deserialize)]
-struct NativeCommand { scope:Option<String>, action: String, value: Option<String>, id: Option<String>, selection_serial: Option<u64> }
+struct NativeCommand { point:Option<[f32;2]>, scope:Option<String>, action: String, value: Option<String>, id: Option<String>, selection_serial: Option<u64> }
 
 /// Query the rendered document hitbox at a UIKit scroll gesture's starting point.
 #[unsafe(no_mangle)]
@@ -1017,9 +1018,6 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                                 _=>{}
                             }
                         }
-                        "objects-menu" => {
-                            if let Some(editor) = &workspace.editor { editor.update(cx,|ed,cx|ed.present_object_list(cx)); }
-                        }
                         "object-open" => {
                             if let (Some(serial),Some(name),Some(editor)) = (command.selection_serial,command.value.as_deref(),workspace.editor.as_ref()) {
                                 editor.update(cx,|ed,cx|ed.mobile_object_open(serial,name,window,cx));
@@ -1054,19 +1052,18 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                                 editor.update(cx,|ed,cx| ed.mobile_link_command(serial,&command.action,command.value.as_deref(),window,cx));
                             }
                         }
-                        "outline-menu" => {
-                            if let Some(editor) = &workspace.editor { editor.update(cx,|ed,cx| ed.present_outline_controls(cx)); }
-                        }
-                        "outline-action" => {
-                            if let (Some(serial),Some(name),Some(editor)) = (command.selection_serial,command.value.as_deref(),workspace.editor.as_ref()) {
-                                editor.update(cx,|ed,cx| ed.mobile_outline_action(serial,name,cx));
-                            }
-                        }
                         "mobile-choose-slash" if workspace.view == crate::app::View::Doc && workspace.history.is_none()
                             && !workspace.library_switching && workspace.confirm.is_none() && id == workspace.current
                             && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => {
                             if let (Some(token),Some(editor)) = (command.value.as_deref(),workspace.editor.as_ref()) {
                                 editor.update(cx,|ed,cx| ed.mobile_choose_slash(token,window,cx));
+                            }
+                        }
+                        "panel-body-tap" if workspace.view == crate::app::View::Doc && workspace.history.is_none()
+                            && !workspace.library_switching && workspace.confirm.is_none() && id == workspace.current
+                            && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => {
+                            if let (Some([x,y]),Some(editor)) = (command.point,workspace.editor.as_ref()) {
+                                editor.update(cx,|ed,cx| ed.retarget_native_panel(point(px(x),px(y)),window,cx));
                             }
                         }
                         "inline-format-action" if workspace.view == crate::app::View::Doc && workspace.history.is_none()
@@ -1461,13 +1458,17 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                                 if command.value.as_deref() == Some("board-close") { editor.update(cx, |ed, cx| ed.close_mobile_board(window,cx)); }
                                 return;
                             }
-                            if command.value.as_deref() != Some("done")
+                            if !matches!(command.value.as_deref(),Some("done" | "objects-index"))
                                 && workspace.editor.as_ref().is_none_or(|ed| ed.read(cx).read_only) { return; }
                             match command.value.as_deref() {
+                                Some("hide-keyboard") => ffi::gpui_ios_hide_keyboard(ffi::gpui_ios_get_window()),
                                 Some("done") => {
                                     if let Some(editor) = &workspace.editor { editor.update(cx,|ed,cx|{ ed.cancel_background_composition(cx); ed.finish_mobile_block_picking(cx); ed.core.clear_block_sel(); ed.hover = None; ed.dismiss_mobile_format(cx); }); }
                                     workspace.flush(cx);
                                     ffi::gpui_ios_hide_keyboard(ffi::gpui_ios_get_window());
+                                }
+                                Some("objects-index") if workspace.history.is_none() => {
+                                    if let Some(editor) = &workspace.editor { editor.update(cx,|ed,cx|ed.present_object_list(cx)); }
                                 }
                                 Some("edit") => workspace.set_mode(false,window,cx),
                                 Some("quick-checklist" | "quick-insert") if crate::cloud_sync::shared::can_edit_in(workspace.store.root(),cx) => {

@@ -585,7 +585,7 @@ impl R<'_> {
             let generation = ed.core.generation;
             let original = f.preview;
             let dots = ((!cfg!(target_os = "ios") || active && (ed.menu.is_none() || properties_open)) && !ed.read_only && frame.resizable()).then(|| {
-                resize_handles(id, selected, frame.audio, cx, move |e, axes, cursor, from, window, cx| {
+                resize_handles(id, selected, frame.audio, radius, cx, move |e, axes, cursor, from, window, cx| {
                     e.start_file_resize(PreviewResize { id, generation, cursor, frame, draft: None, from, axes, original, align }, window, cx);
                 })
             });
@@ -769,7 +769,7 @@ impl R<'_> {
                     .w(px(w))
                     .rounded(px(radius))
                     .border_1()
-                    .border_color(border)
+                    .border_color(if active && frame.is_some() { gpui::transparent_black() } else { border })
                     .when(!themed_card, |d| d.shadow(theme::shadow_button()))
                     .cursor_pointer()
                     .when(menu_on, |d| d.child(ring().rounded(px(radius + 2.))))

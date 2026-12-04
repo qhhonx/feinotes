@@ -97,7 +97,7 @@ fn to_dark(c: Hsla) -> Hsla {
 }
 
 /// WCAG relative luminance of an opaque colour.
-fn luminance(c: Hsla) -> f32 {
+pub(crate) fn luminance(c: Hsla) -> f32 {
     let Rgba { r, g, b, .. } = Rgba::from(c);
     let ch = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
     0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)

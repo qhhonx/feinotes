@@ -308,6 +308,8 @@ pub struct Editor {
     pub(super) layout: super::catalogue::PageLayout,
     /// 文档目录 pinned open (per document).
     pub cat_pinned: bool,
+    #[cfg(target_os = "ios")]
+    pub(crate) cat_overlay_open: bool,
     /// Child pages of the open document (kept current by the workspace).
     pub sub_pages: Vec<SubPage>,
     pub(super) cat_entries: Rc<Vec<super::catalogue::CatEntry>>,
@@ -607,6 +609,8 @@ impl Editor {
             handoff_theme: None,
             layout: Default::default(),
             cat_pinned: false,
+            #[cfg(target_os = "ios")]
+            cat_overlay_open: false,
             sub_pages: vec![],
             cat_entries: Rc::default(),
             cat_generation: None,
@@ -1247,7 +1251,12 @@ impl Editor {
         let slash = self.slash.as_ref()?;
         let scope = format!("{}:{}:{}",slash.block.0,slash.trigger,self.slash_query());
         let items: Vec<_> = self.slash_results().into_iter().enumerate().map(|(rank, index)| {
-            serde_json::json!({"index":index, "title":crate::settings::text(menus::SLASH_ITEMS[index].label),
+            let item = &menus::SLASH_ITEMS[index];
+            let title = match item.kind {
+                menus::SlashKind::Heading(level) if crate::settings::lang() == crate::settings::Lang::Zh => format!("标题 {level}"),
+                _ => crate::settings::text(item.label).to_owned(),
+            };
+            serde_json::json!({"index":index, "title":title,
                 "selected":rank == slash.selected})
         }).collect();
         Some(serde_json::json!({"scope":scope, "items":items}))
@@ -2495,6 +2504,8 @@ impl Editor {
     }
 
     fn on_escape(&mut self, _: &k::Escape, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "ios")]
+        if self.cat_overlay_open { self.cat_overlay_open = false; cx.notify(); return; }
         if self.author_rail.close_detail() { return cx.notify(); }
         if !self.guard(window, cx) {
             return;

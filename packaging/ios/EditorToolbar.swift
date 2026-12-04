@@ -1,4 +1,5 @@
 import UIKit
+import SwiftUI
 import UIKit.UIGestureRecognizerSubclass
 
 enum FeiEditorToolsPresentation {
@@ -25,24 +26,11 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
         }.withRenderingMode(.alwaysTemplate)
     }
 
-    private static let gripIcon: UIImage = {
-        let size = CGSize(width: 12, height: 18)
-        return UIGraphicsImageRenderer(size: size).image { _ in
-            UIColor.black.setFill()
-            for x in [1, 7] {
-                for y in [2, 8, 14] {
-                    UIBezierPath(ovalIn: CGRect(x: x, y: y, width: 3, height: 3)).fill()
-                }
-            }
-        }.withRenderingMode(.alwaysTemplate)
-    }()
-
     static let preferredHeight: CGFloat = 52
     private weak var coordinator: FeiNavigationCoordinator?
     private var state: FeiNavigationState?
     private var mode: String?
     private var topTools = false
-    private var showingCompose = false
     let componentBar = UIToolbar()
     private(set) var hasComponentRow = false
     var onComponentRowChanged: (() -> Void)?
@@ -61,31 +49,11 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
     private(set) var inlineFormatMode: FeiNavigationState.InlineFormat.Mode?
     private var inlineFormatItems: [UIBarButtonItem] = []
     private(set) var navigationItems: [UIBarButtonItem] = []
-    private let phoneEditingGlass = UIVisualEffectView()
-    private let phoneEditingScroll = EditingScrollView()
-    private let phoneEditingStack = UIStackView()
-    private let moveGrip = UIButton(type:.system)
-    private let commandClip = UIView()
-    private let commandRow = UIView()
-    private var dockAnimator: UIViewPropertyAnimator?
-    private var interruptedWidth: CGFloat?
-    private var naturalStripWidth: CGFloat = 260
-    private let gripWidth: CGFloat = 24
-    private let commandInset: CGFloat = 19
-    private let foldedSize: CGFloat = 36
-    private var dragOrigin: CGPoint?
-    private var dragCenter: CGPoint?
-    private var preferredCenter: CGPoint? = {
-        guard let xy = UserDefaults.standard.array(forKey:"editor.toolbar.center") as? [Double],xy.count == 2 else { return nil }
-        return CGPoint(x:xy[0],y:xy[1])
-    }()
-    private var dockEdge = UserDefaults.standard.string(forKey:"editor.toolbar.side")
-    private var isFolded = UserDefaults.standard.bool(forKey:"editor.toolbar.folded")
-    private let fixedLeading = UIStackView()
-    private let fixedTrailing = UIStackView()
+    private let dockPosition = DockPosition(preferenceKey: "fei.editor.commandDock.position")
+    private var dockHost: UIHostingController<ApprovedQuickBar>?
+    private var dockItems: [UIBarButtonItem] = []
+    private let symbols = NSMapTable<UIBarButtonItem, NSString>.weakToStrongObjects()
     private var phoneEditingCommands: EditingCommands?
-    private var phoneEditingButtons: [(item: UIBarButtonItem, button: UIButton)] = []
-    private var phoneFormatIcon: (pointSize: CGFloat, image: UIImage)?
 
     private struct EditingCommands {
         let checklist, table, slash, block, styles, insert, undo, keyboard: UIBarButtonItem
@@ -123,31 +91,6 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
 
     // UIPanGestureRecognizer can consume the first few samples before it begins,
     // especially at the split-view boundary. Keep the original finger position.
-    private final class ToolbarPan: UIPanGestureRecognizer {
-        private var startInWindow: CGPoint?
-        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-            if startInWindow == nil { startInWindow = touches.first?.location(in: view?.window) }
-            super.touchesBegan(touches, with: event)
-        }
-        override func reset() {
-            super.reset()
-            startInWindow = nil
-        }
-        func movement(in area: UIView) -> CGPoint {
-            guard let startInWindow, let window = area.window else { return translation(in: area) }
-            let start = area.convert(startInWindow, from: window)
-            let current = location(in: area)
-            return CGPoint(x: current.x - start.x, y: current.y - start.y)
-        }
-    }
-
-    private final class EditingScrollView: UIScrollView {
-        override func touchesShouldCancel(in view: UIView) -> Bool {
-            if view is UIButton { return true }
-            return super.touchesShouldCancel(in: view)
-        }
-    }
-
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -164,6 +107,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
     private func spacer() -> UIBarButtonItem { UIBarButtonItem(barButtonSystemItem: .flexibleSpace,target: nil,action: nil) }
     private func button(_ symbol:String,_ key:String,_ id:String,_ selector:Selector) -> UIBarButtonItem {
         let item = UIBarButtonItem(image: symbol == "textformat.size" ? Self.formatIcon : UIImage(systemName: symbol),style: .plain,target: self,action: selector)
+        symbols.setObject(symbol as NSString, forKey:item)
         item.accessibilityLabel = labels[key] ?? key
         item.accessibilityIdentifier = "fei.edit."+id
         return item
@@ -222,7 +166,6 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
     override func layoutSubviews() {
         super.layoutSubviews()
         placeFloatingBar()
-        updateScrollCue()
         if let state,needsComponentRow(state) != hasComponentRow { update(state,coordinator: coordinator,typing: typing,presentation: presentation) }
     }
     func update(_ next: FeiNavigationState,coordinator: FeiNavigationCoordinator?,typing: Bool,presentation: FeiEditorToolsPresentation) {
@@ -235,7 +178,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
         self.typing = typing
         let presentationChanged = self.presentation != presentation
         self.presentation = presentation
-        if state?.context_object != next.context_object || state?.table_active != next.table_active || state?.image_target != next.image_target || inlineFormatScope != next.editor_scope || next.kind != "note" || !next.can_edit || next.block_range != nil || next.find_active || next.board_open || next.conflict_review || next.inline_format == nil && !next.composing_text {
+        if targetChanged || inlineFormatScope != next.editor_scope || next.kind != "note" || !next.can_edit || next.block_range != nil || next.find_active || next.board_open || next.conflict_review || next.inline_format == nil && !next.composing_text {
             inlineFormatScope = nil
         }
         if insertScope != next.editor_scope || !next.can_edit || next.kind != "note" || next.block_range != nil || next.find_active || next.board_open {
@@ -247,7 +190,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
         inlineFormatMode = nextInlineMode
         let compact = presentation == .compact
         let topTools = presentation == .navigation
-        if compact && phoneEditingGlass.superview == nil { installPhoneEditingStrip() }
+
         let palette = next.theme ?? .system
         tintColor = .label
         let appearance = UIToolbarAppearance()
@@ -270,11 +213,9 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
         let blockTools = next.can_edit && (!compact || nextMode == "editing" || next.block_selected)
         let labelsChanged = labels != next.labels
         if labelsChanged { phoneEditingCommands = nil }
-        let showCompose = compact && next.kind == "note" && next.current != nil && next.can_create && !typing
         if scopeChanged || slashChanged || selectedTextChanged || targetChanged || inlineToolsChanged || presentationChanged || mode != nextMode || labelsChanged || hasComponentRow != stacked || editingAllowed != next.can_edit || showsBlockActions != blockTools ||
-            self.topTools != topTools || showingCompose != showCompose || next.block_range != nil && rangeChanged {
+            self.topTools != topTools || next.block_range != nil && rangeChanged {
             self.topTools = topTools
-            showingCompose = showCompose
             let rowChanged = hasComponentRow != stacked
             hasComponentRow = stacked
             editingAllowed = next.can_edit
@@ -303,21 +244,23 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                 navigationItems.append(button("slash.circle","slash","slash",#selector(slashCommand)))
                 navigationItems += [button("textformat.size","format-text","styles",#selector(stylesCommand)),button("plus","insert","insert",#selector(insertCommand))]
                 if next.existing_link == true { navigationItems.insert(contentsOf:existingLinkActions(),at:0) }
+                if nextMode == "idle" { navigationItems += [objectIndexButton(),findButton()] }
                 if blockTools { navigationItems.append(button("square.stack","block-actions","block-actions",#selector(blockActions))) }
                 if topTools && typing { navigationItems.append(keyboardButton) }
             }
-            let compose = showCompose ? makeComposeItem() : nil
             if let slash = next.slash_row, next.can_edit && !next.busy {
                 let showSymbols = slash.scope.split(separator:":",maxSplits:2,omittingEmptySubsequences:false).last?.isEmpty == true
                 let actions = slash.items.map { option in
                     let item = slashItem(option.title,key:String(option.index),scope:slash.scope,selected:option.selected && !showSymbols)
                     if showSymbols, let symbol = Self.slashSymbol(for:option.title) {
+                        symbols.setObject(symbol as NSString,forKey:item)
                         item.image = UIImage(systemName:symbol)
                         item.title = nil
                     }
                     return item
                 }
                 let back = slashItem(labels["back"] ?? "返回",key:"cancel",scope:slash.scope,selected:false)
+                symbols.setObject("chevron.backward",forKey:back)
                 back.image = UIImage(systemName:"chevron.backward")
                 back.title = nil
                 let items = [back] + actions + [undoItem(),keyboardButton]
@@ -325,11 +268,6 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                 setPhoneEditingItems(items)
                 if topTools {
                     navigationItems = [navigationCandidateStrip([back] + actions),keyboardButton]
-                }
-                if slashChanged, let active = slash.items.first(where: \.selected),
-                   let button = phoneEditingButtons.first(where:{ $0.item.accessibilityIdentifier == "fei.edit.slash."+String(active.index) })?.button {
-                    phoneEditingStack.layoutIfNeeded()
-                    phoneEditingScroll.scrollRectToVisible(button.convert(button.bounds,to: phoneEditingScroll),animated:false)
                 }
             } else if insertScope != nil {
                 let back = button("chevron.backward","back","insert-back",#selector(insertCommand))
@@ -389,12 +327,21 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                             let item = UIBarButtonItem(image:UIImage(systemName:icon),primaryAction:UIAction { [weak self] _ in
                                 self?.objectAction("object-shortcut",key+"|"+target)
                             })
+                            symbols.setObject(icon as NSString, forKey:item)
                             item.accessibilityIdentifier = "fei.edit."+key
                             item.isSelected = selected
                             item.accessibilityLabel = labels[key == "fold-code" && selected ? "expand-code" : key]
                             row.append(item)
                         }
-                        if target.hasPrefix("board:") { row.append(button("ellipsis","block-actions","block-range-more",#selector(rangePanel))) }
+                        if target.hasPrefix("board:") {
+                            let more = UIBarButtonItem(image: UIImage(systemName:"ellipsis"), primaryAction: UIAction { [weak self] _ in
+                                self?.objectAction("object-shortcut","block-actions|"+target)
+                            })
+                            symbols.setObject("ellipsis",forKey:more)
+                            more.accessibilityLabel = labels["block-actions"]
+                            more.accessibilityIdentifier = "fei.edit.block-range-more"
+                            row.append(more)
+                        }
                         else { row.append(button("ellipsis","object-tools","object-tools",#selector(adjustObject))) }
                     }
                 }
@@ -438,6 +385,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                                       current.inline_format?.mode == .text && !current.composing_text else { return }
                                 coordinator?.send("inline-format-action",value:key,id:current.current,scope:current.editor_scope)
                             })
+                            symbols.setObject(symbol as NSString, forKey:item)
                             item.accessibilityIdentifier="fei.edit.quick."+key
                             item.accessibilityLabel=labels[key]
                             return item
@@ -459,6 +407,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                             let symbols = ["columns":"rectangle.split.2x1","callout":"lightbulb","quote":"text.quote","database":"tablecells","subpages":"list.bullet.rectangle","divider":"minus"]
                             let item = UIBarButtonItem(image:UIImage(systemName:symbols[key] ?? "square.dashed"),primaryAction:UIAction { [weak self] _ in self?.objectAction("context-object",target) })
                             item.accessibilityLabel=coordinator?.localized("容器设置","Container settings")
+                            self.symbols.setObject((symbols[key] ?? "square.dashed") as NSString,forKey:item)
                             item.accessibilityIdentifier="fei.edit.container"
                             actions.insert(item,at:1)
                         }
@@ -474,28 +423,20 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
             } else if topTools {
                 setItems(nil,animated: false)
             } else {
-                if nextMode == "read-only" {
-                    items = compose.map { [$0,spacer()] }
-                    if let compose { commandButtons = [compose] }
+                if nextMode == "read-only" || nextMode == "locked" && next.current != nil && !next.busy && !next.conflict_review {
+                    let browsing = [objectIndexButton(),findButton()]
+                    commandButtons = browsing
+                    if compact { setItems(nil,animated:false); setPhoneEditingItems(browsing) }
+                    else { items = browsing }
                 } else if nextMode == "idle" {
                     let checklist = button("checklist","todo","quick-checklist",#selector(quickChecklist))
-                    let insert = button("plus","insert","quick-insert",#selector(quickInsert))
-                    var list: [UIBarButtonItem] = []
-                    if let compose { list += [compose,spacer()] }
-                    list += [checklist,insert]
-                    if blockTools { list.append(block) }
-                    list.append(spacer())
-                    commandButtons = [checklist,insert]
-                    if compact && next.can_edit {
-                        let undo = undoItem()
-                        list.append(undo); commandButtons.append(undo)
-                    }
-                    if next.can_edit {
-                        let keyboard = button("keyboard","keyboard","mode",#selector(keyboardCommand))
-                        list.append(keyboard); commandButtons.append(keyboard)
-                    }
-                    if let compose { commandButtons.append(compose) }
-                    items = list
+                    let insert = button("plus","insert","insert",#selector(insertCommand))
+                    let commands = [checklist,insert,objectIndexButton(),findButton(),undoItem(),keyboardButton]
+                    commandButtons = commands
+                    if compact {
+                        setItems(nil,animated:false)
+                        setPhoneEditingItems(commands)
+                    } else { items = commands }
                 } else {
                     let status = UILabel()
                     status.font = .preferredFont(forTextStyle: .subheadline)
@@ -507,12 +448,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                     status.text = labels["not-editable"]
                     status.accessibilityIdentifier = "fei.editor.read-only"
                     let message = [spacer(),UIBarButtonItem(customView: status),spacer()]
-                    if let compose {
-                        let balance = UIBarButtonItem(barButtonSystemItem: .fixedSpace,target: nil,action: nil)
-                        balance.width = compose.width
-                        items = [compose] + message + [balance]
-                        commandButtons = [compose]
-                    } else { items = message }
+                    items = message
                 }
             }
             if rowChanged { onComponentRowChanged?() }
@@ -545,9 +481,8 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                 item.tintColor = item.isSelected ? palette.accentColor : .label
             }
         }
-        if phoneEditingGlass.superview != nil {
-            updatePhoneEditingStrip(visible: compact && (nextMode == "editing" || nextMode == "block-range" || insertScope != nil || inlineFormatMode != nil || next.slash_row != nil || next.can_edit && !next.busy && (next.context_object != nil || next.image_target != nil || next.table_active)))
-            if inlineToolsChanged || targetChanged || scopeChanged { phoneEditingScroll.setContentOffset(.zero,animated: false) }
+        if dockHost != nil {
+            updatePhoneEditingStrip(visible: compact && (nextMode == "read-only" || nextMode == "locked" && next.current != nil && !next.busy && !next.conflict_review || nextMode == "editing" || nextMode == "idle" || nextMode == "block-range" || insertScope != nil || inlineFormatMode != nil || next.slash_row != nil || next.can_edit && !next.busy && (next.context_object != nil || next.image_target != nil || next.table_active)))
         }
     }
     private func rangeItems(_ range: FeiNavigationState.BlockRange,busy: Bool,topTools: Bool) -> [UIBarButtonItem] {
@@ -575,382 +510,82 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
         return [hint,up,down,more] + (topTools ? [] : [undoItem()]) + [done]
     }
 
-    private func makeComposeItem() -> UIBarButtonItem {
-        let action = UIAction(title: labels["new"] ?? "") { [weak self] _ in
-            self?.coordinator?.composeFromEditor()
-        }
-        let item = UIBarButtonItem(systemItem: .compose,primaryAction: action)
-        item.width = 44
-        item.accessibilityLabel = action.title
-        item.accessibilityIdentifier = "fei.new.editor"
-        return item
+    private func setPhoneEditingItems(_ items: [UIBarButtonItem]) {
+        dockItems = items
+        refreshDock()
     }
 
-    private func installPhoneEditingStrip() {
-        let glass = phoneEditingGlass
-        let scroll = phoneEditingScroll
-        let stack = phoneEditingStack
-        if #available(iOS 26.0,*) {
-            let effect = UIGlassEffect()
-            effect.isInteractive = true
-            glass.effect = effect
-            glass.cornerConfiguration = .capsule()
-            glass.contentView.tintColor = .label
-        } else {
-            glass.effect = UIBlurEffect(style: .systemChromeMaterial)
-            glass.clipsToBounds = true
-            glass.layer.cornerRadius = 24
-            glass.layer.cornerCurve = .continuous
-        }
-        glass.isHidden = true
-        scroll.contentInsetAdjustmentBehavior = .never
-        scroll.delaysContentTouches = false
-        scroll.isDirectionalLockEnabled = true
-        scroll.delegate = self
-        scroll.decelerationRate = .fast
-        scroll.showsVerticalScrollIndicator = false
-        scroll.accessibilityIdentifier = "fei.editor.editing-actions"
-        scroll.showsHorizontalScrollIndicator = false
-        stack.distribution = .fill
-        for view in [scroll,stack,fixedLeading,fixedTrailing] { view.translatesAutoresizingMaskIntoConstraints = false }
-        addSubview(glass)
-        moveGrip.setImage(Self.gripIcon,for:.normal)
-        moveGrip.tintColor = .secondaryLabel
-        moveGrip.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            if self.isFolded {
-                self.isFolded = false
-                self.saveDock()
-                self.settleDock()
-            } else {
-                self.restoreBottomDock()
-            }
-        }, for: .touchUpInside)
-        moveGrip.addGestureRecognizer(ToolbarPan(target: self, action: #selector(moveToolbar(_:))))
-        commandClip.clipsToBounds = true
-        glass.contentView.addSubview(commandClip)
-        commandClip.addSubview(commandRow)
-        [scroll, fixedLeading, fixedTrailing].forEach { commandRow.addSubview($0) }
-        glass.contentView.addSubview(moveGrip)
-        scroll.addSubview(stack)
-
-        // Empty pinned groups must collapse instead of taking the scrolling viewport.
-        for group in [fixedLeading, fixedTrailing] {
-            let emptyWidth = group.widthAnchor.constraint(equalToConstant:0)
-            emptyWidth.priority = .defaultLow
-            emptyWidth.isActive = true
-        }
-        NSLayoutConstraint.activate([
-            fixedLeading.leadingAnchor.constraint(equalTo: commandRow.leadingAnchor),
-            fixedLeading.centerYAnchor.constraint(equalTo: commandRow.centerYAnchor),
-            fixedTrailing.trailingAnchor.constraint(equalTo: commandRow.trailingAnchor, constant: -4),
-            fixedTrailing.centerYAnchor.constraint(equalTo: commandRow.centerYAnchor),
-            scroll.leadingAnchor.constraint(equalTo: fixedLeading.trailingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: fixedTrailing.leadingAnchor),
-            scroll.topAnchor.constraint(equalTo: commandRow.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: commandRow.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor,constant: -6),
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
-        ])
-    }
-    private func saveDock() {
-        let defaults = UserDefaults.standard
-        if let p = preferredCenter { defaults.set([Double(p.x),Double(p.y)],forKey:"editor.toolbar.center") }
-        else { defaults.removeObject(forKey:"editor.toolbar.center") }
-        defaults.set(dockEdge,forKey:"editor.toolbar.side")
-        defaults.set(isFolded,forKey:"editor.toolbar.folded")
-    }
-    private func restoreBottomDock() {
-        preferredCenter = nil; dockEdge = nil; isFolded = false
-        saveDock(); settleDock()
-    }
-
-    private func settleDock(velocity: CGPoint = .zero) {
-        dockAnimator?.stopAnimation(false)
-        dockAnimator?.finishAnimation(at: .current)
-        dockAnimator = nil
-        guard !UIAccessibility.isReduceMotionEnabled, window != nil,
-              let geometry = dockGeometry() else {
-            UIView.performWithoutAnimation { placeFloatingBar() }
-            return
-        }
-        let delta = CGVector(dx: geometry.frame.midX - phoneEditingGlass.frame.midX,
-                             dy: geometry.offsetY - (superview?.transform.ty ?? 0))
-        func normalized(_ speed: CGFloat, _ distance: CGFloat) -> CGFloat {
-            guard abs(distance) > 1 else { return 0 }
-            return min(4, max(-4, speed / distance))
-        }
-        let initial = CGVector(dx: normalized(velocity.x, delta.dx), dy: normalized(velocity.y, delta.dy))
-        let timing = UISpringTimingParameters(mass: 1, stiffness: 460, damping: 2 * sqrt(460),
-                                              initialVelocity: initial)
-        let animator = UIViewPropertyAnimator(duration: 0, timingParameters: timing)
-        animator.addAnimations { self.placeFloatingBar() }
-        animator.addCompletion { [weak self, weak animator] _ in
-            if self?.dockAnimator === animator { self?.dockAnimator = nil }
-        }
-        dockAnimator = animator
-        animator.startAnimation()
-    }
-
-    @objc private func moveToolbar(_ gesture: ToolbarPan) {
-        guard let area = superview?.superview else { return }
-        let frame = area.safeAreaLayoutGuide.layoutFrame
-        guard frame.width > 0,frame.height > 0 else { return }
-        switch gesture.state {
-        case .began:
-            if let animator = dockAnimator {
-                animator.stopAnimation(false)
-                animator.finishAnimation(at: .current)
-                interruptedWidth = phoneEditingGlass.bounds.width
-            }
-            dragOrigin = phoneEditingGlass.convert(CGPoint(x: phoneEditingGlass.bounds.midX,
-                                                          y: phoneEditingGlass.bounds.midY), to: area)
-            dragCenter = dragOrigin
-        case .changed, .ended:
-            guard let origin = dragOrigin else { return }
-            let delta = gesture.movement(in: area)
-            let p = CGPoint(x:origin.x+delta.x,y:origin.y+delta.y)
-            dragCenter = p
-            if gesture.state == .ended {
-                preferredCenter = CGPoint(x:min(1,max(0,(p.x-frame.minX)/frame.width)),y:min(1,max(0,(p.y-frame.minY)/frame.height)))
-                // The grip is on the leading side. Magnetize the moving bar's edge
-                // before clamping its center, and only on an outward drag.
-                let halfWidth = phoneEditingGlass.bounds.width / 2
-                if isFolded {
-                    dockEdge = p.x < frame.midX ? "left" : "right"
-                } else if delta.x >= 16 && p.x + halfWidth >= frame.maxX - 18 {
-                    dockEdge = "right"
-                } else if delta.x <= -16 && p.x - halfWidth <= frame.minX + 18 {
-                    dockEdge = "left"
-                } else {
-                    dockEdge = nil
+    private func refreshDock() {
+        let fixed = ["full-format","all-inserts","table-tools","object-tools","image-adjust","block-range-more","undo","keyboard","block-range-done"]
+        let leading = inlineFormatMode != nil ? "styles" : insertScope != nil ? "insert-back" : state?.slash_row != nil ? "slash.cancel" : nil
+        var row: (leading:[QuickCommand], middle:[QuickCommand], trailing:[QuickCommand]) = ([],[],[])
+        for item in dockItems {
+            guard let id=item.accessibilityIdentifier else { continue }
+            let key=String(id.dropFirst("fei.edit.".count))
+            var symbol=symbols.object(forKey:item) as String?
+            if key == "undo" { symbol="arrow.uturn.backward" }
+            if key == "keyboard" { symbol=keyboardVisible ? "keyboard.chevron.compact.down":"keyboard" }
+            let aa=key=="styles" && inlineFormatMode==nil
+            if aa { symbol=nil }
+            let status=(item.customView as? UILabel)?.text
+            let title=aa ? "Aa" : item.title ?? status ?? item.accessibilityLabel ?? key
+            let markKey=key.split(separator:".").last.map(String.init) ?? key
+            let toggle=key.hasPrefix("paragraph.") || key.hasPrefix("text-style.") || key.hasPrefix("quick.") || key.hasPrefix("timer-") || ["wrap-code","fold-code"].contains(key)
+            let command=QuickCommand(id,title,symbol,enabled:item.isEnabled && status == nil && (key != "undo" || state?.can_undo == true),
+                selected:toggle ? item.isSelected:nil,mixed:toggle && state?.inline_format?.mixed?.contains(markKey)==true,
+                redo:key=="undo" ? { [weak self] in self?.send("redo") }:nil) {
+                guard item.isEnabled else { return }
+                if let action=item.primaryAction {
+                    let control=UIControl()
+                    control.addAction(action,for:.primaryActionTriggered)
+                    control.sendActions(for:.primaryActionTriggered)
+                } else if let selector=item.action {
+                    UIApplication.shared.sendAction(selector,to:item.target,from:item,for:nil)
                 }
-                isFolded = dockEdge != nil
-                dragOrigin = nil
-                dragCenter = nil
-                interruptedWidth = nil
-                saveDock()
-                settleDock(velocity: gesture.velocity(in: area))
-                return
             }
-        case .cancelled, .failed:
-            interruptedWidth = nil
-            dragOrigin = nil
-            dragCenter = nil
-            settleDock()
-            return
-        default: break
+            if key==leading {row.leading.append(command)}
+            else if fixed.contains(key) {row.trailing.append(command)}
+            else {row.middle.append(command)}
+        }
+        let content=ApprovedQuickBar(row:row,dockPosition:dockPosition,libraryAccent:Color(uiColor:(state?.theme ?? .system).accentColor))
+        if let dockHost { dockHost.rootView=content }
+        else {
+            let host=UIHostingController(rootView:content)
+            host.safeAreaRegions=[]
+            host.view.backgroundColor = .clear
+            host.view.isHidden=true
+            addSubview(host.view)
+            dockHost=host
         }
         placeFloatingBar()
     }
-    private func dockGeometry() -> (frame: CGRect, offsetY: CGFloat, expandedWidth: CGFloat)? {
-        guard let container = superview, let area = container.superview, bounds.width > 0 else { return nil }
-        let safe = area.safeAreaLayoutGuide.layoutFrame
-        let column = convert(bounds, to: area).intersection(CGRect(x: safe.minX, y: -100000,
-                                                                   width: safe.width, height: 200000))
-        let margin: CGFloat = bounds.width >= 414 ? 20 : 12
-        let expanded = min(naturalStripWidth, column.width - 2 * margin)
-        guard expanded > foldedSize else { return nil }
-        let width = interruptedWidth ?? (isFolded ? foldedSize : expanded)
-        let progress = max(0, min(1, (width - foldedSize) / (expanded - foldedSize)))
-        let height = foldedSize + progress * (48 - foldedSize)
-        let half = width / 2
-        let preferred = preferredCenter.map { CGPoint(x: safe.minX + $0.x * safe.width,
-                                                       y: safe.minY + $0.y * safe.height) }
-        let position = dragCenter ?? preferred
-        let baseY = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: area).y - container.transform.ty
-        let keyboard = area.keyboardLayoutGuide.layoutFrame
-        let top = safe.minY + 26
-        let bottom = max(top, min(safe.maxY, keyboard.isEmpty ? safe.maxY : keyboard.minY) - 26)
-        let y = position.map { min(bottom, max(top, $0.y)) } ?? baseY
-        let left = column.minX + half + 4
-        let right = max(left, column.maxX - half - 4)
-        var x = position?.x ?? (column.width < 520 ? column.midX : column.maxX - half - margin)
-        if dragCenter == nil, let dockEdge { x = dockEdge == "left" ? left : right }
-        x = min(right, max(left, x))
-        let localX = convert(CGPoint(x: x, y: y), from: area).x
-        return (CGRect(x: localX - half, y: bounds.midY - height / 2, width: width, height: height),
-                y - baseY, expanded)
-    }
+
+    var showsCommandDock: Bool { dockHost?.view.isHidden == false }
 
     func placeFloatingBar() {
-        guard let container = superview else { return }
-        guard !phoneEditingGlass.isHidden, !container.isHidden, state?.kind == "note" else {
-            container.transform = .identity
-            return
-        }
-        guard let geometry = dockGeometry() else { return }
-        let frame = geometry.frame
-        container.transform = CGAffineTransform(translationX: 0, y: geometry.offsetY)
-        phoneEditingGlass.frame = frame
-        if #unavailable(iOS 26.0) { phoneEditingGlass.layer.cornerRadius = frame.height / 2 }
-        // One capsule reveals or clips a full-size command row. Its handle and
-        // its material stay in the view hierarchy throughout the gesture.
-        let inset = isFolded ? foldedSize : commandInset
-        commandClip.frame = CGRect(x: inset, y: (frame.height - 48) / 2,
-                                   width: max(0, frame.width - inset), height: 48)
-        commandRow.frame = CGRect(x: 0, y: 0, width: geometry.expandedWidth - commandInset, height: 48)
-        commandClip.accessibilityElementsHidden = isFolded
-        commandClip.isUserInteractionEnabled = !isFolded
-        let gripCenter = isFolded ? foldedSize / 2 : 14
-        let width = isFolded ? 44 : gripWidth
-        moveGrip.frame = CGRect(x: gripCenter - width / 2, y: frame.height / 2 - 22, width: width, height: 44)
-        moveGrip.accessibilityIdentifier = isFolded ? "fei.edit.expand-toolbar" : "fei.edit.move-toolbar"
-        moveGrip.accessibilityLabel = isFolded ? coordinator?.localized("展开工具栏", "Expand toolbar")
-                                               : coordinator?.localized("移动工具栏", "Move toolbar")
-        moveGrip.accessibilityHint = isFolded ? coordinator?.localized("轻点展开，拖动可移动或换边", "Tap to expand, drag to reposition or switch sides")
-                                              : coordinator?.localized("拖动以移动，轻点恢复底部跟随", "Drag to move, tap to dock above the keyboard")
+        guard let host=dockHost,let area=superview?.superview, bounds.width>0 else {return}
+        let top=convert(area.safeAreaLayoutGuide.layoutFrame,from:area).minY
+        host.view.frame=CGRect(x:0,y:top,width:bounds.width,height:max(52,bounds.maxY-top))
+        bringSubviewToFront(host.view)
     }
 
-    private func isGripTouch(_ point: CGPoint, from view: UIView) -> Bool {
-        // Test the on-screen handle even when the spring is still settling.
-        let source = view.layer.presentation() ?? view.layer
-        let grip = moveGrip.layer.presentation() ?? moveGrip.layer
-        let hit = grip.bounds.inset(by: UIEdgeInsets(top: 0, left: -max(0, 44 - grip.bounds.width), bottom: 0, right: 0))
-        return hit.contains(grip.convert(point, from: source))
+    private func updatePhoneEditingStrip(visible:Bool) {
+        dockHost?.view.isHidden = !visible
+        if visible {refreshDock()}
     }
 
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        if !isHidden, !phoneEditingGlass.isHidden, isGripTouch(point, from: self) { return moveGrip }
-        return super.hitTest(point, with: event)
+    override func hitTest(_ point:CGPoint,with event:UIEvent?) -> UIView? {
+        if showsCommandDock {return dockPosition.commandHit(point,from:self,event:event)}
+        return super.hitTest(point,with:event)
     }
 
-    func acceptsDockTouch(_ point: CGPoint, from container: UIView) -> Bool {
-        if phoneEditingGlass.isHidden || isGripTouch(point, from: container) { return true }
-        return phoneEditingGlass.bounds.contains(phoneEditingGlass.convert(point, from: container))
-    }
-    private let overflowMask = CAGradientLayer()
-    private func updateScrollCue() {
-        let scroll = phoneEditingScroll
-        let overflow = scroll.contentSize.width-scroll.bounds.width
-        guard overflow > 2,scroll.bounds.width > 0 else { scroll.layer.mask = nil; return }
-        let transparent = UIColor.clear.cgColor, opaque = UIColor.black.cgColor
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        overflowMask.frame = scroll.bounds
-        overflowMask.startPoint = CGPoint(x:0,y:0.5); overflowMask.endPoint = CGPoint(x:1,y:0.5)
-        let ratio = min(0.12,12/scroll.bounds.width)
-        overflowMask.locations = [0,NSNumber(value:Double(ratio)),NSNumber(value:Double(1-ratio)),1]
-        overflowMask.colors = [scroll.contentOffset.x > 1 ? transparent : opaque,opaque,opaque,scroll.contentOffset.x < overflow-1 ? transparent : opaque]
-        scroll.layer.mask = overflowMask
-        CATransaction.commit()
-    }
-    func scrollViewDidScroll(_ scrollView:UIScrollView) {
-        if scrollView === phoneEditingScroll { updateScrollCue() }
-    }
-    func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
-                                   targetContentOffset: UnsafeMutablePointer<CGPoint>) {
-        guard scrollView === phoneEditingScroll else { return }
-        let last = max(0,scrollView.contentSize.width - scrollView.bounds.width)
-        let desired = min(last,max(0,targetContentOffset.pointee.x))
-        let stops = phoneEditingStack.arrangedSubviews.map { min(last,max(0,$0.frame.minX)) } + [last]
-        targetContentOffset.pointee.x = stops.min { abs($0-desired) < abs($1-desired) } ?? 0
+    func acceptsDockTouch(_ point:CGPoint,from container:UIView)->Bool {
+        dockPosition.commandHit(point,from:container,event:nil) != nil
     }
 
-    private func updatePhoneEditingStrip(visible: Bool) {
-        guard phoneEditingGlass.isHidden == visible else {
-            if visible { refreshPhoneEditingItems() }
-            return
-        }
-        // The keyboard guide animates the toolbar itself. Commit local geometry without
-        // interpolating the glass, scroll offset or button layout inside that animation.
-        UIView.performWithoutAnimation {
-            if visible {
-                refreshPhoneEditingItems()
-                if bounds.width > 0 { layoutIfNeeded() }
-                phoneEditingScroll.setContentOffset(.zero,animated: false)
-            }
-            phoneEditingGlass.isHidden = !visible
-            placeFloatingBar()
-        }
-    }
-    private func setPhoneEditingItems(_ items: [UIBarButtonItem]) {
-        phoneEditingScroll.setContentOffset(.zero,animated:false)
-        [phoneEditingStack,fixedLeading,fixedTrailing].forEach { $0.arrangedSubviews.forEach { $0.removeFromSuperview() } }
-        let fixedIDs = ["fei.edit.full-format","fei.edit.all-inserts","fei.edit.table-tools","fei.edit.object-tools","fei.edit.image-adjust",
-                        "fei.edit.block-range-more","fei.edit.undo","fei.edit.keyboard","fei.edit.block-range-done"]
-        let scrolling = items.filter { !fixedIDs.contains($0.accessibilityIdentifier ?? "") }
-        let leadingID: String?
-        if inlineFormatMode != nil { leadingID = "fei.edit.styles" }
-        else if insertScope != nil { leadingID = "fei.edit.insert-back" }
-        else if state?.slash_row != nil { leadingID = "fei.edit.slash.cancel" }
-        else { leadingID = nil }
-        let fixed = fixedIDs.compactMap { key in items.first { $0.accessibilityIdentifier == key } }
-        phoneEditingButtons = (scrolling + fixed).map { item in
-            let control = EditingButton(frame:.zero)
-            control.setTitleColor(.label,for:.normal)
-            control.setTitleColor(.tertiaryLabel,for:.disabled)
-            control.tintAdjustmentMode = .automatic
-            control.accessibilityIdentifier = item.accessibilityIdentifier
-            control.menu = item.menu
-            control.setImage(item.image,for: .normal)
-            if let title = item.title {
-                control.setTitle(title,for: .normal)
-                control.titleLabel?.font = .preferredFont(forTextStyle: .body)
-                control.titleLabel?.adjustsFontForContentSizeCategory = true
-                control.titleLabel?.adjustsFontSizeToFitWidth = true
-            }
-            if let action = item.primaryAction { control.addAction(action,for: .primaryActionTriggered) }
-            else if let action = item.action { control.addTarget(item.target,action: action,for: .primaryActionTriggered) }
-            let id = item.accessibilityIdentifier
-            if let label = item.customView as? UILabel {
-                control.setTitle(label.text,for:.normal)
-                control.titleLabel?.font = .preferredFont(forTextStyle:.footnote)
-                control.isUserInteractionEnabled = false
-                item.accessibilityLabel = label.text
-            }
-            let slot = id != nil && id == leadingID ? fixedLeading : fixedIDs.contains(id ?? "") ? fixedTrailing : phoneEditingStack
-            slot.addArrangedSubview(control)
-            control.setContentCompressionResistancePriority(.required,for:.horizontal)
-            if slot === phoneEditingStack {
-                control.widthAnchor.constraint(equalToConstant: max(44, ceil(control.intrinsicContentSize.width) + 12)).isActive = true
-            } else {
-                NSLayoutConstraint.activate([control.widthAnchor.constraint(equalToConstant:44),control.heightAnchor.constraint(equalToConstant:44)])
-            }
-            return (item,control)
-        }
-        updatePhoneEditingSize()
-    }
-    private func updatePhoneEditingSize() {
-        guard !phoneEditingButtons.isEmpty else { return }
-        let metrics = UIFontMetrics(forTextStyle: .body)
-
-        let pointSize = min(28,max(21,metrics.scaledValue(for: 21,compatibleWith: traitCollection)))
-        let scrollingButtons = phoneEditingButtons.filter { $0.button.superview === phoneEditingStack }
-        // Leading grip, trailing scroll inset and trailing glass margin.
-        // Only long rows hit the available editor-column width and scroll.
-        let natural = scrollingButtons.reduce(commandInset + 6 + 4) { $0 + max(44,ceil($1.button.intrinsicContentSize.width) + 12) }
-        naturalStripWidth = natural + CGFloat(phoneEditingButtons.count-scrollingButtons.count)*44
-        setNeedsLayout()
-        let symbols = UIImage.SymbolConfiguration(pointSize: pointSize,weight: .regular)
-        if phoneFormatIcon?.pointSize != pointSize {
-            phoneFormatIcon = (pointSize, Self.formatIcon(scale: pointSize / 21))
-        }
-        phoneEditingButtons.forEach { $0.button.setPreferredSymbolConfiguration(symbols,forImageIn: .normal) }
-        refreshPhoneEditingItems()
-    }
-    private func refreshPhoneEditingItems() {
-        for (item,control) in phoneEditingButtons {
-            control.accessibilityLabel = item.accessibilityLabel
-            control.isEnabled = item.isEnabled
-            control.tintColor = item.isEnabled ? (item.isSelected ? (state?.theme ?? .system).accentColor : .label) : .tertiaryLabel
-            control.setTitleColor(control.tintColor,for:.normal)
-            let parts = (item.accessibilityIdentifier ?? "").split(separator:".")
-            let mark = parts.count >= 4 && ["quick","text-style"].contains(String(parts[2])) ? String(parts[3]) : nil
-            let mixed = mark.map { state?.inline_format?.mixed?.contains($0) == true } == true
-            control.accessibilityValue = mixed ? coordinator?.localized("混合","Mixed") : nil
-            (control as? EditingButton)?.updatePlate(item.isSelected ? control.tintColor.withAlphaComponent(0.14) : mixed ? .secondarySystemFill : nil)
-            if item.isSelected { control.accessibilityTraits.insert(.selected) }
-            else { control.accessibilityTraits.remove(.selected) }
-            let image = item.accessibilityIdentifier == "fei.edit.styles" && inlineFormatMode == nil ? phoneFormatIcon?.image ?? item.image : item.image
-            if control.image(for: .normal) != image { control.setImage(image,for: .normal) }
-        }
-    }
     func refreshContentSize() {
         if let state { update(state,coordinator: coordinator,typing: typing,presentation: presentation) }
-        updatePhoneEditingSize()
+        if showsCommandDock { refreshDock() }
     }
     func updateKeyboardVisibility() {
         guard let parent = superview?.superview else { return }
@@ -961,7 +596,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
     private func updateKeyboardImage() {
         keyboardButton.image = UIImage(systemName: keyboardVisible ? "keyboard.chevron.compact.down" : "keyboard")
         keyboardButton.accessibilityLabel = labels[keyboardVisible ? "hide-keyboard" : "keyboard"]
-        if !phoneEditingGlass.isHidden { refreshPhoneEditingItems() }
+        if showsCommandDock { refreshDock() }
     }
     private func send(_ command:String) {
         guard let state,state.kind == "note",!state.busy else { return }
@@ -1017,6 +652,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
             mode = nil
             send(key)
         })
+        symbols.setObject(symbol as NSString,forKey:item)
         item.accessibilityIdentifier = "fei.edit."+key
         item.accessibilityLabel = labels[label] ?? (label == "link" ? (labels["undo"] == "撤销" ? "添加链接" : "Add link") : label)
         return item
@@ -1053,12 +689,19 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
         item.accessibilityIdentifier = "fei.edit.nav-candidates."+items.map { $0.accessibilityIdentifier ?? "" }.joined(separator:"-")
         return item
     }
+    private func findButton() -> UIBarButtonItem {
+        button("magnifyingglass","find","find",#selector(findDocument))
+    }
+    @objc private func findDocument() { coordinator?.openDocumentNavigation("find") }
+    private func objectIndexButton() -> UIBarButtonItem {
+        button("scope","objects-index","objects-index",#selector(openObjectIndex))
+    }
+    @objc private func openObjectIndex() { send("objects-index") }
     @objc private func rangePanel() { send("block-actions") }
     @objc private func slashCommand() { send("slash") }
     @objc private func listCommand() { send("todo") }
     @objc private func tableCommand() { send(state?.table_active == true ? "table-tools" : "table") }
     @objc private func quickChecklist() { send("quick-checklist") }
-    @objc private func quickInsert() { insertCommand() }
     private func setInlineFormatScope(_ scope: String?) {
         guard let state else { return }
         inlineFormatScope = scope
@@ -1079,7 +722,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
         } else { send("styles") }
     }
     @objc private func inlineFormatCommand(_ sender: Any) {
-        let item = (sender as? UIBarButtonItem) ?? phoneEditingButtons.first { $0.button === (sender as? UIButton) }?.item
+        let item = sender as? UIBarButtonItem
         guard let state,state.can_edit,!state.busy,inlineFormatScope == state.editor_scope,
               let id = item?.accessibilityIdentifier,let key = id.split(separator: ".").last else { return }
         coordinator?.send("inline-format-action",value: String(key),id: state.current,scope: state.editor_scope)
@@ -1117,6 +760,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
     }
     @objc private func keyboardCommand() {
         updateKeyboardVisibility()
-        send(keyboardVisible ? "done" : "keyboard")
+        EditorHost.active?.setKeyboardHiddenWhileEditing(keyboardVisible)
+        send(keyboardVisible ? "hide-keyboard" : "keyboard")
     }
 }

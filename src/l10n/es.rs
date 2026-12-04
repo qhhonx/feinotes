@@ -1477,5 +1477,5 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("{n} 个隐藏字段", "{n|one:# campo oculto|other:# campos ocultos}"),
     ("符合以下{}条件", "Cumplir {} condiciones siguientes"),
     ("文档大纲", "Esquema"),
-    ("在正文左侧显示标题目录。", "Muestra los títulos junto al texto."),
+    ("在宽窗口打开文档时，恢复展开的目录。", "Restaura el índice expandido al abrir documentos en ventanas anchas."),
 ];
