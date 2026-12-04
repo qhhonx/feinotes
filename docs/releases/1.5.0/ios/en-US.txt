@@ -1,0 +1,14 @@
+Data tables
+Create a standalone data table from the New menu. Edit records and fields, and browse them in different views.
+
+Document editing
+The toolbar follows the content you select. Work with images, video and attachments alongside the document. Try selecting different kinds of content in succession, then returning to the text to keep editing.
+
+Boards
+Use two fingers to pan and zoom. Drag the quick toolbar to dock it. When expanded temporarily, it collapses after five seconds of inactivity.
+
+Collaboration and sync
+Changes to data table fields, views, cell members and notes can merge independently, as can edits to different shapes on a board. Document icons, covers and regular table styles also sync separately. Changing a single cell in an embedded data table sends less repeated data.
+
+Feedback
+In Fei Notes, open Settings → About → Telegram Feedback Group. In TestFlight, select Fei Notes and choose Send Beta Feedback. You can attach a screenshot.
