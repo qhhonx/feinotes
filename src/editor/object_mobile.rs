@@ -234,9 +234,43 @@ impl Editor {
     }
 
     fn open_object_key(&mut self,name: &str,window: &mut Window,cx: &mut Context<Self>) {
+        self.show_object_key(name, true, window, cx);
+    }
+
+    /// A live inspector follows a tap on the page without first presenting the keyboard.
+    pub(crate) fn retarget_native_panel(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only || self.composing() || self.mobile_block_picking || !crate::cloud_sync::shared::can_edit_in(&self.library_root, cx) { return; }
+        let Some((mut pos, row_end)) = self.pos_at_row(position) else { return };
+        let atom = self.cache.borrow().get(&pos.block).and_then(|layout| layout.equation_at(position).or_else(|| layout.button_at(position)));
+        if let Some(offset) = atom { pos.offset = offset; }
+        self.dismiss_touch_menu();
+        self.core.clear_block_sel();
+        self.set_caret(pos, false);
+        self.caret_row_end = row_end.then_some((pos.block, pos.offset));
+        self.menu = None;
+        self.format_menu = None;
+        self.table_menu = None;
+        if self.core.cell_of(pos.block).is_some() {
+            self.present_table_controls(cx);
+        } else if matches!(self.core.kind_of(pos.block), Some(BlockKind::Image { .. })) {
+            self.open_native_image(pos.block, window, cx);
+        } else if let Some(key) = self.mobile_context_object() {
+            if key.starts_with("board:") { self.present_block_controls(pos.block, cx); }
+            else { self.show_object_key(&key, false, window, cx); }
+        } else if let Some((block, range)) = self.link_under(position) {
+            self.open_link_panel(block, range, false, window, cx);
+        } else if pos.block == super::core::TITLE || self.core.kind_of(pos.block).is_some_and(|kind| kind.has_text()) {
+            self.present_format_controls(None, cx);
+        } else {
+            self.present_block_controls(pos.block, cx);
+        }
+        cx.notify();
+    }
+
+    fn show_object_key(&mut self,name: &str,reveal: bool,window: &mut Window,cx: &mut Context<Self>) {
         let mut parts = name.split(':');
         let (Some(kind),Some(block),Some(offset)) = (parts.next(),parts.next().and_then(|v|v.parse::<u64>().ok()).map(BlockId),parts.next().and_then(|v|v.parse::<usize>().ok())) else { return };
-        self.reveal = Some((super::render::Reveal::Block(block),0));
+        if reveal { self.reveal = Some((super::render::Reveal::Block(block),0)); }
         self.format_menu = None;
         match kind {
             "code"=>self.open_native_code(block,false,cx),

@@ -57,7 +57,6 @@ final class FeiLinkForm: FeiObjectEditingPanel, UIAdaptivePresentationController
             let panel = editor?.editingPanel
             let controls = panel?.topViewController as? FeiEditorControls
             let restore = active?.restoreEditorInput ?? editor?.navigationCoordinator?.captureEditorInputReturn(force: controls?.returnsInput == true || EditorHost.handoffPanelReturn)
-            if let panel, controls != nil { editor?.removeEditingPanel(panel) }
             let present = {
                 guard generation == current else { return }
                 let controller = FeiLinkForm(request)

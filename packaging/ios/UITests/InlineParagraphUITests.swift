@@ -754,6 +754,41 @@ final class InlineParagraphUITests: XCTestCase {
         wait("Removing newly added link restores initial content"){self.firstRow?.text == initial && self.firstRow?.runs.compactMap { $0.link } == initialLinks}
     }
 
+    func testFullPanelFollowsDocumentTap() throws {
+        try matchedOpen(river, bundled: true)
+        let photo = try seekObject("photo") { $0.kind.hasPrefix("Image") }
+        touch(photo, 65)
+        let adjust = button("fei.edit.image-adjust")
+        if !adjust.isHittable { touch(photo, 65) }
+        adjust.tap()
+        wait("Photo inspector is open") { self.button("fei.object.save").isHittable }
+        scene("follow-photo")
+        func visibleHeading() -> Row? {
+            probe?.blocks.first { $0.text == "河岸照片与随行资料" && $0.rect[1] > 65 && $0.rect[1]+$0.rect[3] < surface.frame.height-18 }
+        }
+        if visibleHeading() == nil { _ = try seekObject("photo heading") { $0.text == "河岸照片与随行资料" } }
+        let heading = try XCTUnwrap(visibleHeading())
+        scene("follow-before-paragraph-tap")
+        touch(heading, 78)
+        print("FOLLOW_TAP", heading.rect, surface.frame, app.buttons.matching(NSPredicate(format:"identifier IN %@",["fei.format.done","fei.object.save","fei.table.done"])).allElementsBoundByIndex.map { $0.identifier }, String(describing: probe?.selection))
+        scene("follow-after-paragraph-tap")
+        wait("One tap changes the inspector to paragraph formatting") { self.button("fei.format.done").isHittable }
+        XCTAssertFalse(keyboard.isHittable)
+        scene("follow-paragraph")
+        _ = try seekObject("body table") { $0.kind.hasPrefix("Table(") && $0.rect[1]+$0.rect[3] < self.surface.frame.height-25 }
+        let grid = try XCTUnwrap((m3["tables"] as? [[String:Any]])?.first?["rect"] as? [CGFloat])
+        pointInSurface(grid[0]+min(grid[2]-12,210), grid[1]+grid[3]*0.5).tap()
+        let rowScope = app.segmentedControls.buttons["行"].firstMatch
+        wait("The tapped cell owns the table inspector") { rowScope.isHittable }
+        XCTAssertFalse(keyboard.isHittable)
+        scene("follow-table")
+        let target = try seekObject("same photo") { $0.kind.hasPrefix("Image") }
+        touch(target, 65)
+        wait("One tap returns directly to photo properties") { self.button("fei.object.save").isHittable }
+        XCTAssertFalse(keyboard.isHittable)
+        scene("follow-back-to-photo")
+    }
+
     func testVideoPreviewAction() throws {
         try matchedOpen(river, bundled: true)
         let row = try seekObject("video") { $0.kind.hasPrefix("File(") && $0.kind.contains("video-15s") }
@@ -762,6 +797,13 @@ final class InlineParagraphUITests: XCTestCase {
         if !button("fei.object.save").isHittable { more.tap() }
         let preview = button("fei.object.preview-original")
         wait("Preview action available"){ preview.isHittable }
+        for axis in ["宽", "高"] {
+            let label = app.staticTexts[axis].firstMatch
+            let field = app.textFields[axis + "度"].firstMatch
+            XCTAssertTrue(label.isHittable && field.isHittable, axis)
+            XCTAssertGreaterThanOrEqual(label.frame.width, 12, axis)
+            XCTAssertLessThanOrEqual(label.frame.maxX + 1, field.frame.minX, axis)
+        }
         scene("video-preview-action")
         preview.tap()
         let done = button("fei.file.done")

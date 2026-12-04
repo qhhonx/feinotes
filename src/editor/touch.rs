@@ -146,6 +146,9 @@ fn direct_control_at(p: Point<Pixels>) -> bool {
     table_at(p).is_some() || MEDIA_GRIPS.get().is_some_and(|grips| grips.iter().any(|b| b.size.width > px(0.) && b.size.height > px(0.) && b.contains(&p)))
 }
 
+#[unsafe(no_mangle)]
+extern "C" fn fei_ios_direct_control_at(x: f32, y: f32) -> bool { direct_control_at(point(px(x),px(y))) }
+
 #[cfg(feature = "mobile-qa")]
 pub(super) fn table_controls_probe() -> Vec<serde_json::Value> {
     TABLE_CONTROLS.with_borrow(|items| items.iter().map(|(TableControl(id, part), b)| serde_json::json!({

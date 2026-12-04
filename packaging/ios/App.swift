@@ -251,6 +251,19 @@ final class EditorHost: FeiRouteController {
     }
     func resumeFormatShortcuts() { editorToolbar.resumeFormatShortcuts() }
 
+    var followsBodySelection: Bool {
+        if let object = editingPanel?.topViewController as? FeiObjectForm { return object.followsBodySelection }
+        return editingPanel?.topViewController is FeiEditorControls
+    }
+
+    func selectPanelTarget(at point: CGPoint) {
+        guard followsBodySelection, let scope = editingPanelScope else { return }
+        let command: [String: Any] = ["action":"panel-body-tap","scope":scope,"point":[point.x,point.y]]
+        if let data = try? JSONSerialization.data(withJSONObject: command) {
+            String(decoding:data,as:UTF8.self).withCString { fei_ios_command($0) }
+        }
+    }
+
     private(set) var editingPanel: UINavigationController?
     private var editingPanelScope: String?
     private var panelHeightConstraint: NSLayoutConstraint?
@@ -277,12 +290,13 @@ final class EditorHost: FeiRouteController {
               route.navigationController?.topViewController === route,let state = toolbarState,
               state.kind == "note",!state.objectWorkspaceOpen,!state.conflict_review else { return false }
         let replacing = editingPanel != nil
-        removeEditingPanel()
+        removeEditingPanel(relayout: false)
         editingPanel = panel
         editingPanelScope = state.editor_scope
         suspendDocumentKeyboard()
         route.addChild(panel)
         panel.view.translatesAutoresizingMaskIntoConstraints = false
+        panel.view.backgroundColor = .systemBackground
         panel.view.accessibilityIdentifier = "fei.editor.panel"
         route.view.addSubview(panel.view)
         configureEditorLayout(in: route,frameView: frame)
@@ -336,13 +350,14 @@ final class EditorHost: FeiRouteController {
             completion()
         }
     }
-    func removeEditingPanel(_ panel: UINavigationController? = nil) {
+    func removeEditingPanel(_ panel: UINavigationController? = nil, relayout: Bool = true) {
         guard let current = editingPanel,panel == nil || current === panel else { return }
         editingPanel = nil
         editingPanelScope = nil
         current.willMove(toParent: nil)
         current.view.removeFromSuperview()
         current.removeFromParent()
+        guard relayout else { return }
         navigationCoordinator?.refreshInputControls()
         if let frame = editorView,let route = frame.controller.parent as? FeiRouteController {
             configureEditorLayout(in: route,frameView: frame)
@@ -553,7 +568,7 @@ final class EditorHost: FeiRouteController {
         editorOverlapsChrome = shouldOverlapChrome
         editorExtendsTop = shouldExtendTop
         let extendsBehindHomeIndicator = editorOverlapsChrome && UIDevice.current.userInterfaceIdiom == .phone
-        parent.view.keyboardLayoutGuide.usesBottomSafeArea = !extendsBehindHomeIndicator
+        parent.view.keyboardLayoutGuide.usesBottomSafeArea = editingPanel == nil && !extendsBehindHomeIndicator
         let top = editorExtendsTop ? parent.view.topAnchor : parent.view.safeAreaLayoutGuide.topAnchor
         frameConstraints = [frameView.topAnchor.constraint(equalTo: top),height,
             editorToolbarContainer.leadingAnchor.constraint(equalTo: parent.view.safeAreaLayoutGuide.leadingAnchor),
@@ -667,10 +682,6 @@ final class EditorHost: FeiRouteController {
 
     var panelCanUndo: Bool { toolbarState?.can_undo == true }
     func updateEditorToolbar(_ state: FeiNavigationState) {
-        if state.image_target != nil, !state.table_active,
-           let controls = editingPanel?.viewControllers.first as? FeiEditorControls, controls.handoffKind == 4 {
-            removeEditingPanel()
-        }
         if editingPanel != nil && (editingPanelScope != state.editor_scope || state.kind != "note" || state.find_active || state.objectWorkspaceOpen || state.conflict_review || toolbarState?.can_edit != state.can_edit) {
             removeEditingPanel()
         }
@@ -1084,7 +1095,7 @@ func feiIOSHandoffEditorReady(_ scope: UnsafePointer<CChar>) -> Bool {
 
 private let editorFrameLog = OSLog(subsystem: "app.feinotes",category: "EditorPerformance")
 
-private final class EditorFrameView: UIView {
+private final class EditorFrameView: UIView, UIGestureRecognizerDelegate {
     private let documentScroll: FeiDocumentScrollView
     let gpuiWindow: UnsafeMutableRawPointer
     let controller: UIViewController
@@ -1116,6 +1127,21 @@ private final class EditorFrameView: UIView {
         accessibilityIdentifier = "fei.editor.surface"
         metalLayer?.usesLegacyPhoneScroll = UIDevice.current.userInterfaceIdiom == .phone
         addSubview(documentScroll)
+        let tap = UITapGestureRecognizer(target:self, action:#selector(selectPanelTarget(_:)))
+        tap.delegate = self
+        tap.delaysTouchesBegan = true
+        controller.view.addGestureRecognizer(tap)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard EditorHost.active?.followsBodySelection == true else { return false }
+        let point = touch.location(in: controller.view)
+        return !fei_ios_direct_control_at(Float(point.x),Float(point.y))
+    }
+
+    @objc private func selectPanelTarget(_ tap: UITapGestureRecognizer) {
+        guard tap.state == .ended else { return }
+        EditorHost.active?.selectPanelTarget(at: tap.location(in:controller.view))
     }
 
     // UIKit resolves modified shortcuts before its text view inserts characters.

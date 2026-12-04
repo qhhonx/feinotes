@@ -10,6 +10,7 @@ class FeiObjectEditingPanel: UIViewController {
     var editingHeight:CGFloat {height + (viewIfLoaded?.safeAreaInsets.bottom ?? 0)}
     override func viewDidLoad() {
         super.viewDidLoad()
+        view.backgroundColor = .systemBackground
         let host = UIHostingController(rootView: ApprovedPanel(connection:connection))
         addChild(host)
         host.safeAreaRegions = []

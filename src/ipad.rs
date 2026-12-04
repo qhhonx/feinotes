@@ -779,7 +779,7 @@ fn refresh_navigation(force: bool) {
 }
 
 #[derive(serde::Deserialize)]
-struct NativeCommand { scope:Option<String>, action: String, value: Option<String>, id: Option<String>, selection_serial: Option<u64> }
+struct NativeCommand { point:Option<[f32;2]>, scope:Option<String>, action: String, value: Option<String>, id: Option<String>, selection_serial: Option<u64> }
 
 /// Query the rendered document hitbox at a UIKit scroll gesture's starting point.
 #[unsafe(no_mangle)]
@@ -1067,6 +1067,13 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                             && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => {
                             if let (Some(token),Some(editor)) = (command.value.as_deref(),workspace.editor.as_ref()) {
                                 editor.update(cx,|ed,cx| ed.mobile_choose_slash(token,window,cx));
+                            }
+                        }
+                        "panel-body-tap" if workspace.view == crate::app::View::Doc && workspace.history.is_none()
+                            && !workspace.library_switching && workspace.confirm.is_none() && id == workspace.current
+                            && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => {
+                            if let (Some([x,y]),Some(editor)) = (command.point,workspace.editor.as_ref()) {
+                                editor.update(cx,|ed,cx| ed.retarget_native_panel(point(px(x),px(y)),window,cx));
                             }
                         }
                         "inline-format-action" if workspace.view == crate::app::View::Doc && workspace.history.is_none()

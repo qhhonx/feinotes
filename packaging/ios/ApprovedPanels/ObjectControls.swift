@@ -198,7 +198,7 @@ extension ApprovedPanel {
     HStack(spacing: 4) {
       axisValue(label, key, dimensionBounds(key, bounds))
       axisSlider(label, key, dimensionBounds(key, bounds))
-    }.frame(minWidth: 144, maxWidth: .infinity)
+    }.frame(maxWidth: .infinity)
   }
   var resetSize: some View {
     icon("恢复尺寸", "arrow.counterclockwise") {

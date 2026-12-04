@@ -238,7 +238,7 @@ struct ApprovedPanel: View {
         if route == .structure { structureDeletion }
       }.padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: panelWidth)
         .frame(maxWidth: .infinity)
-        .background(.background).overlay(alignment: .top) { Divider() }
+        .background(Color(uiColor: .systemBackground)).overlay(alignment: .top) { Divider() }
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) {
           $0.size.height

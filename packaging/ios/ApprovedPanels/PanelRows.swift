@@ -81,7 +81,7 @@ extension ApprovedPanel {
     _ title: String, _ key: WritableKeyPath<PanelValues, Double>, _ bounds: ClosedRange<Double>
   ) -> some View {
     HStack(spacing: 5) {
-      FieldCaption(PanelStrings.text(title))
+      FieldCaption(PanelStrings.text(title)).fixedSize(horizontal: true, vertical: false)
       IntegerEntry(
         title: title + "度",
         value: Binding(

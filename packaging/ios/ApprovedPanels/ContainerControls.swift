@@ -43,7 +43,7 @@ extension ApprovedPanel {
       } else {
         HStack(spacing: 0) {
           icon("插入", "plus") { go(.insert) }.frame(maxWidth: .infinity)
-          icon("转换", "textformat") { go(.paragraph) }.frame(maxWidth: .infinity)
+          ElementAction(PanelStrings.text("转换"), .format) { go(.paragraph) }.frame(maxWidth: .infinity)
           icon("选择块", "square.dashed") {
             selectBlock()
           }.frame(maxWidth: .infinity)

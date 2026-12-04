@@ -27,6 +27,7 @@ final class FeiObjectForm: FeiObjectEditingPanel {
     }
     private static weak var active: FeiObjectForm?
     private static var generation: UInt64 = 0
+    var followsBodySelection: Bool { request.live }
     private var request: Request
     var inputReturn:(()->Void)?
     private var waiting=false
@@ -78,7 +79,6 @@ final class FeiObjectForm: FeiObjectEditingPanel {
             }
             let previousControls = EditorHost.active?.editingPanel?.topViewController as? FeiEditorControls
             let restore = active?.inputReturn ?? EditorHost.active?.navigationCoordinator?.captureEditorInputReturn(force:returnInput || previousControls?.returnsInput == true)
-            if let nav = active?.navigationController,nav === EditorHost.active?.editingPanel { EditorHost.active?.removeEditingPanel(nav) }
             guard let host = EditorHost.active?.navigationController?.topViewController else { return }
             host.view.endEditing(true)
             let present = {

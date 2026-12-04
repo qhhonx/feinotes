@@ -551,7 +551,7 @@ impl R<'_> {
             let generation = ed.core.generation;
             let original = f.preview;
             let dots = ((!cfg!(target_os = "ios") || active && (ed.menu.is_none() || properties_open)) && !ed.read_only && frame.resizable()).then(|| {
-                resize_handles(id, selected, frame.audio, cx, move |e, axes, cursor, from, window, cx| {
+                resize_handles(id, selected, frame.audio, radius, cx, move |e, axes, cursor, from, window, cx| {
                     e.start_file_resize(PreviewResize { id, generation, cursor, frame, draft: None, from, axes, original, align }, window, cx);
                 })
             });
