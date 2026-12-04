@@ -21,6 +21,8 @@ mod properties;
 pub mod style;
 mod tip;
 mod toolbar;
+mod touch;
+pub(crate) use touch::{TouchDock, TouchPanel};
 
 use super::BoardView;
 use gpui::prelude::FluentBuilder;
@@ -83,14 +85,16 @@ impl Render for ChromeView {
 }
 
 pub fn render(me: &BoardView, window: &mut Window, cx: &mut Context<BoardView>) -> impl IntoElement {
-    let panel = properties::render(me, window, cx);
+    #[cfg(all(target_os = "ios", feature = "mobile-qa"))]
+    me.qa_controls.borrow_mut().clear();
+    let panel = if me.touch_layout { None } else { properties::render(me, window, cx) };
+    if !me.touch_layout && panel.is_none() && matches!(pop(cx), Some(Pop::Stroke | Pop::Background | Pop::StartArrowhead | Pop::EndArrowhead | Pop::Font)) { set_pop(None, cx); }
     let narrow_board = cfg!(target_family = "wasm") && me.canvas().width < 420.;
-    if panel.is_none() && matches!(pop(cx), Some(Pop::Stroke | Pop::Background | Pop::StartArrowhead | Pop::EndArrowhead | Pop::Font)) { set_pop(None, cx); }
     div().absolute().top_0().left_0().size_full().font_family(style::UI_FONT).text_color(style::text())
-        .child(menu::main_menu(me, window, cx))
-        .child(toolbar::render(me, window, cx))
+        .when(!me.touch_layout, |d| d.child(menu::main_menu(me, window, cx, None)))
+        .when(me.touch_layout, |d| d.child(touch::render(me, window, cx)))
+        .when(!me.touch_layout, |d| d.child(toolbar::render(me, window, cx)).child(controls::footer(me, cx)))
         .when_some(panel, |d, p| d.child(p))
-        .child(controls::footer(me, cx))
         .when_some(context_menu::render(me, window, cx), |d, m| d.child(m))
         .when(me.help_open(), |d| d.child(help::render(narrow_board, window, cx)))
         .when(pop(cx) == Some(Pop::ClearCanvas), |d| d.child(help::clear_canvas(narrow_board, window, cx)))
@@ -99,6 +103,20 @@ pub fn render(me: &BoardView, window: &mut Window, cx: &mut Context<BoardView>) 
 // ---------------------------------------------------------------------------
 // shared pieces
 // ---------------------------------------------------------------------------
+
+/// Test builds expose the real laid-out controls to XCTest through the existing viewport probe.
+fn probe(_me: &BoardView, _key: &'static str) -> Option<AnyElement> {
+    #[cfg(all(target_os = "ios", feature = "mobile-qa"))]
+    {
+        let targets = _me.qa_controls.clone();
+        Some(canvas(move |bounds, _, _| {
+            let p = bounds.center();
+            targets.borrow_mut().insert(_key.to_string(), [p.x.into(), p.y.into()]);
+        }, |_, _, _, _| {}).absolute().inset_0().into_any_element())
+    }
+    #[cfg(not(all(target_os = "ios", feature = "mobile-qa")))]
+    { None }
+}
 
 /// Presses on the chrome don't reach the canvas.
 pub(crate) fn eat<E: InteractiveElement>(e: E) -> E {
@@ -163,7 +181,7 @@ pub(crate) fn filled_button(id: impl Into<ElementId>, open: bool) -> Stateful<Di
 /// The key names upstream's `getShortcutKey` writes ("Cmd+Shift+Z").
 pub(crate) fn shortcut(s: &str) -> String {
     use crate::settings::tr;
-    let mac = cfg!(target_os = "macos");
+    let mac = cfg!(target_vendor = "apple");
     s.split('+').map(|k| match k {
         "CtrlOrCmd" => if mac { "Cmd" } else { "Ctrl" },
         "Alt" => if mac { "Option" } else { "Alt" },

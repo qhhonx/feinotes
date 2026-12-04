@@ -175,7 +175,7 @@ pub struct BoardView {
     pub(crate) hover_cursor: CursorStyle,
     /// The last pointer position (window px).
     pub(crate) pointer: Point<Pixels>,
-    pub(crate) menu: Option<(Point<Pixels>, bool)>,
+    pub(crate) menu: Option<ContextMenuTarget>,
     pub(crate) help: bool,
     /// ⌥⌘C's elements.
     pub(crate) copied_styles: Vec<Element>,
@@ -193,6 +193,11 @@ pub struct BoardView {
     pub(crate) hits: RefCell<canvas::HitIndex>,
     /// The chrome's view (made on the first render).
     chrome: Option<Entity<chrome::ChromeView>>,
+    touch_layout: bool,
+    #[cfg(all(target_os = "ios", feature = "mobile-qa"))]
+    pub(crate) qa_controls: Rc<RefCell<std::collections::BTreeMap<String, [f32; 2]>>>,
+    touch_panel: Option<chrome::TouchPanel>,
+    touch_dock: chrome::TouchDock,
     /// The note while the CJK handwriting font downloads (`font_hint`).
     font_hint: Option<Entity<font_hint::FontHint>>,
     /// The next notify comes from a pointer move that leaves the chrome as
@@ -204,6 +209,12 @@ pub struct BoardView {
 /// selection scope with its version (None: too many to check one by one).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ScopeStamp { content: i64, items: Option<Vec<(String, i64, i64)>> }
+
+#[derive(Clone, Copy)]
+pub(crate) enum ContextMenuTarget {
+    Pointer(Point<Pixels>, bool),
+    SelectionToolbar(Pixels),
+}
 
 impl EventEmitter<BoardEvent> for BoardView {}
 impl Focusable for BoardView {
@@ -245,9 +256,11 @@ impl BoardView {
             handoff_viewport: None,
             linear: None, multi: None, suggested: None, snap_lines: vec![], text: None, frame_name: None, frame_labels: vec![], font_cache: None, font_previewing: false, refocus: false, hover_cursor: CursorStyle::Arrow, pointer: point(px(0.), px(0.)),
             menu: None, help: false, copied_styles: vec![], flowchart: FlowChartCreator::default(), navigator: FlowChartNavigator::default(),
-            faded: FxHashMap::default(), saved: 0, slider: false, aabbs: RefCell::default(), hits: RefCell::default(), chrome: None, font_hint: None, chrome_quiet: Cell::new(false),
+            faded: FxHashMap::default(), saved: 0, slider: false, aabbs: RefCell::default(), hits: RefCell::default(), chrome: None, touch_layout: cfg!(target_os = "ios") && !crate::settings::prefs().board_desktop_controls, touch_panel: None, touch_dock: chrome::TouchDock::default(), font_hint: None, chrome_quiet: Cell::new(false),
             #[cfg(target_os = "ios")]
             touch: canvas::BoardTouch::default(),
+            #[cfg(all(target_os = "ios", feature = "mobile-qa"))]
+            qa_controls: Default::default(),
         };
         // the loaded scene is the baseline, not an undoable step
         v.store.schedule_action(CaptureUpdateAction::Never);
@@ -369,7 +382,6 @@ impl BoardView {
     }
     pub fn can_undo(&self) -> bool { !self.history.is_undo_stack_empty() }
     pub fn can_redo(&self) -> bool { !self.history.is_redo_stack_empty() }
-    pub fn context_menu(&self) -> Option<(Point<Pixels>, bool)> { self.menu }
     pub fn close_context_menu(&mut self, cx: &mut Context<Self>) { if self.menu.take().is_some() { cx.notify(); } }
     pub fn help_open(&self) -> bool { self.help }
     /// A slider drag starts: until `end_slider`, its steps aren't undo steps.
@@ -424,6 +436,7 @@ impl BoardView {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn layout_canvas(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) -> bool {
         if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) { return false; }
+        if cfg!(target_os = "ios") && self.bounds.get().size != bounds.size { cx.notify(); }
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if self.handoff_viewport.is_some() {
             let previous = self.viewport();
@@ -602,6 +615,15 @@ impl BoardView {
     }
 }
 
+// UIKit may query the responder chain while GPUI is rendering. Read the last
+// rendered focus state here without re-entering ApplicationHandle::update.
+#[cfg(target_os = "ios")]
+thread_local! { static BOARD_KEY_FOCUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn fei_ios_board_has_key_focus() -> bool { BOARD_KEY_FOCUS.get() }
+
 impl Render for BoardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.read_only { return self.render_preview(cx).into_any_element(); }
@@ -614,11 +636,14 @@ impl Render for BoardView {
         }
         text_editor::restyle(self, window, cx);
         if std::mem::take(&mut self.refocus) && self.text.is_none() && self.frame_name.is_none() { self.focus(window, cx); }
+        #[cfg(target_os = "ios")]
+        BOARD_KEY_FOCUS.set(self.focus.is_focused(window));
         let canvas_el = canvas::canvas_element(self, cx).into_any_element();
         let editor = text_editor::element(self, window);
         let labels = frame_name::labels(self, window);
         let frame_name = frame_name::element(self, cx);
         let me = cx.entity();
+        let (top, bottom) = crate::editor::editor_chrome_insets();
         let chrome = self.chrome.get_or_insert_with(|| cx.new(|cx| chrome::ChromeView::new(&me, cx))).clone();
         let hint = self.font_hint.get_or_insert_with(|| cx.new(font_hint::FontHint::new)).clone();
         div()
@@ -638,7 +663,8 @@ impl Render for BoardView {
             // frame scrolled off the left edge would put its name over the sidebar
             .child(div().absolute().top_0().left_0().size_full().overflow_hidden().children(labels).children(frame_name))
             .children(editor)
-            .child(AnyView::from(chrome).cached(StyleRefinement::default().absolute().top_0().left_0().size_full()))
+            .child(div().absolute().top(px(top)).bottom(px(bottom)).left_0().right_0()
+                .child(AnyView::from(chrome).cached(StyleRefinement::default().absolute().top_0().left_0().size_full())))
             .child(hint)
             .children(canvas::capture_layer(self, cx))
             .into_any_element()

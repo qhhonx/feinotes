@@ -56,7 +56,7 @@ fn commit_pending(me: &mut BoardView, cx: &mut Context<BoardView>) {
 }
 
 pub fn modifiers_changed(me: &mut BoardView, ev: &ModifiersChangedEvent, _: &mut Window, cx: &mut Context<BoardView>) {
-    let cmd = if cfg!(target_os = "macos") { ev.modifiers.platform } else { ev.modifiers.control };
+    let cmd = if cfg!(target_vendor = "apple") { ev.modifiers.platform } else { ev.modifiers.control };
     if !cmd && me.flowchart.is_creating_chart { commit_pending(me, cx); }
     if !ev.modifiers.alt && me.navigator.is_exploring {
         me.navigator.clear();

@@ -42,7 +42,119 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 // The UIKit text-input proxy has its own temporary history. For a focused
 // document, send hardware undo/redo to the same history as the toolbar.
 private class FeiDocumentWindow: UIWindow {
+    private var boardContact: (UITouch, UIView, UInt8)?
+
+    private var boardFingers: (first: UITouch, second: UITouch, center: CGPoint, distance: CGFloat)?
+    private var waitingForBoardLift = false
+
+    private func updateBoardGesture(_ event: UIEvent) {
+        guard event.type == .touches else { return }
+        let fingers = (event.allTouches ?? []).filter { $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled }
+        if waitingForBoardLift && fingers.isEmpty {
+            _ = fei_ios_board_two_fingers(2,0,0,0,0,1)
+            waitingForBoardLift = false
+            boardFingers = nil
+            return
+        }
+        guard let canvas = EditorHost.active?.boardGestureCanvas, fingers.count == 2 else {
+            boardFingers = nil
+            return
+        }
+        let pair = Array(fingers)
+        guard pair.allSatisfy({ $0.view === canvas || $0.view?.isDescendant(of:canvas) == true }) else { return }
+        let a = pair[0].location(in:canvas), b = pair[1].location(in:canvas)
+        let center = CGPoint(x:(a.x+b.x)/2,y:(a.y+b.y)/2)
+        let distance = max(1,hypot(a.x-b.x,a.y-b.y))
+        if let prev = boardFingers, fingers.contains(prev.first), fingers.contains(prev.second) {
+            _ = fei_ios_board_two_fingers(1,Float(prev.center.x),Float(prev.center.y),Float(center.x),Float(center.y),Float(distance/prev.distance))
+        } else {
+            guard !waitingForBoardLift, fei_ios_board_two_fingers(0,0,0,0,0,1) else { return }
+            waitingForBoardLift = true
+        }
+        boardFingers = (pair[0],pair[1],center,distance)
+    }
+
+    var boardPointerPressed: Bool { boardContact != nil }
+
+    private func forwardBoardPointer(_ event: UIEvent) -> Bool {
+        guard event.type == .touches, let touches = event.allTouches, touches.count == 1,
+              let touch = touches.first, touch.type == .indirectPointer else { return false }
+        if touch.phase == .began {
+            guard let canvas = EditorHost.active?.boardInputCanvas, let target = touch.view,
+                  target === canvas || target.isDescendant(of: canvas) else { return false }
+            let mask = event.buttonMask
+            let button: UInt8 = mask.contains(.secondary) || event.modifierFlags.contains(.control) ? 2
+                : mask.contains(UIEvent.ButtonMask(rawValue:4)) ? 4 : 1
+            boardContact = (touch, canvas, button)
+        }
+        guard let (contact, canvas, button) = boardContact, contact === touch else { return false }
+        let phase: UInt8
+        switch touch.phase {
+        case .began: phase = 0
+        case .moved: phase = 1
+        case .ended, .cancelled: phase = 2; boardContact = nil
+        default: return true
+        }
+        let point = touch.location(in:canvas)
+        let delivered = fei_ios_board_pointer(phase,button,Float(point.x),Float(point.y),UInt32(touch.tapCount),UInt32(event.modifierFlags.rawValue))
+        if phase == 0 && !delivered { boardContact = nil }
+        return delivered
+    }
+
+    // UIKit also resolves edit-menu shortcuts through the responder chain on iPad.
+    private lazy var boardHistoryCommands: [UIKeyCommand] = [
+        ("z", UIKeyModifierFlags.command), ("z", [.command, .shift]), ("y", .command)
+    ].map { input, modifiers in
+        let command = UIKeyCommand(input: input, modifierFlags: modifiers, action: #selector(boardHistory(_:)))
+        command.wantsPriorityOverSystemBehavior = true
+        return command
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard EditorHost.active?.boardInputCanvas != nil, fei_ios_board_has_key_focus() else { return super.keyCommands }
+        return (super.keyCommands ?? []) + boardHistoryCommands
+    }
+
+    @objc private func boardHistory(_ sender: UIKeyCommand) {
+        guard let key = sender.input, EditorHost.active?.boardInputCanvas != nil else { return }
+        _ = fei_ios_board_key(key, UInt32(sender.modifierFlags.rawValue), true, false)
+        _ = fei_ios_board_key(key, UInt32(sender.modifierFlags.rawValue), false, false)
+    }
+
+    private func forwardBoardKey(_ event: UIPressesEvent) -> Bool {
+        guard EditorHost.active?.boardInputCanvas != nil else { return false }
+        let changed = event.allPresses.filter { $0.phase != .stationary && $0.key != nil }
+        let regular = changed.filter { !(0xe0...0xe7).contains($0.key!.keyCode.rawValue) }
+        guard regular.count <= 1, let press = regular.first ?? changed.first, let key = press.key else { return false }
+        let down = press.phase == .began || press.phase == .changed
+        if (0xe0...0xe7).contains(key.keyCode.rawValue) {
+            let modifier: UIKeyModifierFlags = [.control, .shift, .alternate, .command][key.keyCode.rawValue % 4]
+            var flags = key.modifierFlags
+            if down { flags.insert(modifier) } else { flags.remove(modifier) }
+            return fei_ios_board_key("", UInt32(flags.rawValue), down, false)
+        }
+        let name: String
+        switch key.keyCode {
+        case .keyboardEscape: name = "escape"
+        case .keyboardReturnOrEnter: name = "enter"
+        case .keyboardDeleteOrBackspace: name = "backspace"
+        case .keyboardDeleteForward: name = "delete"
+        case .keyboardLeftArrow: name = "left"
+        case .keyboardRightArrow: name = "right"
+        case .keyboardUpArrow: name = "up"
+        case .keyboardDownArrow: name = "down"
+        case .keyboardSpacebar: name = "space"
+        default:
+            name = key.charactersIgnoringModifiers.lowercased()
+            guard name.count == 1 else { return false }
+        }
+        return fei_ios_board_key(name,UInt32(key.modifierFlags.union(event.modifierFlags).rawValue),
+                                 press.phase == .began || press.phase == .changed,press.phase == .changed)
+    }
+
     override func sendEvent(_ event: UIEvent) {
+        if forwardBoardPointer(event) { return }
+        if let presses = event as? UIPressesEvent, forwardBoardKey(presses) { return }
         if let presses = event as? UIPressesEvent, let host = EditorHost.active,
            host.acceptsDocumentKeyCommands, !host.editorHasMarkedText,
            let press = presses.allPresses.first(where: { press in
@@ -57,6 +169,7 @@ private class FeiDocumentWindow: UIWindow {
             return
         }
         super.sendEvent(event)
+        updateBoardGesture(event)
     }
 }
 
@@ -397,6 +510,7 @@ final class EditorHost: FeiRouteController {
     private var toolbarAtTop = false
     private var panelSpace: UILayoutGuide?
     private var editorOverlapsChrome = false
+    private var boardExtendsBottom = false
     private var editorExtendsTop = false
     private var lastEditorInsets = UIEdgeInsets.zero
     private static let testChannelKey = "FeiNotesCloudChannel"
@@ -586,7 +700,8 @@ final class EditorHost: FeiRouteController {
         editorToolbarHeight = height
         editorOverlapsChrome = shouldOverlapChrome
         editorExtendsTop = shouldExtendTop
-        let extendsBehindHomeIndicator = editorOverlapsChrome && UIDevice.current.userInterfaceIdiom == .phone
+        boardExtendsBottom = editorOverlapsChrome && toolbarState?.board_open == true
+        let extendsBehindHomeIndicator = boardExtendsBottom || (editorOverlapsChrome && UIDevice.current.userInterfaceIdiom == .phone)
         parent.view.keyboardLayoutGuide.usesBottomSafeArea = editingPanel == nil && !extendsBehindHomeIndicator
         let top = editorExtendsTop ? parent.view.topAnchor : parent.view.safeAreaLayoutGuide.topAnchor
         frameConstraints = [frameView.topAnchor.constraint(equalTo: top),height,
@@ -690,7 +805,7 @@ final class EditorHost: FeiRouteController {
         let presentation = toolsPresentation(in: parent)
         let controlsChanged = editorToolsPresentation != presentation
         editorToolsPresentation = presentation
-        if (presentation == .navigation) != toolbarAtTop || shouldOverlapChrome != editorOverlapsChrome || shouldExtendTop != editorExtendsTop {
+        if (presentation == .navigation) != toolbarAtTop || shouldOverlapChrome != editorOverlapsChrome || shouldExtendTop != editorExtendsTop || boardExtendsBottom != (shouldOverlapChrome && toolbarState?.board_open == true) {
             configureEditorLayout(in: parent,frameView: frameView)
         }
         if controlsChanged,let state = toolbarState {
@@ -855,6 +970,18 @@ final class EditorHost: FeiRouteController {
         let parent = editorToolbarContainer.superview
         let docked = parent.map { $0.keyboardLayoutGuide.layoutFrame.minY < $0.safeAreaLayoutGuide.layoutFrame.maxY-1 } ?? false
         return softKeyboard || docked
+    }
+
+    var boardInputCanvas: UIView? {
+        toolbarState?.write_allowed == true ? boardGestureCanvas : nil
+    }
+
+    var boardGestureCanvas: UIView? {
+        guard let state = toolbarState, state.board_open, !state.busy,
+              let frame = editorView, frame.window != nil, !frame.isHidden,
+              frame.window?.rootViewController?.presentedViewController == nil,
+              editingPanel == nil else { return nil }
+        return frame.controller.view
     }
 
     var acceptsDocumentKeyCommands: Bool {
@@ -1107,6 +1234,10 @@ func feiIOSSystemDark() -> Bool {
 }
 
 @MainActor
+@_cdecl("fei_ios_board_reduce_motion")
+func feiIOSBoardReduceMotion() -> Bool { UIAccessibility.isReduceMotionEnabled }
+
+@MainActor
 @_cdecl("fei_ios_editor_top_inset")
 func feiIOSEditorTopInset() -> Float { Float(EditorHost.active?.editorChromeInsets.top ?? 0) }
 
@@ -1134,8 +1265,9 @@ private final class EditorFrameView: UIView, UIGestureRecognizerDelegate {
     private var horizontalScrollGuard: FeiHorizontalScrollGuard?
 
     func ownsHorizontalDrag(_ touch: UITouch) -> Bool {
-        guard !isHidden, let canvas = controller.viewIfLoaded, let touched = touch.view,
-              touched === canvas || touched.isDescendant(of: canvas) else { return false }
+        guard !isHidden, let canvas = controller.viewIfLoaded, let touched = touch.view else { return false }
+        if EditorHost.active?.boardGestureCanvas === canvas, touched === self || touched.isDescendant(of: self) { return true }
+        guard touched === canvas || touched.isDescendant(of: canvas) else { return false }
         let p = touch.location(in: canvas)
         return fei_ios_horizontal_scroll_at(Float(p.x), Float(p.y))
     }
@@ -1169,6 +1301,9 @@ private final class EditorFrameView: UIView, UIGestureRecognizerDelegate {
         tap.delegate = self
         tap.delaysTouchesBegan = true
         controller.view.addGestureRecognizer(tap)
+        let hover = UIHoverGestureRecognizer(target:self,action:#selector(boardHover(_:)))
+        hover.allowedTouchTypes = [NSNumber(value:UITouch.TouchType.indirectPointer.rawValue)]
+        controller.view.addGestureRecognizer(hover)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -1180,6 +1315,14 @@ private final class EditorFrameView: UIView, UIGestureRecognizerDelegate {
     @objc private func selectPanelTarget(_ tap: UITapGestureRecognizer) {
         guard tap.state == .ended else { return }
         EditorHost.active?.selectPanelTarget(at: tap.location(in:controller.view))
+    }
+
+    @objc private func boardHover(_ sender: UIHoverGestureRecognizer) {
+        guard (window as? FeiDocumentWindow)?.boardPointerPressed != true,
+              EditorHost.active?.boardInputCanvas === controller.view,
+              sender.state == .began || sender.state == .changed else { return }
+        let p = sender.location(in:controller.view)
+        _ = fei_ios_board_pointer(1,0,Float(p.x),Float(p.y),0,UInt32(sender.modifierFlags.rawValue))
     }
 
     // UIKit resolves modified shortcuts before its text view inserts characters.

@@ -48,8 +48,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-g", Ungroup, c),
         KeyBinding::new("cmd-]", BringForward, c),
         KeyBinding::new("cmd-[", SendBackward, c),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-]" } else { "cmd-shift-]" }, BringToFront, c),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-[" } else { "cmd-shift-[" }, SendToBack, c),
+        KeyBinding::new(if cfg!(target_vendor = "apple") { "cmd-alt-]" } else { "cmd-shift-]" }, BringToFront, c),
+        KeyBinding::new(if cfg!(target_vendor = "apple") { "cmd-alt-[" } else { "cmd-shift-[" }, SendToBack, c),
         KeyBinding::new("shift-h", FlipH, c),
         KeyBinding::new("shift-v", FlipV, c),
         KeyBinding::new("cmd-shift-l", ToggleLock, c),
@@ -163,7 +163,8 @@ pub fn listeners(d: Stateful<Div>, cx: &mut Context<BoardView>) -> Stateful<Div>
         .on_action(cx.listener(|me, _: &FontBigger, w, cx| super::run::font_step(me, true, w, cx)))
         .on_action(cx.listener(|me, _: &FontSmaller, w, cx| super::run::font_step(me, false, w, cx)));
     let _ = End::Start;
-    d.on_key_down(cx.listener(key_down))
+    d.capture_key_down(cx.listener(|me, _: &KeyDownEvent, _, _| me.touch_dock.note_input()))
+        .on_key_down(cx.listener(key_down))
 }
 
 /// Tool keys (`findShapeByKey`) and Q (tool lock), with no modifiers but
@@ -173,7 +174,7 @@ fn key_down(me: &mut BoardView, ev: &KeyDownEvent, window: &mut Window, cx: &mut
     if super::chrome::color_picker::hotkey(me, ev, window, cx) { cx.stop_propagation(); return; }
     let m = &ev.keystroke.modifiers;
     let key = ev.keystroke.key.as_str();
-    let cmd = if cfg!(target_os = "macos") { m.platform } else { m.control };
+    let cmd = if cfg!(target_vendor = "apple") { m.platform } else { m.control };
     // `onKeyDown`: ⌘⌫ asks to reset the canvas; G / S open the background /
     // stroke picker and ⇧F the font list, for the selection or the tool
     if cmd && !m.alt && matches!(key, "backspace" | "delete") { super::chrome::set_pop(Some(super::chrome::Pop::ClearCanvas), cx); cx.stop_propagation(); return; }
@@ -189,7 +190,7 @@ fn key_down(me: &mut BoardView, ev: &KeyDownEvent, window: &mut Window, cx: &mut
             "f" if tool == ToolType::Text || sel.iter().any(|e| e.is_text() || e.bound_text_id().is_some()) => Some(super::chrome::Pop::Font),
             _ => None,
         };
-        if let Some(p) = pop { super::chrome::set_pop(Some(p), cx); cx.stop_propagation(); }
+        if let Some(p) = pop { if me.touch_layout { me.touch_panel = Some(super::chrome::TouchPanel::Style); } super::chrome::set_pop(Some(p), cx); cx.stop_propagation(); }
         return;
     }
     if m.platform || m.control || m.alt || m.shift || ev.is_held { return; }
@@ -218,6 +219,7 @@ fn escape(me: &mut BoardView, window: &mut Window, cx: &mut Context<BoardView>) 
     if me.menu.is_some() { me.menu = None; cx.notify(); return; }
     if super::chrome::pop(cx).is_some() { super::chrome::set_pop(None, cx); return; }
     if me.help { me.help = false; cx.notify(); return; }
+    if me.touch_panel.take().is_some() { cx.notify(); return; }
     if me.gesture.is_some() { return; }
     if me.multi.is_some() { super::tools::linear::finalize(me, cx); return; }
     if me.linear.as_ref().is_some_and(|l| l.is_editing) {
@@ -241,14 +243,14 @@ fn escape(me: &mut BoardView, window: &mut Window, cx: &mut Context<BoardView>) 
 
 /// Enter: edit the selected text or label, open the line editor (⌘ for
 /// arrows), rename a frame.
-fn enter(me: &mut BoardView, window: &mut Window, cx: &mut Context<BoardView>) {
+pub(super) fn enter(me: &mut BoardView, window: &mut Window, cx: &mut Context<BoardView>) {
     if me.multi.is_some() { super::tools::linear::finalize(me, cx); return; }
     if super::tools::crop::finish(me, cx) { return; }
     let sel: Vec<_> = me.selected_elements().into_iter().cloned().collect();
     let [e] = sel.as_slice() else { return };
     if e.is_image() { super::tools::crop::start(me, &e.id, cx); return; }
     let mods = window.modifiers();
-    let cmd = if cfg!(target_os = "macos") { mods.platform } else { mods.control };
+    let cmd = if cfg!(target_vendor = "apple") { mods.platform } else { mods.control };
     if cmd || e.is_line() {
         if e.is_linear() && !me.linear.as_ref().is_some_and(|l| l.is_editing && l.element_id == e.id) && !e.is_elbow_arrow() {
             me.store.schedule_capture();
@@ -265,7 +267,7 @@ fn enter(me: &mut BoardView, window: &mut Window, cx: &mut Context<BoardView>) {
 
 /// Delete / Backspace: the selected points while editing a line, else the
 /// selection.
-fn delete(me: &mut BoardView, window: &mut Window, cx: &mut Context<BoardView>) {
+pub(super) fn delete(me: &mut BoardView, window: &mut Window, cx: &mut Context<BoardView>) {
     if let Some(le) = me.linear.clone().filter(|l| l.is_editing) && let Some(sel) = le.selected_points_indices.clone().filter(|s| !s.is_empty()) {
         {
             let m = me.m.clone();

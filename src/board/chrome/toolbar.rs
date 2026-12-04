@@ -14,9 +14,9 @@ use crate::board::action::{BoardAction, Tool};
 use crate::settings::tr;
 
 /// The main row, in upstream order.
-const MAIN: [Tool; 11] = [Tool::Hand, Tool::Selection, Tool::Rectangle, Tool::Diamond, Tool::Ellipse, Tool::Arrow, Tool::Line, Tool::FreeDraw, Tool::Text, Tool::StickyNote, Tool::Eraser];
+pub(super) const MAIN: [Tool; 11] = [Tool::Hand, Tool::Selection, Tool::Rectangle, Tool::Diamond, Tool::Ellipse, Tool::Arrow, Tool::Line, Tool::FreeDraw, Tool::Text, Tool::StickyNote, Tool::Eraser];
 /// `ExtraToolsDropdown`'s tools we have.
-const EXTRA: [Tool; 3] = [Tool::Image, Tool::Frame, Tool::Lasso];
+pub(super) const EXTRA: [Tool; 3] = [Tool::Image, Tool::Frame, Tool::Lasso];
 
 // The normal toolbar and the main menu fit side by side above this width.
 const COMPACT_BELOW: f32 = 680.;
@@ -80,15 +80,16 @@ pub(crate) fn tool_shortcut(t: Tool) -> Option<String> {
     Some(match (letter, n) { (Some(l), Some(n)) => format!("{l} {} {n}", tr("或", "or")), (Some(l), None) => l, (None, n) => n.map(|n| n.to_string()).unwrap_or_default() })
 }
 
-fn tool_button(me: &BoardView, t: Tool, compact: bool, cx: &mut Context<BoardView>) -> Stateful<Div> {
+pub(super) fn tool_button(me: &BoardView, t: Tool, compact: bool, cx: &mut Context<BoardView>) -> Stateful<Div> {
     let on = me.tool() == t;
     let name = if on && fillable(t) { format!("{}-filled", tool_icon_name(t)) } else { tool_icon_name(t).to_string() };
-    tool_icon(SharedString::from(format!("board-tool-{t:?}")), style::LG_BUTTON, on)
+    tool_icon(SharedString::from(format!("board-tool-{t:?}")), if me.touch_layout { 44. } else { style::LG_BUTTON }, on)
+        .children(probe(me, tool_icon_name(t)))
         .child(icon(&name, style::ICON, tool_icon_color(on)))
         // the hand hides its key (`hideKeyBinding`)
         .when_some(tool_letter(t).filter(|_| !compact && t != Tool::Hand), |d, k| d.child(keybinding(k, on)))
         .ex_tip(tool_label(t), tool_shortcut(t).as_deref())
-        .on_click(cx.listener(move |me, _, window, cx| me.set_tool(t, window, cx)))
+        .on_click(cx.listener(move |me, _, window, cx| { me.touch_panel = None; set_pop(None, cx); me.set_tool(t, window, cx) }))
 }
 
 /// `.App-toolbar__divider`: 1 × 24, `--default-border-color`.
@@ -100,17 +101,19 @@ fn extra_tools(me: &BoardView, tools: &[Tool], compact: bool, max_height: Option
     let selected = tools.contains(&tool);
     let open = pop(cx) == Some(Pop::ExtraTools);
     let trigger = div().id("board-extra-tools").flex_none().relative().size(px(style::LG_BUTTON)).flex().items_center().justify_center().rounded(px(style::RADIUS_LG)).cursor_pointer()
+        .children(probe(me, "more-tools"))
         .when(selected, |d| d.bg(style::surface_primary_container()))
         .active(|s| s.bg(style::button_hover_bg()).border_1().border_color(style::button_active_border()))
         .child(icon(if selected { tool_icon_name(tool) } else { "dots" }, style::ICON, if selected { style::on_primary_container() } else { style::text() }))
         .when(!open, |d| d.ex_tip(tr("更多工具", "More tools"), None))
         .on_click(cx.listener(|_, _, _, cx| { let open = pop(cx) == Some(Pop::ExtraTools); set_pop(if open { None } else { Some(Pop::ExtraTools) }, cx) }));
     if !open { return trigger; }
+    let max_height = max_height.or_else(|| compact.then(|| (f32::from(me.bounds.get().size.height) - 80.).max(80.)));
     let mut menu = dropdown("board-extra-tools-menu").min_w(px(190.))
         .when_some(max_height, |menu, height| menu.fit(height));
     for &t in tools {
         let k = if compact { None } else { match t { Tool::Image => Some("9".to_string()), Tool::Frame => Some("F".to_string()), _ => None } };
-        menu = menu.child(dropdown_item(("board-extra-tool", t as usize), Some(tool_icon_name(t)), tool_label(t), k, tool == t)
+        menu = menu.child(dropdown_item(("board-extra-tool", t as usize), Some(tool_icon_name(t)), tool_label(t), k, tool == t).children(probe(me, tool_icon_name(t)))
             .on_click(cx.listener(move |me, _, window, cx| { set_pop(None, cx); me.set_tool(t, window, cx) })));
     }
     if compact {
@@ -134,7 +137,8 @@ fn compact_tool_count(canvas_width: f32) -> usize {
 
 pub(crate) fn render(me: &BoardView, window: &Window, cx: &mut Context<BoardView>) -> impl IntoElement {
     let canvas = me.canvas();
-    let width = f32::from(window.viewport_size().width);
+    let board_width = me.bounds.get().size.width;
+    let width = f32::from(if board_width > px(0.) { board_width } else { window.viewport_size().width });
     let web_compact = cfg!(target_family = "wasm") && (canvas.width as f32) < COMPACT_BELOW;
     if web_compact || (cfg!(target_os = "ios") && width < COMPACT_BELOW) {
         let visible = if web_compact { compact_tool_count(canvas.width as f32) } else if width < 356. { 5 } else { COMPACT_MAIN.len() };

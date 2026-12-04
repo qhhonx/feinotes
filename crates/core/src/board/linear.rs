@@ -105,6 +105,8 @@ impl Modifiers {
 /// What the editor reads from the app.
 #[derive(Clone, Copy)]
 pub struct LinearCtx<'a> {
+    /// Hit radius for point and midpoint handles, in screen points.
+    pub handle_radius: f64,
     pub zoom: f64,
     pub grid_mode_enabled: bool,
     pub grid_size: f64,
@@ -121,7 +123,7 @@ pub struct LinearCtx<'a> {
 
 impl Default for LinearCtx<'static> {
     fn default() -> Self {
-        LinearCtx { zoom: 1., grid_mode_enabled: false, grid_size: 20., is_binding_enabled: true, is_midpoint_snapping_enabled: true, bind_mode: BindMode::Orbit,
+        LinearCtx { handle_radius: POINT_HANDLE_SIZE + 1., zoom: 1., grid_mode_enabled: false, grid_size: 20., is_binding_enabled: true, is_midpoint_snapping_enabled: true, bind_mode: BindMode::Orbit,
             new_element: false, complex_bindings: false, suggested_binding: None, hooks: &NO_BINDING_HOOKS }
     }
 }
@@ -388,10 +390,14 @@ impl LinearElementEditor {
     /// `getSegmentMidpointHitCoords`: the segment midpoint knob under the
     /// pointer.
     pub fn get_segment_midpoint_hit_coords(&self, pointer: Point, zoom: f64, is_editing: bool, map: &dyn ElementsMap) -> Option<Point> {
+        self.segment_midpoint_at(pointer, zoom, is_editing, map, POINT_HANDLE_SIZE + 1.)
+    }
+
+    fn segment_midpoint_at(&self, pointer: Point, zoom: f64, is_editing: bool, map: &dyn ElementsMap, radius: f64) -> Option<Point> {
         let e = self.get_element(map)?;
-        if !e.is_elbow_arrow() && get_point_index_under_cursor(e, map, zoom, pointer) >= 0 { return None; }
+        if !e.is_elbow_arrow() && point_index_at(e, map, zoom, pointer, radius) >= 0 { return None; }
         if pts(e).len() >= 3 && !is_editing && !e.is_elbow_arrow() { return None; }
-        let threshold = (POINT_HANDLE_SIZE + 1.) / zoom;
+        let threshold = radius / zoom;
         if let Some(h) = self.segment_mid_point_hovered_coords && point_distance(h, pointer) <= threshold { return Some(h); }
         get_editor_mid_points(e, map, zoom, is_editing).into_iter().flatten().find(|&m| point_distance(m, pointer) <= threshold)
     }
@@ -409,7 +415,7 @@ impl LinearElementEditor {
     pub fn handle_pointer_down(&self, scene: &mut Scene, ctx: &LinearCtx, pointer: Point, mods: &Modifiers, label_grabbable: bool) -> PointerDownResult {
         let mut ret = PointerDownResult::default();
         let Some(element) = live(scene, &self.element_id).cloned() else { return ret };
-        let segment_midpoint = self.get_segment_midpoint_hit_coords(pointer, ctx.zoom, self.is_editing, scene);
+        let segment_midpoint = self.segment_midpoint_at(pointer, ctx.zoom, self.is_editing, scene, ctx.handle_radius);
         let mut segment_midpoint_index = None;
         if let Some(m) = segment_midpoint {
             let i = self.get_segment_mid_point_index(ctx.zoom, self.is_editing, m, scene);
@@ -434,7 +440,7 @@ impl LinearElementEditor {
             ret.did_add_point = true;
             return ret;
         }
-        let under = get_point_index_under_cursor(&element, scene, ctx.zoom, pointer);
+        let under = point_index_at(&element, scene, ctx.zoom, pointer, ctx.handle_radius);
         let is_handle = is_point_handle(&element, under);
         let bound_text = get_bound_text_element(&element, scene).cloned();
         // the midpoint knob keeps precedence over the label on top of it
@@ -635,7 +641,7 @@ impl LinearElementEditor {
         let Some(e) = live(scene, &self.element_id).cloned() else { return DoubleClickOutcome::None };
         if ((mods.ctrl_or_cmd && e.is_simple_arrow()) || e.is_line()) && !self.is_editing { return DoubleClickOutcome::ToggleEditor; }
         if e.is_elbow_arrow() {
-            let hit = self.get_segment_midpoint_hit_coords(pointer, ctx.zoom, self.is_editing, scene);
+            let hit = self.segment_midpoint_at(pointer, ctx.zoom, self.is_editing, scene, ctx.handle_radius);
             let mid = hit.map_or(-1, |h| self.get_segment_mid_point_index(ctx.zoom, self.is_editing, h, scene));
             if mid > -1 {
                 delete_fixed_segment(scene, &self.element_id, mid as usize, ctx.hooks);
@@ -797,8 +803,12 @@ pub fn is_point_handle(e: &Element, index: isize) -> bool { index >= 0 && (!e.is
 /// `getPointIndexUnderCursor`: the top-most point handle under the pointer,
 /// -1 if none.
 pub fn get_point_index_under_cursor(e: &Element, map: &dyn ElementsMap, zoom: f64, p: Point) -> isize {
-    // the last points are drawn over the earlier ones
-    get_points_global_coordinates(e, map).iter().rposition(|&h| point_distance(p, h) * zoom < POINT_HANDLE_SIZE + 1.).map_or(-1, |i| i as isize)
+    point_index_at(e, map, zoom, p, POINT_HANDLE_SIZE + 1.)
+}
+
+fn point_index_at(e: &Element, map: &dyn ElementsMap, zoom: f64, p: Point, radius: f64) -> isize {
+    // The last points are drawn over the earlier ones.
+    get_points_global_coordinates(e, map).iter().rposition(|&h| point_distance(p, h) * zoom < radius).map_or(-1, |i| i as isize)
 }
 
 /// `_getShiftLockedDelta`: the offset from `reference` (local) to the

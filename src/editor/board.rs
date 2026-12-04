@@ -300,7 +300,7 @@ impl Editor {
     }
 
     /// The open board's view (the harness drops files on it).
-    #[cfg(any(feature = "devtools", all(target_family = "wasm", feature = "web-sync")))]
+    #[cfg(any(feature = "devtools", target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
     pub fn board_view(&self) -> Option<Entity<BoardView>> { self.boards.open.as_ref().map(|o| o.1.clone()) }
 
     /// The open board, filling the note pane under the app's header.
@@ -342,8 +342,10 @@ impl Editor {
         let canvas = view.canvas();
         let selected: Vec<_> = view.selected_elements().into_iter().map(|e| &e.id).collect();
         Some(serde_json::json!({
-            "elements":view.scene.non_deleted_elements().map(|e| (&e.id,e.x,e.y,e.width,e.height)).collect::<Vec<_>>(),
+            "elements":view.scene.non_deleted_elements().map(|e| (&e.id,e.x,e.y,e.width,e.height,e.ty().as_str())).collect::<Vec<_>>(),
             "selected":selected,
+            "boardControls":*view.qa_controls.borrow(),
+            "canUndo":view.can_undo(), "canRedo":view.can_redo(),
             "viewport":[viewport.scroll_x,viewport.scroll_y,viewport.zoom],
             "canvas":[canvas.offset_left,canvas.offset_top,canvas.width,canvas.height]
         }))

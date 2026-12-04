@@ -123,6 +123,14 @@ pub fn zoom_by_pinch(x: f64, y: f64, magnification: f64, v: Viewport, c: Canvas)
     get_viewport_for_zoom(x, y, get_normalized_zoom(v.zoom * (1. + magnification).max(0.01)), v, c)
 }
 
+/// Keep the drawing point under the midpoint as two fingers move and change their span.
+pub fn transform_two_fingers(previous: [f64; 2], current: [f64; 2], scale: f64, v: Viewport, c: Canvas) -> Viewport {
+    let mut next = zoom_by_pinch(previous[0], previous[1], scale - 1., v, c);
+    next.scroll_x += (current[0] - previous[0]) / next.zoom;
+    next.scroll_y += (current[1] - previous[1]) / next.zoom;
+    next
+}
+
 /// The window point a zoom keeps in place by default (`getZoomAnchor`): the
 /// canvas center.
 pub fn zoom_anchor(c: Canvas) -> [f64; 2] { [c.width / 2. + c.offset_left, c.height / 2. + c.offset_top] }

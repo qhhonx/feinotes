@@ -226,6 +226,10 @@ pub struct Preferences {
     pub quick_note_folder: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub comment_author: String,
+    /// Use desktop board controls on this mobile installation.
+    pub board_desktop_controls: bool,
+    pub board_dock_center: Option<[f32; 2]>,
+    pub board_dock_folded: bool,
 }
 
 /// A week between asks to move the library to real folders.
@@ -266,7 +270,7 @@ impl Default for Preferences {
         let lang = system_lang();
         let interface_size = if crate::FEI_NOTES && (crate::WEB_LIBRARY || cfg!(target_os = "macos")) { "large" } else { "" };
         Preferences { theme: String::new(),
-            interface_style: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_home: false, browser: String::new(), opaque_window: false, hide_outline: false, sidebar_closed: false, ui_font: interface_size.into(), ui_family: String::new(), doc_family: String::new(), doc_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], quick_note_folder: String::new(), comment_author: String::new() }
+            interface_style: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_home: false, browser: String::new(), opaque_window: false, hide_outline: false, sidebar_closed: false, ui_font: interface_size.into(), ui_family: String::new(), doc_family: String::new(), doc_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], quick_note_folder: String::new(), comment_author: String::new(), board_desktop_controls: false, board_dock_center: None, board_dock_folded: false }
     }
 }
 

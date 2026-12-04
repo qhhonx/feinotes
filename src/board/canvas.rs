@@ -25,6 +25,8 @@ use rustc_hash::FxHashMap;
 pub(super) struct BoardTouch {
     active: bool,
     moved: bool,
+    pending_down: Option<Point<Pixels>>,
+    navigating: bool,
     double_tap_candidate: bool,
     tap: Option<(std::time::Instant, Point<Pixels>)>,
 }
@@ -50,7 +52,7 @@ pub struct Mods { pub shift: bool, pub alt: bool, pub cmd: bool, pub ctrl: bool 
 impl Mods {
     pub fn of(m: &Modifiers) -> Mods { Mods { shift: m.shift, alt: m.alt, cmd: m.platform, ctrl: m.control } }
     /// `event[KEYS.CTRL_OR_CMD]`.
-    pub fn ctrl_or_cmd(&self) -> bool { if cfg!(target_os = "macos") { self.cmd } else { self.ctrl } }
+    pub fn ctrl_or_cmd(&self) -> bool { if cfg!(target_vendor = "apple") { self.cmd } else { self.ctrl } }
     pub fn linear(&self) -> super::linear::Modifiers { super::linear::Modifiers { shift: self.shift, alt: self.alt, ctrl_or_cmd: self.ctrl_or_cmd() } }
     pub fn snap(&self) -> Option<super::snapping::SnapModifiers> { Some(super::snapping::SnapModifiers { ctrl_or_cmd: self.ctrl_or_cmd() }) }
 }
@@ -183,6 +185,7 @@ pub fn capture_layer(me: &BoardView, cx: &mut Context<BoardView>) -> Option<Div>
 /// occlude this hitbox and keep GPUI's ordinary tap and scroll handling.
 #[cfg(target_os = "ios")]
 fn touch_drag(me: &mut BoardView, ev: &TouchDragEvent, hitbox: &Hitbox, window: &mut Window, cx: &mut Context<BoardView>) {
+    if me.touch.navigating { return; }
     match ev.phase {
         TouchPhase::Started if !window.default_prevented() && hitbox.is_hovered(window) => {
             window.prevent_default();
@@ -191,14 +194,17 @@ fn touch_drag(me: &mut BoardView, ev: &TouchDragEvent, hitbox: &Hitbox, window: 
             me.touch.double_tap_candidate = !me.view_only && me.touch.tap.take().is_some_and(|(at, p)| at.elapsed().as_millis() <= 360 && (p - ev.position).magnitude() <= 22.)
                 && matches!(me.app.active_tool.ty, ToolType::Selection | ToolType::Lasso);
             if super::chrome::pop(cx).is_some() { super::chrome::set_pop(None, cx); }
-            down(me, &MouseDownEvent { position: ev.position, click_count: 1, ..Default::default() }, window, cx);
+            me.touch.pending_down = Some(ev.position);
         }
         TouchPhase::Moved if me.touch.active => {
+            if me.touch.pending_down.is_some() && (ev.position - ev.start_position).magnitude() < 3. { return; }
+            begin_single_touch(me, window, cx);
             me.touch.moved |= (ev.position - ev.start_position).magnitude() > 6.;
             moved(me, &MouseMoveEvent { position: ev.position, pressed_button: Some(MouseButton::Left), modifiers: Modifiers::default() }, window, cx);
         }
         TouchPhase::Ended if me.touch.active => {
             me.touch.active = false;
+            begin_single_touch(me, window, cx);
             let tapped = !me.touch.moved && (ev.position - ev.start_position).magnitude() <= 6.;
             up(me, &MouseUpEvent { position: ev.position, ..Default::default() }, window, cx);
             // The second contact can start a drag immediately after selecting.
@@ -213,12 +219,44 @@ fn touch_drag(me: &mut BoardView, ev: &TouchDragEvent, hitbox: &Hitbox, window: 
         TouchPhase::Cancelled if me.touch.active => {
             // Finish at the last delivered point when UIKit interrupts a drag.
             me.touch.active = false;
+            if me.touch.pending_down.take().is_some() { return; }
             finish(me, me.pointer, Mods::default(), window, cx);
             if me.multi.is_some() { tools::linear::finalize(me, cx); }
         }
         _ => return,
     }
     cx.stop_propagation();
+}
+
+#[cfg(target_os = "ios")]
+fn begin_single_touch(me: &mut BoardView, window: &mut Window, cx: &mut Context<BoardView>) {
+    if let Some(position) = me.touch.pending_down.take() {
+        down(me, &MouseDownEvent { position, click_count: 1, ..Default::default() }, window, cx);
+    }
+}
+
+#[cfg(target_os = "ios")]
+impl BoardView {
+    pub(crate) fn has_board_contact(&self) -> bool { self.touch.active || self.touch.navigating }
+
+    pub(crate) fn begin_two_finger_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Only the drawing surface claims this first contact. Panels and fields keep their own gestures.
+        if !self.touch.active { return false; }
+        if self.touch.pending_down.take().is_none() && self.gesture.is_some() {
+            finish(self, self.pointer, Mods::default(), window, cx);
+        }
+        self.touch.active = false;
+        self.touch.tap = None;
+        self.touch.navigating = true;
+        true
+    }
+
+    pub(crate) fn update_two_finger_navigation(&mut self, previous: [f64; 2], current: [f64; 2], scale: f64, cx: &mut Context<Self>) {
+        if !self.touch.navigating { return; }
+        let v = super::viewport::transform_two_fingers(previous, current, scale, self.viewport(), self.canvas());
+        self.set_viewport(v, cx);
+    }
+    pub(crate) fn end_two_finger_navigation(&mut self) { self.touch.navigating = false; self.touch_dock.note_input(); }
 }
 
 pub fn listeners(d: Stateful<Div>, cx: &mut Context<BoardView>) -> Stateful<Div> {
@@ -351,7 +389,7 @@ fn right_down(me: &mut BoardView, ev: &MouseDownEvent, window: &mut Window, cx: 
             !me.app.selected_element_ids.is_empty()
         }
     };
-    me.menu = Some((ev.position, on_selection));
+    me.menu = Some(super::ContextMenuTarget::Pointer(ev.position, on_selection));
     cx.notify();
 }
 

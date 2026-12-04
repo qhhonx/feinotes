@@ -23,6 +23,7 @@ targets:
         CFBundleShortVersionString: "0.1.9"
         CFBundleVersion: "49"
         CADisableMinimumFrameDurationOnPhone: true
+        UIApplicationSupportsIndirectInputEvents: true
         CKSharingSupported: true
         NSUserActivityTypes: [app.feinotes.handoff.document]
         CFBundleURLTypes:

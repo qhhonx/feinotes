@@ -1342,7 +1342,7 @@ unsafe extern "C" {
     fn fei_ios_handoff_reading_inset() -> f32;
 }
 
-pub(super) fn editor_chrome_insets() -> (f32, f32) {
+pub(crate) fn editor_chrome_insets() -> (f32, f32) {
     #[cfg(target_os = "ios")]
     unsafe { (fei_ios_editor_top_inset(), fei_ios_editor_bottom_inset()) }
     #[cfg(not(target_os = "ios"))]
