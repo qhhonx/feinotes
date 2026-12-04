@@ -27,12 +27,14 @@ pub(crate) fn clear_scroll_hitboxes() {
     HORIZONTAL_VIEWPORTS.with_borrow_mut(Vec::clear);
     DOCUMENT_SCROLL_HITBOX.set(None);
     MEDIA_GRIPS.set(None);
+    CATALOGUE.set(None);
     TABLE_CONTROLS.with_borrow_mut(Vec::clear);
 }
 
 thread_local! {
     static NATIVE_SCROLL: Cell<bool> = const { Cell::new(false) };
     static SCROLL_METRICS: Cell<Option<[f32; 2]>> = const { Cell::new(None) };
+    static CATALOGUE: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
     static MEDIA_GRIPS: Cell<Option<[Bounds<Pixels>; 4]>> = const { Cell::new(None) };
     static ACTIVE_DRAG: Cell<bool> = const { Cell::new(false) };
     static DOCUMENT_SCROLL_HITBOX: RefCell<Option<Hitbox>> = const { RefCell::new(None) };
@@ -51,6 +53,7 @@ pub(super) fn clear_native_scroll_layout() {
     ACTIVE_DRAG.set(false);
     DOCUMENT_SCROLL_HITBOX.set(None);
     MEDIA_GRIPS.set(None);
+    CATALOGUE.set(None);
     TABLE_CONTROLS.with_borrow_mut(Vec::clear);
 }
 
@@ -142,8 +145,19 @@ fn table_at(p: Point<Pixels>) -> Option<TableControl> {
     TABLE_CONTROLS.with_borrow(|items| items.iter().rev().find(|(_, b)| b.contains(&p)).map(|(target, _)| *target))
 }
 
+pub(super) fn catalogue_target() -> impl IntoElement {
+    canvas(|_, _, _| (), |bounds, _, window, _| {
+        CATALOGUE.set(Some(bounds.intersect(&window.content_mask().bounds)));
+    }).absolute().inset_0()
+}
+
+#[cfg(feature = "mobile-qa")]
+pub(super) fn catalogue_bounds() -> Option<[f32; 4]> {
+    CATALOGUE.get().map(|r| [r.left(), r.top(), r.size.width, r.size.height].map(f32::from))
+}
+
 fn direct_control_at(p: Point<Pixels>) -> bool {
-    table_at(p).is_some() || MEDIA_GRIPS.get().is_some_and(|grips| grips.iter().any(|b| b.size.width > px(0.) && b.size.height > px(0.) && b.contains(&p)))
+    CATALOGUE.get().is_some_and(|bounds| bounds.contains(&p)) || table_at(p).is_some() || MEDIA_GRIPS.get().is_some_and(|grips| grips.iter().any(|b| b.size.width > px(0.) && b.size.height > px(0.) && b.contains(&p)))
 }
 
 #[unsafe(no_mangle)]

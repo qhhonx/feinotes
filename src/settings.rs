@@ -182,7 +182,7 @@ pub struct Preferences {
     /// 外观 › 窗口背景: paint the window opaque instead of letting the desktop
     /// show through the sidebar material.
     pub opaque_window: bool,
-    /// 外观 › 文档大纲 off: no heading outline (nor its button) beside the page.
+    /// When enabled, open documents with the wide outline collapsed.
     #[serde(default)]
     pub hide_outline: bool,
     #[serde(default)]
@@ -2148,7 +2148,7 @@ impl Workspace {
                         .child(button("doc-size-plus", "+").on_click(cx.listener(step(1.))))))
             }).into_any_element(),
             #[cfg(not(target_os = "ios"))]
-            row(tr("文档大纲", "Outline"), desc(tr("在正文左侧显示标题目录。", "Shows the headings beside the text.")),
+            row(tr("文档大纲", "Outline"), desc(tr("在宽窗口打开文档时，恢复展开的目录。", "Restore expanded outlines when opening documents in wide windows.")),
                 switch("pref-outline", !prefs().hide_outline).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.hide_outline = !p.hide_outline, cx)))).into_any_element(),
             sample.into_any_element(),
         ]);

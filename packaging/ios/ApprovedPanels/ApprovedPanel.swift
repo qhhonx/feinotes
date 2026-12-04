@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ApprovedPanel: View {
+  static let previewSymbol = "arrow.up.right.square"
   @ObservedObject var connection: PanelConnection
   @State var measured: CGFloat = 44
   var palette: String? {
@@ -197,9 +198,9 @@ struct ApprovedPanel: View {
             round("完成", "checkmark") { connection.save() }.accessibilityIdentifier(ax("save"))
               .disabled(!valid)
           } else {
-            round("撤销", "arrow.uturn.backward") { connection.undo() }.accessibilityIdentifier(
+            if route != .index { round("撤销", "arrow.uturn.backward") { connection.undo() }.accessibilityIdentifier(
               ax("undo")
-            ).disabled(!connection.canUndo)
+            ).disabled(!connection.canUndo) }
             if [.paragraph, .selection, .table].contains(route) {
               round("返回输入", "keyboard") {
                 connection.resume()
@@ -215,6 +216,12 @@ struct ApprovedPanel: View {
         let limit = max(
           88, min(typeSize.isAccessibilitySize ? 330 : 240, connection.viewportHeight * 0.52 - 44))
         let filterHeight: CGFloat = [.language, .index, .attachments].contains(route) ? 38 : 0
+        if route == .index {
+          Picker("", selection: $connection.attachmentsOnly) {
+            Text(PanelStrings.text("全部")).tag(false)
+            Text(PanelStrings.text("附件")).tag(true)
+          }.pickerStyle(.segmented).accessibilityIdentifier(ax("scope"))
+        }
         if filterHeight > 0 {
           ElementSearchField(
             PanelStrings.text(route == .language ? "搜索语言" : "搜索名称或类型"), text: $connection.query
@@ -265,6 +272,7 @@ struct ApprovedPanel: View {
   }
   var panelTitle: String {
     switch route {
+    case .index: "文内索引"
     case .paragraph, .selection: "格式"
     case .timer: "倒计时设置"
     case .image: "图片设置"
@@ -310,13 +318,18 @@ struct ApprovedPanel: View {
       UserDefaults.standard.set(counts, forKey: "editor.insertCounts")
     }
   }
+  func isMediaResult(_ action: PanelConnection.Action) -> Bool {
+    action.key.hasPrefix("image:") || action.key.hasPrefix("file-preview:")
+  }
   var indexControls: some View {
     let items = (connection.menu?.rootSections.flatMap(\.actions) ?? []).filter {
-      query.isEmpty || ($0.title + ($0.detail ?? "")).localizedStandardContains(query)
+      (!connection.attachmentsOnly || isMediaResult($0)) &&
+        (query.isEmpty || ($0.title + ($0.detail ?? "")).localizedStandardContains(query))
     }
     return VStack(alignment: .leading, spacing: 5) {
       if items.isEmpty { StatusLabel(PanelStrings.text("没有匹配的对象")) }
       ForEach(items, id: \.key) { item in
+        HStack {
         ActionTarget(action: { connection.perform(item) }) {
           HStack(spacing: 10) {
             CommandSymbol(
@@ -331,6 +344,11 @@ struct ApprovedPanel: View {
             DisclosureMark()
           }.padding(.horizontal, 6)
         }.disabled(!item.enabled)
+        if route == .index && isMediaResult(item) {
+          icon("预览", Self.previewSymbol) { connection.preview(item) }
+            .accessibilityLabel(PanelStrings.text("预览") + " " + item.title)
+        }
+        }
         if item.key != items.last?.key { Divider().padding(.leading, 42) }
       }
     }

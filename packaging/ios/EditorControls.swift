@@ -22,6 +22,8 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
             let actions: [Action]
         }
         let serial: UInt64
+        let index_attachments: Bool?
+        let index_query: String?
         let row_count: Int?
         let column_count: Int?
         let column_width: Double?
@@ -44,6 +46,14 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
     private var waiting = false
     private var section: String?
     private var palettePage: String?
+    static func navigationSnapshot() -> [String:Any]? {
+        guard let active, active.viewIfLoaded?.window != nil else { return nil }
+        switch active.namespace {
+        case "objects": return ["kind":"index","attachments":active.connection.attachmentsOnly,"query":String(active.connection.query.unicodeScalars.prefix(96))]
+        default: return nil
+        }
+    }
+    var followsBodySelection: Bool { namespace != "objects" }
     private var isEditingPanel: Bool { ["format","insert","table","block","layout","objects","attachments"].contains(namespace) }
     private var namespace: String { request.namespace ?? "table" }
     private var sections: [Request.Section] { request.sections.filter { $0.hidden != true } }
@@ -127,6 +137,7 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
         case "block": route = section=="types" ? .paragraph : request.rootSections.contains(where:{$0.key=="range"}) ? .range:.blocks
         default: route = section=="structure" ? .structure : section=="cell-style" ? .cellStyle : section=="styles" ? .paragraph:.table
         }
+        connection.preview={ [weak self] in self?.perform($0,serial:serial,preview:true) }
         connection.perform={ [weak self] in self?.perform($0,serial:serial) }
         connection.widthChanged={ [weak self] value,commit in
             guard let self,self.request.serial==serial,!waiting else{return}
@@ -276,13 +287,15 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
             }
             guard let host = EditorHost.active?.navigationController?.topViewController else { return }
             let prior = EditorHost.active?.editingPanel?.topViewController as? FeiEditorControls
-            let restore = ["format","insert","block","table","objects"].contains(request.namespace ?? "table")
+            let restore = ["format","insert","block","table"].contains(request.namespace ?? "table")
                 ? EditorHost.active?.navigationCoordinator?.captureEditorInputReturn(force: returnInput || prior?.returnsInput == true) : nil
             host.view.endEditing(true)
             let present = {
                 guard generation == current else { return }
                 let controller = FeiEditorControls(request,section: initial,restoreInput: restore)
                 active = controller
+                controller.connection.attachmentsOnly = request.index_attachments ?? false
+                controller.connection.query = request.index_query ?? ""
                 let navigation = UINavigationController(rootViewController: controller)
                 navigation.overrideUserInterfaceStyle = EditorHost.active?.navigationCoordinator?.interfaceAppearance ?? .unspecified
                 navigation.navigationBar.accessibilityIdentifier = "fei.\(request.namespace ?? "table").navigation"
@@ -343,7 +356,7 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
         let action = sections[indexPath.section].actions[indexPath.row]
         perform(action, serial: request.serial)
     }
-    private func perform(_ action: Request.Section.Action, serial: UInt64) {
+    private func perform(_ action: Request.Section.Action, serial: UInt64, preview: Bool = false) {
         guard request.serial == serial, action.enabled, !waiting else { return }
         if let section = action.submenu {
             guard request.panelSection(section) != nil else { return }
@@ -351,12 +364,12 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
             return
         }
         waiting = true
-        let command: [String: Any] = ["action":request.command ?? "table-action","value":action.key,"selection_serial":request.serial]
+        let command: [String: Any] = ["action":request.command ?? "table-action","value":preview ? "preview|" + action.key : action.key,"selection_serial":request.serial]
         guard let data = try? JSONSerialization.data(withJSONObject: command),let json = String(data: data,encoding: .utf8) else { return }
         let perform = { json.withCString { fei_ios_command($0) } }
         let takesOverPanel = (action.key == "link" && ["format","insert"].contains(namespace))
             || (namespace == "block" && ["table","add-below"].contains(action.key))
-            || (namespace == "objects" && !action.key.hasPrefix("board:"))
+
         if takesOverPanel, EditorHost.active?.editingPanel === navigationController {
             // Preserve the original input return until the destination takes over the dock.
             perform()
@@ -370,6 +383,14 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
             }
         } else { perform() }
     }
+}
+
+@_cdecl("fei_ios_document_navigation")
+@MainActor func feiIOSDocumentNavigation(_ bytes: UnsafeMutablePointer<UInt8>, _ capacity: Int) -> Int {
+    guard let snapshot = FeiEditorControls.navigationSnapshot(),
+          let data = try? JSONSerialization.data(withJSONObject: snapshot), data.count <= capacity else { return 0 }
+    data.copyBytes(to: bytes,count: data.count)
+    return data.count
 }
 
 @_cdecl("fei_ios_present_table_controls")

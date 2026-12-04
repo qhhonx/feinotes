@@ -238,6 +238,33 @@ final class FeiDocumentNavigationBar: UINavigationBar {
 
 @MainActor
 class FeiRouteController: UIViewController {
+    override var canBecomeFirstResponder: Bool { routeKey.hasPrefix("note:") }
+    override var keyCommands: [UIKeyCommand]? {
+        guard canBecomeFirstResponder, navigationController?.topViewController === self,
+              EditorHost.active?.navigationCoordinator?.canNavigateDocument == true else { return super.keyCommands }
+        let find = UIKeyCommand(input: "f", modifierFlags: .command, action: #selector(find(_:)))
+        find.wantsPriorityOverSystemBehavior = true
+        return (super.keyCommands ?? []) + [find]
+    }
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(find(_:)) {
+            return canBecomeFirstResponder && navigationController?.topViewController === self
+                && presentedViewController == nil && EditorHost.active?.navigationCoordinator?.canNavigateDocument == true
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+    override func find(_ sender: Any?) {
+        guard presentedViewController == nil, EditorHost.active?.editorHasMarkedText == false else { return }
+        EditorHost.active?.navigationCoordinator?.openDocumentNavigation("find")
+    }
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if canBecomeFirstResponder, presentedViewController == nil,
+           let window = view.window, !containsFocusedView(window) { becomeFirstResponder() }
+    }
+    private func containsFocusedView(_ view: UIView) -> Bool {
+        view.isFirstResponder || view.subviews.contains(where: containsFocusedView)
+    }
     var isWorkspaceBrowser = false
     var routeKey = "notes"
     var frozenContent: UIView?
@@ -1453,6 +1480,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             controller.navigationItem.rightBarButtonItems = [done]
             return
         }
+        controller.navigationItem.titleView = nil
         if state.board_open && !state.standalone_board_open {
             let done = UIBarButtonItem(title: state.labels["done"],style: .done,target: self,action: #selector(closeBoard))
             done.tintColor = (state.theme ?? .system).accentColor
@@ -1611,8 +1639,9 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             else { try? Data(line.utf8).write(to:url) }
         }
         #endif
+        if action == "toolbar-command",value == "done" { host?.setKeyboardHiddenWhileEditing(false) }
         if action == "inline-format-action",editorHasMarkedText { return }
-        if action == "toolbar-command",["done","styles","insert","quick-insert","slash","block-actions","select-blocks","select-current-block","table-tools","undo","redo"].contains(value ?? ""),let state,state.kind == "note",state.current == id,state.editor_scope == scope,state.can_edit,state.write_allowed,!state.busy {
+        if action == "toolbar-command",["done","hide-keyboard","styles","insert","quick-insert","slash","block-actions","select-blocks","select-current-block","table-tools","undo","redo"].contains(value ?? ""),let state,state.kind == "note",state.current == id,state.editor_scope == scope,state.can_edit,state.write_allowed,!state.busy {
             #if FEI_MOBILE_QA
             if value == "table-tools" { host?.injectTableCompositionForReplay() }
             #endif
@@ -1652,7 +1681,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             host?.navigationController?.topViewController?.view.endEditing(true)
         }
         if !exportingFile,let presented = host?.navigationController?.topViewController?.presentedViewController,
-           presented is UIAlertController || ["import","restore-backup","print","format","table-menu","format-menu","outline-menu","insert-menu","attachments-menu"].contains(action) {
+           presented is UIAlertController || ["import","restore-backup","print","format","table-menu","format-menu","insert-menu","attachments-menu"].contains(action) {
             presented.dismiss(animated: true, completion: perform)
         } else { perform() }
     }
@@ -1929,13 +1958,19 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         return item
     }
 
+    var canNavigateDocument: Bool {
+        guard let state else { return false }
+        return state.kind == "note" && state.current != nil && !state.busy && !state.conflict_review && !state.objectWorkspaceOpen && !state.find_active
+    }
+
+    func openDocumentNavigation(_ action: String) {
+        guard canNavigateDocument, let state else { return }
+        host?.settleEditorComposition()
+        send(action, id: state.current, scope: state.editor_scope)
+    }
+
     private func noteActionsMenu() -> UIMenu {
         guard let state,let id = state.current else { return UIMenu() }
-        let navigation = [
-            menuAction("find","magnifyingglass") { [weak self] in self?.send("find") },
-            menuAction("outline","list.bullet") { [weak self] in self?.send("outline-menu") },
-        ]
-        let search = menuSection(navigation)
         let standaloneShare = state.shared_session && !state.folder_access
         let item = state.items.first(where: { $0.id == id })
         var organization: [UIMenuElement] = []
@@ -1957,14 +1992,13 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         if state.can_edit {
             organization.append(menuAction("rename","pencil") { [weak self] in self?.rename(id: id,title: self?.state?.title ?? "") })
         }
-        var detailActions = [menuAction("doc-info","info.circle") { [weak self] in self?.send("doc-info",id: id) },menuAction("history","clock.arrow.circlepath") { [weak self] in self?.send("history-open",id: id,scope: state.editor_scope) }]
-        if !state.board_open { detailActions.append(menuAction("attachments","paperclip") { [weak self] in self?.send("attachments-menu") }) }
+        let detailActions = [menuAction("doc-info","info.circle") { [weak self] in self?.send("doc-info",id: id) },menuAction("history","clock.arrow.circlepath") { [weak self] in self?.send("history-open",id: id,scope: state.editor_scope) }]
         let info = UIMenu(title: label("doc-info"),image: UIImage(systemName: "info.circle"),children: detailActions)
         let export: [UIMenuElement] = [markdownExportMenu { [weak self] mode in
             guard let self,self.state?.current == id,self.state?.editor_scope == state.editor_scope,self.state?.busy == false else { return }
             self.send("export",value: mode,id: id,scope: state.editor_scope)
         },menuAction("pdf","doc.richtext") { [weak self] in self?.send("pdf",id: id) }]
-        var groups: [UIMenuElement] = state.board_open ? [] : [search]
+        var groups: [UIMenuElement] = []
         if let current = state.document_theme {
             let choices = state.document_theme_choices.compactMap { pair -> UIAction? in
                 guard pair.count == 2 else { return nil }
@@ -2400,6 +2434,13 @@ private final class FeiRenameController: UITableViewController, UITextFieldDeleg
     func textFieldShouldReturn(_ textField: UITextField) -> Bool { saveTitle(); return true }
 }
 
+
+@_cdecl("fei_ios_compact_catalogue")
+@MainActor func feiIOSCompactCatalogue() -> Bool {
+    guard !feiIOSIsPhone(), let host = EditorHost.active,
+          let window = host.navigationController?.viewIfLoaded?.window else { return true }
+    return window.bounds.width <= window.bounds.height || host.padWorkspace?.visibleBrowserController != nil
+}
 
 @_cdecl("fei_ios_is_phone")
 func feiIOSIsPhone() -> Bool {

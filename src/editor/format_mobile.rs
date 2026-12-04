@@ -1,6 +1,6 @@
 //! Native format controls use the desktop editor's operations and palettes.
 use super::{core::{BlockSel, Selection}, table_ops::CellSel, view::{Editor, Mark}};
-use crate::{model::{Align, BlockKind, BlockId, ColorName, Marks}, settings::tr, theme};
+use crate::{model::{Align, BlockKind, ColorName, Marks}, settings::tr, theme};
 use gpui::*;
 use serde_json::{Value,json};
 use std::sync::atomic::{AtomicU64,Ordering};
@@ -202,31 +202,6 @@ impl Editor {
             _ => {}
         }
         self.present_format_controls(None,cx);
-    }
-
-    pub(crate) fn present_outline_controls(&mut self, _cx: &mut Context<Self>) {
-        self.table_menu = None;
-        let stamp = SelectionStamp::capture(self,"outline");
-        let mut actions: Vec<_> = super::catalogue::entries(&self.core.doc).into_iter().map(|entry| {
-            let mut item = control(&entry.id.0.to_string(),&entry.text,Some(entry.id) == self.cat_active);
-            item["depth"] = json!(entry.level.saturating_sub(1));
-            item
-        }).collect();
-        if actions.is_empty() { actions.push(control(&super::core::TITLE.0.to_string(),&crate::settings::display_title(&self.core.doc.title.text),true)); }
-        let request = json!({"serial":stamp.serial,"namespace":"outline","command":"outline-action","title":tr("文档目录","Outline"),"done":tr("完成","Done"),
-            "context":"","sections":[group("outline",tr("标题","Headings"),false,actions)]});
-        self.format_menu = Some(stamp);
-        self.dismiss_touch_menu();
-        show_format_request(&request);
-    }
-
-    pub(crate) fn mobile_outline_action(&mut self, serial: u64, name: &str, cx: &mut Context<Self>) {
-        let Some(stamp) = self.format_menu.take() else { return };
-        let id = name.parse::<u64>().ok().map(BlockId);
-        let Some(id) = id.filter(|id| *id == super::core::TITLE || super::catalogue::entries(&self.core.doc).iter().any(|entry|entry.id == *id)) else { self.invalidate_table_controls(); return };
-        if !stamp.matches(self,serial,"outline") { self.invalidate_table_controls(); return; }
-        self.invalidate_table_controls();
-        self.jump_to_heading(id,cx);
     }
 }
 

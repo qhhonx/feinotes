@@ -26,8 +26,8 @@ final class FindUITests: XCTestCase {
         title.typeText("Alpha Find \(stamp)")
         app.buttons["fei.rename.save"].tap()
         XCTAssertTrue(app.navigationBars["Alpha Find \(stamp)"].waitForExistence(timeout: 5))
-        app.buttons["fei.more"].tap()
-        app.sheets.buttons["文档内查找"].tap()
+        if app.buttons["fei.edit.done"].firstMatch.isHittable { app.buttons["fei.edit.done"].firstMatch.tap() }
+        app.buttons["fei.edit.find"].firstMatch.tap()
         let query = app.searchFields.firstMatch
         XCTAssertTrue(query.waitForExistence(timeout: 10),app.debugDescription)
         query.typeText("alpha")
@@ -81,16 +81,16 @@ final class FindUITests: XCTestCase {
         app.sheets.buttons["编辑和格式"].tap()
         app.sheets.buttons["撤销"].tap()
         XCTAssertTrue(app.navigationBars["Alpha Find \(stamp)"].waitForExistence(timeout: 5))
-        app.buttons["fei.more"].tap()
-        app.sheets.buttons["文档内查找"].tap()
+        if app.buttons["fei.edit.done"].firstMatch.isHittable { app.buttons["fei.edit.done"].firstMatch.tap() }
+        app.buttons["fei.edit.find"].firstMatch.tap()
         XCTAssertTrue(app.searchFields["find.searchField"].waitForExistence(timeout: 5))
         setQuery("alpha")
         count(3)
         shot("find-05-replace-all-undo")
         closeFind()
         app.switchToReadingMode()
-        app.buttons["fei.more"].tap()
-        app.sheets.buttons["文档内查找"].tap()
+        if app.buttons["fei.edit.done"].firstMatch.isHittable { app.buttons["fei.edit.done"].firstMatch.tap() }
+        app.buttons["fei.edit.find"].firstMatch.tap()
         XCTAssertTrue(app.searchFields["find.searchField"].waitForExistence(timeout: 5))
         count(3)
         app.buttons["find.settingsButton"].firstMatch.tap()

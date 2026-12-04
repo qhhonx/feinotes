@@ -1487,5 +1487,5 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("{n} 个隐藏字段", "{n} gizli alan"),
     ("符合以下{}条件", "Koşulların {} sağlansın"),
     ("文档大纲", "Ana hat"),
-    ("在正文左侧显示标题目录。", "Başlıkları metnin yanında gösterir."),
+    ("在宽窗口打开文档时，恢复展开的目录。", "Geniş pencerelerde belgeleri açarken genişletilmiş içindekiler listesini geri yükler."),
 ];

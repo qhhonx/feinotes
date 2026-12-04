@@ -50,7 +50,7 @@ final class MobileNotesStyleUITests: XCTestCase {
     private func launchLightNotes(fixture: URL? = nil,stayInSettings: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["FEI_NOTES_MODE"] = "local"
-        if let fixture { app.launchEnvironment["FEI_MOBILE_QA_FIXTURES"] = fixture.path }
+        if let fixture { app.observeDocumentOutline(); app.launchEnvironment["FEI_MOBILE_QA_FIXTURES"] = fixture.path }
         XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
         app.launch()
         XCTAssertTrue(app.buttons["fei.settings"].waitForExistence(timeout: 15))
@@ -123,15 +123,17 @@ final class MobileNotesStyleUITests: XCTestCase {
         let toast = app.descendants(matching: .any)["fei.share.toast"].firstMatch
         if toast.exists { XCTAssertGreaterThanOrEqual(toast.frame.minY,mode.frame.maxY) }
 
-        noteMenu(app,["文档目录","Outline"])
-        XCTAssertTrue(app.tables["fei.outline.controls"].waitForExistence(timeout: 5))
+        try app.tapDocumentOutline()
+        XCTAssertEqual(app.documentOutlineState["outlineMode"] as? String,"Forced")
         shot("light-appearance-outline")
-        app.buttons["fei.outline.done"].tap()
+        try app.tapDocumentOutline()
 
-        noteMenu(app,["图片和附件","Images and attachments"],parent: ["文档信息","Document information"])
-        XCTAssertTrue(app.tables["fei.attachments.controls"].waitForExistence(timeout: 5))
+        app.buttons["fei.edit.objects-index"].tap()
+        let filter = app.buttons.matching(NSPredicate(format:"label IN %@",["附件","Attachments"])).firstMatch
+        XCTAssertTrue(filter.waitForExistence(timeout: 5))
+        filter.tap()
         shot("light-appearance-attachments")
-        app.buttons["fei.attachments.done"].tap()
+        app.buttons["fei.objects.done"].tap()
 
         app.buttons["fei.more"].tap()
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@",["编辑和格式","Editing and formatting","删除","Delete"])).firstMatch.isHittable)

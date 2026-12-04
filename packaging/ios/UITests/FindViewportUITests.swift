@@ -10,8 +10,8 @@ final class FindViewportUITests: XCTestCase {
         XCTAssertTrue(app.buttons["fei.settings"].waitForExistence(timeout: 15))
         app.buttons["fei.new"].tap()
         XCTAssertTrue(app.buttons["fei.more"].waitForExistence(timeout: 5))
-        app.buttons["fei.more"].tap()
-        app.sheets.buttons["文档内查找"].tap()
+        if app.buttons["fei.edit.done"].firstMatch.isHittable { app.buttons["fei.edit.done"].firstMatch.tap() }
+        app.buttons["fei.edit.find"].firstMatch.tap()
         XCTAssertTrue(app.searchFields["find.searchField"].waitForExistence(timeout: 5))
         XCUIDevice.shared.orientation = .landscapeLeft
         app.buttons["find.settingsButton"].firstMatch.tap()
@@ -59,8 +59,8 @@ final class FindViewportUITests: XCTestCase {
         title.typeText("FEI_VIEWPORT_\(stamp)")
         app.buttons["fei.rename.save"].tap()
         XCTAssertTrue(app.navigationBars["FEI_VIEWPORT_\(stamp)"].waitForExistence(timeout: 5))
-        app.buttons["fei.more"].tap()
-        app.sheets.buttons["文档内查找"].tap()
+        if app.buttons["fei.edit.done"].firstMatch.isHittable { app.buttons["fei.edit.done"].firstMatch.tap() }
+        app.buttons["fei.edit.find"].firstMatch.tap()
         let query = app.searchFields["find.searchField"]
         XCTAssertTrue(query.waitForExistence(timeout: 5))
         query.typeText("BEACON14")

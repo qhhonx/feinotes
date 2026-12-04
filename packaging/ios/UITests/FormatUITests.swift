@@ -8,12 +8,13 @@ final class FormatUITests: XCTestCase {
         add(attachment)
     }
 
-    func testSelectedWordFormatPalettesAndParagraphs() {
+    func testSelectedWordFormatPalettesAndParagraphs() throws {
         continueAfterFailure = false
         let stamp = Int(Date().timeIntervalSince1970)
         print("FORMAT_TOUCH_STAMP=\(stamp)")
         let app = XCUIApplication()
         app.launchEnvironment["FEI_NOTES_MODE"] = "local"
+        app.observeDocumentOutline()
         app.launch()
         XCTAssertTrue(app.buttons["fei.settings"].waitForExistence(timeout: 15))
         app.buttons["fei.new"].tap()
@@ -75,25 +76,17 @@ final class FormatUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         shot("format-07-landscape-heading")
         XCUIDevice.shared.orientation = .portrait
-        app.buttons["fei.more"].tap()
-        app.sheets.buttons["文档目录"].tap()
-        let outline = app.tables["fei.outline.controls"]
-        XCTAssertTrue(outline.waitForExistence(timeout: 5),app.debugDescription)
-        XCTAssertEqual(outline.cells.count,2)
-        shot("format-08-native-outline")
-        outline.cells.element(boundBy: 1).tap()
-        XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),object: outline)],timeout: 5) == .completed)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        try app.tapDocumentOutline()
+        XCTAssertEqual(app.documentOutlineState["outlineCount"] as? Int,2)
+        shot("format-08-document-outline")
+        try app.tapDocumentOutline(row: 1)
+        XCTAssertEqual(app.documentOutlineState["outlineMode"] as? String,"Unpinned")
         shot("format-09-outline-jump")
         app.switchToReadingMode()
-        app.buttons["fei.more"].tap()
-        XCTAssertTrue(app.sheets.buttons["文档目录"].waitForExistence(timeout: 5),app.debugDescription)
-        XCTAssertFalse(app.sheets.buttons["编辑和格式"].exists)
-        app.sheets.buttons["文档目录"].tap()
-        XCTAssertTrue(outline.waitForExistence(timeout: 5))
+        try app.tapDocumentOutline()
         XCTAssertEqual(app.keyboards.count,0)
-        outline.cells.element(boundBy: 0).tap()
-        XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),object: outline)],timeout: 5) == .completed)
+        try app.tapDocumentOutline(row: 0)
+        XCTAssertEqual(app.documentOutlineState["outlineMode"] as? String,"Unpinned")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["fei.settings"].waitForExistence(timeout: 5))
         print("FORMAT_TOUCH_COMPLETED=\(stamp)")

@@ -123,6 +123,8 @@ const BTN_W: f32 = 80.;
 
 impl Editor {
     pub fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "ios")]
+        { self.cat_overlay_open = false; }
         let replace = replace && !self.read_only;
         // Seed the query with a single-line selection, like the browser find bar.
         let (a, b) = self.core.ordered();
@@ -154,6 +156,18 @@ impl Editor {
         #[cfg(not(target_os = "ios"))]
         crate::gpui_compat::focus(window, &field.focus_handle(cx), cx);
         field.update(cx, |f, cx| f.select_all_text(cx));
+        self.scroll_to_current(window);
+        #[cfg(target_os = "ios")]
+        self.present_native_find(cx);
+        cx.notify();
+    }
+
+    #[cfg(all(any(target_os = "ios", target_os = "macos"), feature = "cloudkit-sync"))]
+    pub(crate) fn resume_navigation_find(&mut self, query: &str, replace: bool, current: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find(replace,window,cx);
+        self.find_field.update(cx, |field,cx|field.set_text(query,cx));
+        self.refresh_find(true,cx);
+        if let Some(find) = &mut self.find && let Some(i) = current.filter(|i| *i < find.matches.len()) { find.current = Some(i); }
         self.scroll_to_current(window);
         #[cfg(target_os = "ios")]
         self.present_native_find(cx);

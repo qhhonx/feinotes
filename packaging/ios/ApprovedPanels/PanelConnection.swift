@@ -30,6 +30,8 @@ struct PanelValues {
   var subtitle: String?
   var photo: UIImage?
   var photoPath: String?
+  @Published var attachmentsOnly = false
+  var preview: (Action) -> Void = { _ in }
   var perform: (Action) -> Void = { _ in }
   var edit: (String, String) -> Void = { _, _ in }
   var objectAction: (String, String) -> Void = { _, _ in }

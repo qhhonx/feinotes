@@ -1686,6 +1686,11 @@ impl Editor {
     #[cfg(target_os = "ios")]
     fn open_lightbox(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
         if !self.read_only && crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { self.open_native_image(id,window,cx); return; }
+        self.preview_mobile_image(id,cx);
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(super) fn preview_mobile_image(&mut self, id: BlockId, _cx: &mut Context<Self>) {
         if let Some(BlockKind::Image { src,caption,.. }) = self.core.kind_of(id) && let Some(path) = self.img.local(src)
             && let (Ok(path),Ok(title)) = (std::ffi::CString::new(path.to_string_lossy().as_bytes()),std::ffi::CString::new(caption.as_deref().unwrap_or(crate::settings::tr("图片","Image")))) {
             unsafe extern "C" { fn fei_ios_preview_named_file(path: *const std::ffi::c_char,title: *const std::ffi::c_char); }

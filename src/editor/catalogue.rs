@@ -58,15 +58,10 @@ pub struct PageLayout {
     pub cat: CatMode,
 }
 
-pub fn page_layout(o: f32, max: Option<f32>, has_cat: bool, pinned: bool) -> PageLayout {
-    #[cfg(target_os = "ios")]
-    if o < 700. || unsafe { crate::ipad::fei_ios_is_phone() } {
-        let margin = crate::editor_theme::style().num_override("mobile.page.padding").unwrap_or(18.).clamp(0., (o * 0.25).max(0.));
-        let ml = if super::overlays::mobile_block_handles() { margin.max(HANDLE_GUTTER) } else { margin };
-        return PageLayout { ml, mr: margin, content: (o - ml - margin).max(1.),
-            cat: CatMode::None };
-    }
-    page_layout_with_padding(o, max, has_cat, pinned, padding())
+#[cfg(target_os = "ios")]
+fn compact_catalogue(width: f32) -> bool {
+    width < RESPONSE_MIN + left_padding() + EDITOR_MIN + padding()
+        || unsafe { crate::ipad::fei_ios_compact_catalogue() }
 }
 
 fn page_layout_with_padding(o: f32, max: Option<f32>, has_cat: bool, pinned: bool, pad: f32) -> PageLayout {
@@ -199,6 +194,15 @@ impl Editor {
         }
     }
 
+    #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
+    pub(crate) fn catalogue_visible(&self) -> bool { matches!(self.layout.cat, CatMode::Pinned(_) | CatMode::Forced) }
+
+    #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
+    pub(crate) fn restore_catalogue(&mut self) {
+        if compact_catalogue(f32::from(self.pane_size().width)) { self.cat_overlay_open = true; }
+        else { self.cat_pinned = true; }
+    }
+
     /// Width of the text column.
     pub(super) fn content_width(&self) -> f32 {
         self.layout.content
@@ -223,9 +227,24 @@ impl Editor {
             self.cat_entries = Rc::new(entries(&self.core.doc));
         }
         let o = f32::from(self.pane_size().width);
-        // 外观 › 文档大纲 off: as a document without headings, no outline and no button
-        let shown = !crate::settings::prefs().hide_outline && !self.cat_entries.is_empty();
-        self.layout = page_layout(o, self.column_max(), shown, self.cat_pinned);
+        let shown = !self.cat_entries.is_empty();
+        #[cfg(target_os = "ios")]
+        if compact_catalogue(o) {
+            let mut layout = page_layout_with_padding(o, self.column_max(), false, false, padding());
+            if o < 700. || unsafe { crate::ipad::fei_ios_is_phone() } {
+                let margin = crate::editor_theme::style().num_override("mobile.page.padding").unwrap_or(18.).clamp(0., (o * 0.25).max(0.));
+                let gutter = if super::overlays::mobile_block_handles() { HANDLE_GUTTER } else { 48. };
+                layout.ml = margin.max(gutter);
+                layout.mr = margin;
+                layout.content = (o - layout.ml - layout.mr).max(1.);
+            }
+            if shown { layout.cat = if self.cat_overlay_open { CatMode::Forced } else { CatMode::Unpinned }; }
+            self.layout = layout;
+            return;
+        }
+        #[cfg(target_os = "ios")]
+        if std::mem::take(&mut self.cat_overlay_open) { self.cat_pinned = true; }
+        self.layout = page_layout_with_padding(o, self.column_max(), shown, self.cat_pinned, padding());
     }
 
     /// Scroll-spy: the last heading at most 90px below the viewport top. A
@@ -290,42 +309,54 @@ impl Editor {
         cx.notify();
     }
 
+    pub(super) fn unfold_navigation_target(&mut self, id: BlockId, cx: &mut Context<Self>) {
+        if self.item_of(id).is_some() { return; }
+        self.core.unfold_to(id);
+        if self.core.dirty {
+            self.core.dirty = false;
+            self.keep_read_only_fold();
+            cx.emit(super::view::EditorEvent::Changed);
+        }
+    }
+
     pub(super) fn jump_to_heading(&mut self, id: BlockId, cx: &mut Context<Self>) {
         self.cat_active = Some(id);
         self.cat_jump = Some(id);
         if id == TITLE {
             self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
         } else {
-            self.core.unfold_to(id);
-            if self.core.dirty {
-                self.core.dirty = false;
-                cx.emit(super::view::EditorEvent::Changed);
-            }
+            self.unfold_navigation_target(id,cx);
             self.reveal = Some((super::render::Reveal::Block(id), 0));
         }
         cx.notify();
     }
 
     pub(super) fn render_catalogue(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        #[cfg(target_os = "ios")]
+        if self.find.is_some() || self.board_open() || self.table_open() { return None; }
         let mode = self.layout.cat;
         if mode == CatMode::None {
             return None;
         }
         let floating = mode == CatMode::Forced;
-        let pinned = self.cat_pinned;
+        let mobile = cfg!(target_os = "ios");
+        let pinned = matches!(mode, CatMode::Pinned(_) | CatMode::Forced);
         // The collapsed control must fit inside even a compact theme's page gutter.
         let compact = !pinned && padding() < 42.;
         let pin = div()
             .id(SharedString::from(format!("cat-pin-{pinned}")))
             .absolute()
-            .left(px(if compact { 0. } else { 14. }))
-            .top(px(10.))
-            .size(px(24.))
+            .left(px(if mobile || compact { 0. } else { 14. }))
+            .top(px(if mobile { 0. } else { 10. }))
+            .size(px(if mobile { 44. } else { 24. }))
             .rounded(px(4.))
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
+            .role(gpui::Role::Button)
+            .accessibility_id("fei.catalogue.toggle")
+            .aria_label(crate::settings::text(if pinned { "收起目录" } else { "展开目录" }))
             .group("cat-pin")
             .hover(|s| s.bg(Theme::fill_hover_strong()))
             .active(|s| s.bg(theme::ta(31, 35, 41, 0.2)))
@@ -334,11 +365,19 @@ impl Editor {
                     .group_hover("cat-pin", |s| s.text_color(Theme::primary_500())),
             )
             .tip_label(if pinned { crate::settings::text("收起目录") } else { crate::settings::text("展开目录") }.into(), TipSide::Above)
-            .on_click(cx.listener(move |ed, _, _, cx| ed.set_cat_pinned(!pinned, cx)));
+            .on_click(cx.listener(move |ed, _, _, cx| {
+                #[cfg(target_os = "ios")]
+                if compact_catalogue(f32::from(ed.pane_size().width)) {
+                    ed.cat_overlay_open = !ed.cat_overlay_open;
+                    cx.notify();
+                    return;
+                }
+                ed.set_cat_pinned(!pinned, cx)
+            }));
 
         let list_w = match mode {
             CatMode::Pinned(u) => Some(u.min(RESPONSE_MAX) - 4.),
-            CatMode::Forced if floating => Some(UNFOLD),
+            CatMode::Forced => Some(UNFOLD.min((f32::from(self.pane_size().width) - 12.).max(44.))),
             _ => None,
         };
         let pane = self.pane_size();
@@ -347,20 +386,40 @@ impl Editor {
             let at = self.list.logical_scroll_top();
             if at.item_ix == 0 { (super::cover::cover_height(window) - f32::from(at.offset_in_item)).max(0.) } else { 0. }
         });
-        let body = list_w.map(|w| self.catalogue_list(w, f32::from(pane.height) - top - PIN_H - 40., window, cx));
+        let top = if mobile { super::render::editor_chrome_insets().0 + 2. } else { top };
+        let pin_h = if mobile { 44. } else { PIN_H };
+        let bottom = if mobile { super::render::editor_chrome_insets().1 + 16. } else { 40. };
+        let body = list_w.map(|w| self.catalogue_list(w, f32::from(pane.height) - top - pin_h - bottom, window, cx));
         Some(
             div()
                 .id("catalogue")
                 .absolute()
                 .left_0()
                 .top(px(top))
-                .pl(px(if compact { 0. } else { 4. }))
-                .pt(px(PIN_H))
+                .pl(px(if mobile || compact { 0. } else { 4. }))
+                .pt(px(pin_h))
                 .block_mouse_except_scroll()
                 .cursor(CursorStyle::Arrow)
-                .when(list_w.is_none(), |d| d.w(px(if compact { padding() } else { 42. })).h(px(PIN_H)).pt_0())
-                .when(floating, |d| d.bg(theme::ta(255, 255, 255, 0.96)).rounded(px(8.)))
+                .when(list_w.is_none(), |d| d.w(px(if mobile { 44. } else if compact { padding() } else { 42. })).h(px(pin_h)).pt_0())
+                .when(floating, |d| d.occlude().bg(Theme::popover_bg()).rounded(px(8.)).shadow_sm())
+                .map(|d| {
+                    #[cfg(target_os = "ios")]
+                    let d = d.when(floating, |d| d.on_mouse_down_out(cx.listener(|ed, ev: &MouseDownEvent, w, cx| {
+                        if ev.button == MouseButton::Left {
+                            ed.cat_overlay_open = false;
+                            w.prevent_default();
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    })));
+                    d
+                })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .map(|d| {
+                    #[cfg(target_os = "ios")]
+                    let d = d.child(super::touch::catalogue_target());
+                    d
+                })
                 .child(pin)
                 .children(body)
                 .into_any_element(),
@@ -399,8 +458,9 @@ impl Editor {
         let entity = cx.entity();
         let n = rows.len();
         let rows = Rc::new(rows);
-        let h = (n as f32 * ROW_H + 22.).min(max_h.max(ROW_H));
-        let scrolls = n as f32 * ROW_H + 22. > h;
+        let row_h = if cfg!(target_os = "ios") { 44. } else { ROW_H };
+        let h = (n as f32 * row_h + 22.).min(max_h.max(row_h));
+        let scrolls = n as f32 * row_h + 22. > h;
         let list = uniform_list("catalogue-list", n, move |range, window, _| {
             range
                 .map(|ix| {
@@ -419,10 +479,12 @@ impl Editor {
                     let group = SharedString::from(format!("cat-row-{ix}"));
                     let row = div()
                         .id(("cat-row", ix))
+                        .role(gpui::Role::Button).aria_label(e.text.clone())
                         .group(group.clone())
                         .w(px(text_w))
-                        .h(px(ROW_H))
-                        .pb(px(8.))
+                        .h(px(row_h))
+                        .when(cfg!(target_os = "ios"), |d| d.items_center())
+                        .when(!cfg!(target_os = "ios"), |d| d.pb(px(8.)))
                         .pl(px(indent))
                         .flex()
                         .cursor_pointer()
@@ -430,7 +492,7 @@ impl Editor {
                             div()
                                 .id(("cat-fold", ix))
                                 .flex_none()
-                                .w(px(16.))
+                                .w(px(if cfg!(target_os = "ios") { 32. } else { 16. }))
                                 .h(px(22.))
                                 .px(px(3.))
                                 .py(px(6.))
@@ -438,7 +500,7 @@ impl Editor {
                                     d.child(
                                         div()
                                             .size(px(10.))
-                                            .when(!folded, |d| d.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
+                                            .when(!folded && !cfg!(target_os = "ios"), |d| d.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
                                             .child(
                                                 icon(if folded { "triangle-right" } else { "triangle-down" }, 10., Theme::icon())
                                                     .hover(|s| s.text_color(Theme::text())),
@@ -470,7 +532,11 @@ impl Editor {
                                 .text_ellipsis()
                                 .child(ui_text(e.text.clone())),
                         )
-                        .on_click(move |_, _, cx| ent.update(cx, |ed, cx| ed.jump_to_heading(id, cx)));
+                        .on_click(move |_, _, cx| ent.update(cx, |ed, cx| {
+                            #[cfg(target_os = "ios")]
+                            { ed.cat_overlay_open = false; }
+                            ed.jump_to_heading(id, cx)
+                        }));
                     if f32::from(full_w) > avail { row.tip_label(e.text.to_string(), TipSide::Right) } else { row }
                 })
                 .collect()

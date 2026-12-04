@@ -8,6 +8,25 @@ import os
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication,didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool { FeiReminderNotifications.shared.start(); return true }
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard builder.system == .main else { return }
+        let command = UIKeyCommand(title: NSLocalizedString("Find", comment: ""),
+                                   action: #selector(findFromApplication(_:)), input: "f", modifierFlags: .command)
+        command.wantsPriorityOverSystemBehavior = true
+        builder.insertChild(UIMenu(options: .displayInline, children: [command]), atStartOfMenu: .root)
+    }
+    private var documentForFind: FeiNavigationCoordinator? {
+        guard let host = EditorHost.active, host.navigationController?.viewIfLoaded?.window?.isKeyWindow == true,
+              host.navigationController?.topViewController?.presentedViewController == nil,
+              host.editorHasMarkedText == false, let navigation = host.navigationCoordinator, navigation.canNavigateDocument else { return nil }
+        return navigation
+    }
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(findFromApplication(_:)) { return documentForFind != nil }
+        return super.canPerformAction(action, withSender: sender)
+    }
+    @objc private func findFromApplication(_ sender: Any?) { documentForFind?.openDocumentNavigation("find") }
     func applicationWillTerminate(_ application: UIApplication) { EditorHost.active?.stopForTermination() }
     func application(
         _ application: UIApplication,
@@ -253,7 +272,7 @@ final class EditorHost: FeiRouteController {
 
     var followsBodySelection: Bool {
         if let object = editingPanel?.topViewController as? FeiObjectForm { return object.followsBodySelection }
-        return editingPanel?.topViewController is FeiEditorControls
+        return (editingPanel?.topViewController as? FeiEditorControls)?.followsBodySelection == true
     }
 
     func selectPanelTarget(at point: CGPoint) {
@@ -658,7 +677,7 @@ final class EditorHost: FeiRouteController {
     }
     func handoffEditorReady(scope: String) -> Bool {
         guard let state = toolbarState, state.kind == "note", state.editor_scope == scope,
-              state.can_edit, state.write_allowed, !state.busy, !state.find_active, !state.objectWorkspaceOpen,
+              !state.busy, !state.find_active, !state.objectWorkspaceOpen,
               let frame = editorView, !frame.isHidden, frame.bounds.height > 0,
               let window = frame.window, window.isKeyWindow, window.windowScene?.activationState == .foregroundActive,
               let route = frame.controller.parent as? FeiRouteController, let navigation = route.navigationController,
@@ -682,6 +701,7 @@ final class EditorHost: FeiRouteController {
 
     var panelCanUndo: Bool { toolbarState?.can_undo == true }
     func updateEditorToolbar(_ state: FeiNavigationState) {
+        if toolbarState?.editor_scope != state.editor_scope || !state.can_edit { hiddenKeyboardScope = nil }
         if editingPanel != nil && (editingPanelScope != state.editor_scope || state.kind != "note" || state.find_active || state.objectWorkspaceOpen || state.conflict_review || toolbarState?.can_edit != state.can_edit) {
             removeEditingPanel()
         }
@@ -694,6 +714,7 @@ final class EditorHost: FeiRouteController {
         if let qa = state.qa {
             var probe = qa.scroll.data(using:.utf8).flatMap { try? JSONSerialization.jsonObject(with:$0) as? [String:Any] } ?? [:]
             probe["qa_title"]=qa.title;probe["qa_body"]=qa.body
+            probe["qa_selection"] = [qa.selection.anchor.block, UInt64(qa.selection.anchor.offset), qa.selection.head.block, UInt64(qa.selection.head.offset)]
             if ProcessInfo.processInfo.environment["FEI_LIVE_CLOUD_PROBE"] == "1" {
                 editorView?.isAccessibilityElement=false
                 liveQAProbe.isAccessibilityElement=true;liveQAProbe.isUserInteractionEnabled=false
@@ -816,6 +837,7 @@ final class EditorHost: FeiRouteController {
     }
     @objc private func editorKeyboardHidden() { keyboardEndFrame = .null }
 
+    func ownsDocumentInput(_ input: UIView) -> Bool { editorView.map { input.isDescendant(of: $0) } == true }
     private var editorOwnsFirstResponder: Bool {
         func focused(_ view: UIView) -> Bool { view.isFirstResponder || view.subviews.contains(where: focused) }
         guard toolbarState?.kind == "note",let editorView,!editorView.isHidden,editorView.window != nil else { return false }
@@ -840,8 +862,13 @@ final class EditorHost: FeiRouteController {
 
     var acceptsSlashKeys: Bool { acceptsDocumentKeyCommands && toolbarState?.slash_row != nil && !editorHasMarkedText }
 
+    private var hiddenKeyboardScope: String?
+    func setKeyboardHiddenWhileEditing(_ hidden: Bool) {
+        hiddenKeyboardScope = hidden ? toolbarState?.editor_scope : nil
+    }
     var editorHasKeyboardFocus: Bool {
-        editorOwnsFirstResponder && (editorHasSoftwareKeyboard || GCKeyboard.coalesced != nil)
+        if let scope = hiddenKeyboardScope, scope == toolbarState?.editor_scope, toolbarState?.can_edit == true { return true }
+        return editorOwnsFirstResponder && (editorHasSoftwareKeyboard || GCKeyboard.coalesced != nil)
     }
 
 
@@ -1151,7 +1178,7 @@ private final class EditorFrameView: UIView, UIGestureRecognizerDelegate {
         let option: UIKeyModifierFlags = [.command,.alternate]
         let shift: UIKeyModifierFlags = [.command,.shift]
         var bindings: [(String,UIKeyModifierFlags)] = [
-            ("b",command),("i",command),("u",command),("k",command),("z",command),("y",command),
+            ("b",command),("i",command),("u",command),("f",command),("k",command),("z",command),("y",command),
             ("z",shift),("x",shift),("c",[.command,.control]),("h",option),("w",option),
             ("t",option),("c",option),("s",option),("a",option),("l",shift),("e",shift),("r",shift),
             ("7",shift),("8",shift),(".",shift),("v",shift),("c",shift)

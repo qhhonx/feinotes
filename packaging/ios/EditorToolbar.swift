@@ -244,7 +244,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                 navigationItems.append(button("slash.circle","slash","slash",#selector(slashCommand)))
                 navigationItems += [button("textformat.size","format-text","styles",#selector(stylesCommand)),button("plus","insert","insert",#selector(insertCommand))]
                 if next.existing_link == true { navigationItems.insert(contentsOf:existingLinkActions(),at:0) }
-                navigationItems.append(objectIndexButton())
+                if nextMode == "idle" { navigationItems += [objectIndexButton(),findButton()] }
                 if blockTools { navigationItems.append(button("square.stack","block-actions","block-actions",#selector(blockActions))) }
                 if topTools && typing { navigationItems.append(keyboardButton) }
             }
@@ -396,7 +396,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                         commandButtons=actions
                         setPhoneEditingItems(actions)
                     } else {
-                        var actions = [editing.styles,quickAction("character.cursor.ibeam","select-word","select-word"),editing.block,editing.insert,objectIndexButton(),editing.undo,editing.keyboard]
+                        var actions = [editing.styles,quickAction("character.cursor.ibeam","select-word","select-word"),editing.block,editing.insert,editing.undo,editing.keyboard]
                         if #available(iOS 17, *) {
                             let latin = UIImage.SymbolConfiguration(locale: Locale(identifier: "en"))
                             actions[1].image = UIImage(systemName: "character.cursor.ibeam", withConfiguration: latin)
@@ -415,7 +415,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                         setPhoneEditingItems(actions)
                     }
                 } else {
-                    let commands = [editing.styles,editing.insert,objectIndexButton(),spacer(),editing.undo,editing.keyboard]
+                    let commands = [editing.styles,editing.insert,spacer(),editing.undo,editing.keyboard]
                     componentBar.items = stacked ? [spacer()] + editing.components + [spacer()] : nil
                     items = stacked ? commands : editing.components + commands
                 }
@@ -423,12 +423,15 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
             } else if topTools {
                 setItems(nil,animated: false)
             } else {
-                if nextMode == "read-only" {
-                    items = nil
+                if nextMode == "read-only" || nextMode == "locked" && next.current != nil && !next.busy && !next.conflict_review {
+                    let browsing = [objectIndexButton(),findButton()]
+                    commandButtons = browsing
+                    if compact { setItems(nil,animated:false); setPhoneEditingItems(browsing) }
+                    else { items = browsing }
                 } else if nextMode == "idle" {
                     let checklist = button("checklist","todo","quick-checklist",#selector(quickChecklist))
                     let insert = button("plus","insert","insert",#selector(insertCommand))
-                    let commands = [checklist,insert,objectIndexButton(),undoItem(),keyboardButton]
+                    let commands = [checklist,insert,objectIndexButton(),findButton(),undoItem(),keyboardButton]
                     commandButtons = commands
                     if compact {
                         setItems(nil,animated:false)
@@ -479,7 +482,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
             }
         }
         if dockHost != nil {
-            updatePhoneEditingStrip(visible: compact && (nextMode == "editing" || nextMode == "idle" || nextMode == "block-range" || insertScope != nil || inlineFormatMode != nil || next.slash_row != nil || next.can_edit && !next.busy && (next.context_object != nil || next.image_target != nil || next.table_active)))
+            updatePhoneEditingStrip(visible: compact && (nextMode == "read-only" || nextMode == "locked" && next.current != nil && !next.busy && !next.conflict_review || nextMode == "editing" || nextMode == "idle" || nextMode == "block-range" || insertScope != nil || inlineFormatMode != nil || next.slash_row != nil || next.can_edit && !next.busy && (next.context_object != nil || next.image_target != nil || next.table_active)))
         }
     }
     private func rangeItems(_ range: FeiNavigationState.BlockRange,busy: Bool,topTools: Bool) -> [UIBarButtonItem] {
@@ -686,6 +689,10 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
         item.accessibilityIdentifier = "fei.edit.nav-candidates."+items.map { $0.accessibilityIdentifier ?? "" }.joined(separator:"-")
         return item
     }
+    private func findButton() -> UIBarButtonItem {
+        button("magnifyingglass","find","find",#selector(findDocument))
+    }
+    @objc private func findDocument() { coordinator?.openDocumentNavigation("find") }
     private func objectIndexButton() -> UIBarButtonItem {
         button("scope","objects-index","objects-index",#selector(openObjectIndex))
     }
@@ -753,6 +760,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
     }
     @objc private func keyboardCommand() {
         updateKeyboardVisibility()
-        send(keyboardVisible ? "done" : "keyboard")
+        EditorHost.active?.setKeyboardHiddenWhileEditing(keyboardVisible)
+        send(keyboardVisible ? "hide-keyboard" : "keyboard")
     }
 }

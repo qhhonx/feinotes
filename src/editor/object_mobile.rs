@@ -64,13 +64,13 @@ impl Editor {
         }
     }
 
-    fn mobile_objects(&self, editable: bool) -> Vec<(String,String)> {
+    fn mobile_objects(&self) -> Vec<(String,String)> {
         let mut objects = Vec::new();
         let mut board_number = 0;
         let mut image_number = 0;
         self.core.doc.for_each_block(|block| {
             if let BlockKind::Code { caption,lang,.. } = &block.kind { objects.push((format!("code:{}:0",block.id.0),format!("{}：{} ({lang})",tr("代码块","Code block"),caption.as_deref().unwrap_or(crate::settings::text(super::caption::CODE_CAPTION))))); }
-            if !editable { return; }
+            if matches!(block.kind,BlockKind::Table(_)) { objects.push((format!("table:{}:0",block.id.0),tr("正文表格","Table").into())); }
             if let Some((kind,title))=container_info(&block.kind) {
                 objects.push((format!("{kind}:{}:0",block.id.0),title.to_owned()));
             }
@@ -86,7 +86,7 @@ impl Editor {
             if matches!(block.kind,BlockKind::Countdown(_)) { objects.push((format!("countdown:{}:0",block.id.0),tr("倒计时","Countdown").into())); }
             if matches!(block.kind,BlockKind::Board(_)) {
                 board_number += 1;
-                objects.push((format!("board:{}:0",block.id.0),format!("{} {board_number}",tr("编辑画板","Edit board"))));
+                objects.push((format!("board:{}:0",block.id.0),format!("{} {board_number}",tr("画板","Board"))));
             }
             for (range,marks) in block.text.spans() {
                 let Some(inline) = &marks.inline else { continue };
@@ -94,6 +94,7 @@ impl Editor {
                     InlineKind::File(file)=>("file-preview",tr("附件","Attachment"),file.name.clone()),
                     InlineKind::Equation(source)=>("equation",tr("公式","Equation"),source.clone()),
                     InlineKind::Button(button)=>("button",tr("按钮","Button"),button.text.clone()),
+                    InlineKind::DocLink(link)=>("document-link",tr("文档链接","Document link"),link.title.clone()),
                     InlineKind::Reminder(reminder)=>("reminder",tr("日期提醒","Date reminder"),super::reminder::reminder_label(reminder," ")),
                     _=>continue,
                 };
@@ -107,11 +108,14 @@ impl Editor {
     }
 
     pub(crate) fn present_object_list(&mut self, cx: &mut Context<Self>) {
-        let editable = !self.read_only && crate::cloud_sync::shared::can_edit_in(&self.library_root,cx);
+        self.present_object_index(false,"",cx);
+    }
+
+    pub(crate) fn present_object_index(&mut self, attachments: bool, query: &str, _cx: &mut Context<Self>) {
         let stamp = SelectionStamp::capture(self,"object-list");
-        let mut actions: Vec<_> = self.mobile_objects(editable).into_iter().map(|(key,title)| { let mut a = control(&key,&title,false); a["dismiss"] = json!(true); a }).collect();
-        if actions.is_empty() { let mut a = control("empty",tr("暂无可设置内容","No configurable content"),false); a["enabled"] = json!(false); actions.push(a); }
-        let request = json!({"serial":stamp.serial,"namespace":"objects","command":"object-open","title":if editable { tr("内容设置","Content settings") } else { tr("代码块工具","Code tools") },"done":tr("完成","Done"),"context":"","sections":[group("objects",tr("当前文档","Current document"),false,actions)]});
+        let mut actions: Vec<_> = self.mobile_objects().into_iter().map(|(key,title)| { let mut a = control(&key,&title,false); a["dismiss"] = json!(true); a }).collect();
+        if actions.is_empty() { let mut a = control("empty",tr("暂无文内对象","No objects in this document"),false); a["enabled"] = json!(false); actions.push(a); }
+        let request = json!({"serial":stamp.serial,"namespace":"objects","index_attachments":attachments,"index_query":query,"command":"object-open","title":tr("文内索引","Document index"),"done":tr("完成","Done"),"context":"","sections":[group("objects",tr("当前文档","Current document"),false,actions)]});
         self.table_menu = None;
         self.format_menu = Some(stamp);
         self.dismiss_touch_menu();
@@ -196,12 +200,24 @@ impl Editor {
         if let Some(key) = [self.mobile_context_object(),self.mobile_enclosing_container()].into_iter().flatten().find(|key|Some(key.as_str()) == target) { self.open_object_key(&key,window,cx); }
     }
 
-    pub(crate) fn mobile_object_open(&mut self, serial: u64, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn mobile_object_open(&mut self, serial: u64, name: &str, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(stamp) = self.format_menu.as_ref() else { return };
         if stamp.serial != serial { return; }
         if !stamp.matches(self,serial,"object-list") { self.invalidate_table_controls(); return; }
-        if !self.mobile_objects(!self.read_only && crate::cloud_sync::shared::can_edit_in(&self.library_root,cx)).iter().any(|(key,_)|key == name) { return; }
-        self.open_object_key(name,window,cx);
+        let (preview, key) = name.strip_prefix("preview|").map_or((false,name),|key|(true,key));
+        if !self.mobile_objects().iter().any(|(value,_)|value == key) { return; }
+        let mut parts = key.split(':');
+        let (Some(kind),Some(block),Some(offset)) = (parts.next(),parts.next().and_then(|v|v.parse().ok()).map(BlockId),parts.next().and_then(|v|v.parse().ok())) else { return };
+        self.format_menu = None;
+        self.unfold_navigation_target(block,cx);
+        let pos = Pos::new(block,offset);
+        self.autoscroll = false;
+        self.reveal = Some((if offset > 0 { super::render::Reveal::Find(pos) } else { super::render::Reveal::Block(block) },0));
+        if preview {
+            if kind == "file-preview" && let Some((file,_)) = self.mobile_file_at(pos) { self.preview_file(&file,cx); }
+            if kind == "image" { self.preview_mobile_image(block,cx); }
+        }
+        cx.notify();
     }
 
     pub(crate) fn mobile_object_shortcut(&mut self, token: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
