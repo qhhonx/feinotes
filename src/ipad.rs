@@ -560,7 +560,7 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
         ("undo",tr("撤销","Undo")),("redo",tr("重做","Redo")),
         ("format-text",tr("文字样式","Text style")),("format-block",tr("段落类型","Block type")),("format-more",tr("完整格式","All formatting")),("block-actions",tr("块操作","Block actions")),
         ("append-row",tr("在下方插入行","Insert row below")),("append-column",tr("在右侧插入列","Insert column right")),
-        ("edit-board",tr("编辑画板","Edit board")),("copy-code",tr("复制代码","Copy code")),("wrap-code",tr("自动换行","Wrap lines")),("fold-code",tr("折叠代码","Fold code")),("expand-code",tr("展开代码","Expand code")),("export-file",tr("导出附件","Export attachment")),("open-preview",tr("打开附件预览","Open attachment preview")),
+        ("objects-index",tr("查找文内对象","Find objects in document")),("edit-board",tr("编辑画板","Edit board")),("copy-code",tr("复制代码","Copy code")),("wrap-code",tr("自动换行","Wrap lines")),("fold-code",tr("折叠代码","Fold code")),("expand-code",tr("展开代码","Expand code")),("export-file",tr("导出附件","Export attachment")),("open-preview",tr("打开附件预览","Open attachment preview")),
         ("open-linked-page",tr("打开链接","Open link")),("timer-minutes",tr("%d 分钟","%d min")),("edit-link",tr("编辑链接文字与地址","Edit link text and URL")),
         ("photo",tr("照片","Photos")),("attachment",tr("附件","Attachment")),("image-adjust",tr("调整图片","Adjust image")),("image-crop",tr("裁剪","Crop")),("select-current-block",tr("选择整块","Select block")),("object-tools",tr("对象设置","Object settings")),
         ("select-blocks",tr("选择整块","Select blocks")),
@@ -1017,9 +1017,6 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                                 _=>{}
                             }
                         }
-                        "objects-menu" => {
-                            if let Some(editor) = &workspace.editor { editor.update(cx,|ed,cx|ed.present_object_list(cx)); }
-                        }
                         "object-open" => {
                             if let (Some(serial),Some(name),Some(editor)) = (command.selection_serial,command.value.as_deref(),workspace.editor.as_ref()) {
                                 editor.update(cx,|ed,cx|ed.mobile_object_open(serial,name,window,cx));
@@ -1081,13 +1078,6 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                             && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => {
                             if let (Some(name),Some(editor)) = (command.value.as_deref(),workspace.editor.as_ref()) {
                                 editor.update(cx,|ed,cx| ed.apply_inline_format(name,window,cx));
-                            }
-                        }
-                        "text-cleanup" if workspace.view == crate::app::View::Doc && workspace.history.is_none()
-                            && !workspace.library_switching && workspace.confirm.is_none() && id == workspace.current
-                            && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => {
-                            if let (Some(name),Some(editor)) = (command.value.as_deref(),workspace.editor.as_ref()) {
-                                editor.update(cx,|ed,cx| ed.mobile_text_cleanup(name,window,cx));
                             }
                         }
                         "format-menu" => {
@@ -1482,6 +1472,9 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                                     if let Some(editor) = &workspace.editor { editor.update(cx,|ed,cx|{ ed.cancel_background_composition(cx); ed.finish_mobile_block_picking(cx); ed.core.clear_block_sel(); ed.hover = None; ed.dismiss_mobile_format(cx); }); }
                                     workspace.flush(cx);
                                     ffi::gpui_ios_hide_keyboard(ffi::gpui_ios_get_window());
+                                }
+                                Some("objects-index") if workspace.history.is_none() => {
+                                    if let Some(editor) = &workspace.editor { editor.update(cx,|ed,cx|ed.present_object_list(cx)); }
                                 }
                                 Some("edit") => workspace.set_mode(false,window,cx),
                                 Some("quick-checklist" | "quick-insert") if crate::cloud_sync::shared::can_edit_in(workspace.store.root(),cx) => {

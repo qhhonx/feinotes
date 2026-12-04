@@ -1194,7 +1194,12 @@ impl Editor {
         let slash = self.slash.as_ref()?;
         let scope = format!("{}:{}:{}",slash.block.0,slash.trigger,self.slash_query());
         let items: Vec<_> = self.slash_results().into_iter().enumerate().map(|(rank, index)| {
-            serde_json::json!({"index":index, "title":crate::settings::text(menus::SLASH_ITEMS[index].label),
+            let item = &menus::SLASH_ITEMS[index];
+            let title = match item.kind {
+                menus::SlashKind::Heading(level) if crate::settings::lang() == crate::settings::Lang::Zh => format!("标题 {level}"),
+                _ => crate::settings::text(item.label).to_owned(),
+            };
+            serde_json::json!({"index":index, "title":title,
                 "selected":rank == slash.selected})
         }).collect();
         Some(serde_json::json!({"scope":scope, "items":items}))

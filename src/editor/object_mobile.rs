@@ -220,6 +220,7 @@ impl Editor {
                     if action == "export-file" { self.download_file(&f,cx); } else { self.open_file(&f,cx); }
                 }
             }
+            ("block-actions",Some(BlockKind::Board(_))) if !self.composing() => self.present_block_controls(block,cx),
             ("edit-board",Some(BlockKind::Board(_))) => self.open_board(block,window,cx),
             _ => {}
         }

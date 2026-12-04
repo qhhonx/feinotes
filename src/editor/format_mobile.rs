@@ -123,12 +123,9 @@ impl Editor {
             group("text-highlights",tr("文字背景色","Text highlight"),true,palette(&format!("{prefix}highlight:"),&theme::BG_COLORS,bg.as_ref().map(|v|theme::bg_canon(&v.0)),theme::bg_color)),
         ];
         if !nested {
-            let mut writing = vec![control("copy-markdown",tr("复制为 Markdown","Copy as Markdown"),false),
-                control("paste-plain",tr("粘贴为纯文本","Paste as plain text"),false),
-                control("space-document",tr("整理本文中西文空格","Space CJK and Latin text in this document"),false)];
-            if !self.markdown { writing.push(control("last-color",tr("应用上次颜色","Apply last colors"),false)); }
-            sections.push(group("writing",tr("更多文字操作","More text actions"),true,writing));
-            sections[0]["actions"].as_array_mut().unwrap().push(submenu("writing-menu",tr("更多文字操作","More text actions"),"writing"));
+            if !self.markdown {
+                sections[0]["actions"].as_array_mut().unwrap().push(control("last-color",tr("应用上次颜色","Apply last colors"),false));
+            }
             for (key,title,enabled) in [("indent",tr("增加缩进","Indent"),self.core.selected_blocks().iter().any(|id|self.core.can_indent(*id))),
                 ("outdent",tr("减少缩进","Outdent"),self.core.selected_blocks().iter().any(|id|self.core.can_outdent(*id)))] {
                 let mut action = control(key,title,false); action["enabled"] = json!(enabled);
@@ -192,22 +189,11 @@ impl Editor {
         show_format_request(&request);
     }
 
-    pub(crate) fn mobile_text_cleanup(&mut self, name:&str, window:&mut Window, cx:&mut Context<Self>) {
-        if self.read_only || self.marked.is_some() || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) {return}
-        match name {
-            "copy-markdown" => self.copy_markdown(cx),
-            "paste-plain" => { crate::gpui_compat::focus(window,&self.focus,cx); self.paste(true,window,cx); }
-            "space-document" => self.space_document_text(window,cx),
-            _=>{}
-        }
-    }
-
     pub(crate) fn mobile_format_action(&mut self, serial: u64, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(stamp) = self.format_menu.take() else { return };
         if !stamp.matches(self,serial,"format") || self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { self.invalidate_table_controls(); return; }
         if name == "link" { self.link_from_selection(window,cx); return; }
         match name {
-            "copy-markdown"|"paste-plain"|"space-document" => self.mobile_text_cleanup(name,window,cx),
             "last-color" if !self.markdown => {
                 let (text,background) = self.last_color.clone();
                 self.apply_color(Some(text),Some(background),window,cx);

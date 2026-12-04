@@ -21,9 +21,9 @@ extension ApprovedPanel {
         }
       } else if route == .columns {
         groupSurface {
-          peerCommand("左侧加栏") { addColumn(after: false) }.disabled(!can("column-first"))
-          peerCommand("右侧加栏") { addColumn(after: true) }.disabled(!can("column-last"))
-          peerCommand("均分栏宽") { run("equalize") }
+          peerCommand("左侧加栏", symbol: "arrow.left.to.line") { addColumn(after: false) }.disabled(!can("column-first"))
+          peerCommand("右侧加栏", symbol: "arrow.right.to.line") { addColumn(after: true) }.disabled(!can("column-last"))
+          peerCommand("均分栏宽", symbol: "rectangle.split.2x1") { run("equalize") }
         }
       } else if route == .range {
         HStack(spacing: 4) {

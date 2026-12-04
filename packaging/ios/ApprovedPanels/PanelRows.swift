@@ -57,11 +57,12 @@ struct MinuteUnits: View {
 }
 
 extension ApprovedPanel {
-  func peerCommand(_ title: String, disclosure: Bool = false, action: @escaping () -> Void)
+  func peerCommand(_ title: String, symbol: String? = nil, disclosure: Bool = false, action: @escaping () -> Void)
     -> some View
   {
     ActionTarget(action: action) {
       HStack(spacing: 4) {
+        if let symbol { CommandSymbol(symbol) }
         FieldCaption(PanelStrings.text(title))
         if disclosure { DisclosureMark() }
       }.frame(maxWidth: .infinity)

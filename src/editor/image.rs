@@ -749,7 +749,7 @@ fn crop_display(g: &Geo, container: f32) -> (f32, f32) {
 }
 
 pub(super) fn resize_outline(radius: f32, active: bool, hover: Hsla) -> Div {
-    let d = div().absolute().inset_0().rounded(px(radius));
+    let d = div().absolute().inset_0().rounded(px(if active { 0. } else { radius }));
     if active { d.border_2().border_color(Theme::primary()) } else { d.border_1().border_color(hover) }
 }
 
@@ -759,7 +759,7 @@ pub(super) fn resize_handles(
     start: impl Fn(&mut Editor, (i8, i8), CursorStyle, Point<Pixels>, &mut Window, &mut Context<Editor>) + Copy + 'static,
 ) -> Vec<Stateful<Div>> {
     let stroke_center = if active { 1. } else { 0.5 };
-    let inset = stroke_center + (radius - stroke_center).max(0.) * (1. - std::f32::consts::FRAC_1_SQRT_2);
+    let inset = if active { stroke_center } else { stroke_center + (radius - stroke_center).max(0.) * (1. - std::f32::consts::FRAC_1_SQRT_2) };
     let corners = [("tl", -1, -1), ("tr", 1, -1), ("bl", -1, 1), ("br", 1, 1)];
     corners.into_iter().map(|(key, x, y)| {
         let cursor = if horizontal_only { CursorStyle::ResizeLeftRight }

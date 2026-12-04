@@ -244,6 +244,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                 navigationItems.append(button("slash.circle","slash","slash",#selector(slashCommand)))
                 navigationItems += [button("textformat.size","format-text","styles",#selector(stylesCommand)),button("plus","insert","insert",#selector(insertCommand))]
                 if next.existing_link == true { navigationItems.insert(contentsOf:existingLinkActions(),at:0) }
+                navigationItems.append(objectIndexButton())
                 if blockTools { navigationItems.append(button("square.stack","block-actions","block-actions",#selector(blockActions))) }
                 if topTools && typing { navigationItems.append(keyboardButton) }
             }
@@ -332,7 +333,15 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                             item.accessibilityLabel = labels[key == "fold-code" && selected ? "expand-code" : key]
                             row.append(item)
                         }
-                        if target.hasPrefix("board:") { row.append(button("ellipsis","block-actions","block-range-more",#selector(rangePanel))) }
+                        if target.hasPrefix("board:") {
+                            let more = UIBarButtonItem(image: UIImage(systemName:"ellipsis"), primaryAction: UIAction { [weak self] _ in
+                                self?.objectAction("object-shortcut","block-actions|"+target)
+                            })
+                            symbols.setObject("ellipsis",forKey:more)
+                            more.accessibilityLabel = labels["block-actions"]
+                            more.accessibilityIdentifier = "fei.edit.block-range-more"
+                            row.append(more)
+                        }
                         else { row.append(button("ellipsis","object-tools","object-tools",#selector(adjustObject))) }
                     }
                 }
@@ -387,7 +396,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                         commandButtons=actions
                         setPhoneEditingItems(actions)
                     } else {
-                        var actions = [editing.styles,quickAction("character.cursor.ibeam","select-word","select-word"),editing.block,editing.insert,editing.undo,editing.keyboard]
+                        var actions = [editing.styles,quickAction("character.cursor.ibeam","select-word","select-word"),editing.block,editing.insert,objectIndexButton(),editing.undo,editing.keyboard]
                         if #available(iOS 17, *) {
                             let latin = UIImage.SymbolConfiguration(locale: Locale(identifier: "en"))
                             actions[1].image = UIImage(systemName: "character.cursor.ibeam", withConfiguration: latin)
@@ -406,7 +415,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                         setPhoneEditingItems(actions)
                     }
                 } else {
-                    let commands = [editing.styles,editing.insert,spacer(),editing.undo,editing.keyboard]
+                    let commands = [editing.styles,editing.insert,objectIndexButton(),spacer(),editing.undo,editing.keyboard]
                     componentBar.items = stacked ? [spacer()] + editing.components + [spacer()] : nil
                     items = stacked ? commands : editing.components + commands
                 }
@@ -419,7 +428,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                 } else if nextMode == "idle" {
                     let checklist = button("checklist","todo","quick-checklist",#selector(quickChecklist))
                     let insert = button("plus","insert","insert",#selector(insertCommand))
-                    let commands = [checklist,insert,undoItem(),keyboardButton]
+                    let commands = [checklist,insert,objectIndexButton(),undoItem(),keyboardButton]
                     commandButtons = commands
                     if compact {
                         setItems(nil,animated:false)
@@ -677,6 +686,10 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
         item.accessibilityIdentifier = "fei.edit.nav-candidates."+items.map { $0.accessibilityIdentifier ?? "" }.joined(separator:"-")
         return item
     }
+    private func objectIndexButton() -> UIBarButtonItem {
+        button("scope","objects-index","objects-index",#selector(openObjectIndex))
+    }
+    @objc private func openObjectIndex() { send("objects-index") }
     @objc private func rangePanel() { send("block-actions") }
     @objc private func slashCommand() { send("slash") }
     @objc private func listCommand() { send("todo") }

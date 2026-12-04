@@ -24,7 +24,7 @@ final class InlineParagraphUITests: XCTestCase {
 
     private struct Selection: Decodable, Equatable { let anchor: Point; let head: Point }
 
-    private struct Probe: Decodable { let databaseOpen: Bool?; let blocks: [Row]; let selection: Selection; let viewport: [CGFloat] }
+    private struct Probe: Decodable { let blockOrder: [UInt64]?; let databaseOpen: Bool?; let blocks: [Row]; let selection: Selection; let viewport: [CGFloat] }
 
     private var probe: Probe? {
         guard surface.exists,let value = surface.value as? String else { return nil }
@@ -420,6 +420,7 @@ final class InlineParagraphUITests: XCTestCase {
         touch(try XCTUnwrap(probe?.blocks.first(where:{$0.kind=="Text" && $0.text.isEmpty})))
         app.typeText("/")
         wait("Native slash candidates"){self.button("fei.edit.slash.cancel").isHittable}
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'fei.edit.slash.' AND label == '标题 1'")).firstMatch.exists)
         scene("slash-row")
         app.typeText("表格")
         wait("Chinese table result"){self.app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'fei.edit.slash.' AND label == '表格'")).firstMatch.isHittable}
@@ -665,6 +666,91 @@ final class InlineParagraphUITests: XCTestCase {
         wait("The range contracts to its anchor") {
             pane.staticTexts.matching(NSPredicate(format: "label CONTAINS '1 个块'")).firstMatch.exists
         }
+    }
+
+    func testPhotoAndVideoSelectionFrames() throws {
+        try matchedOpen(river, bundled: true)
+        for type in ["photo", "video"] {
+            let matches: (Row) -> Bool = { row in
+                type == "photo" ? row.kind.hasPrefix("Image") : row.kind.hasPrefix("File(") && row.kind.contains("video-15s")
+            }
+            var row = try seekObject(type, matches)
+            // Keep the four handles in the document viewport, above the resting toolbar.
+            for _ in 0..<4 where row.rect[1] + row.rect[3] > surface.frame.height - 70 {
+                let x = surface.frame.width - 12
+                let y = surface.frame.height * 0.74
+                let delta = min(y - 75, max(40, row.rect[1] - 110))
+                pointInSurface(x, y).press(forDuration: 0.04, thenDragTo: pointInSurface(x, y - delta), withVelocity: 250, thenHoldForDuration: 0.25)
+                row = try XCTUnwrap(probe?.blocks.first(where: matches))
+            }
+            touch(row, 55)
+            let tools = button(type == "photo" ? "fei.edit.image-adjust" : "fei.edit.object-tools")
+            if !tools.isHittable { touch(row, 55) }
+            XCTAssertTrue(tools.waitForExistence(timeout: 4))
+            scene(type + "-selection-frame")
+        }
+    }
+
+    private func openBoardThumbnailActions() throws {
+        try matchedOpen(river, bundled: true)
+        let board = try seekObject("board thumbnail") { $0.kind.hasPrefix("Board(") }
+        let y = max(60, min(surface.frame.height - 62, board.rect[1] + min(60, board.rect[3] * 0.2)))
+        pointInSurface(board.rect[0] + board.rect[2] * 0.22, y).tap()
+        let more = button("fei.edit.block-range-more")
+        wait("Board thumbnail offers editing and block actions") { more.isHittable && self.button("fei.edit.edit-board").isHittable }
+    }
+
+    func testBoardBlockMenuAfterSelectingWholeBlock() throws {
+        try openBoardThumbnailActions()
+        button("fei.edit.select-current-block").tap()
+        wait("The board is explicitly selected") { self.button("fei.edit.block-range-done").isHittable }
+        button("fei.edit.block-range-more").tap()
+        XCTAssertTrue(button("fei.block.done").waitForExistence(timeout: 4))
+        scene("board-selected-first-panel")
+    }
+
+    func testBoardThumbnailBlockMenu() throws {
+        try openBoardThumbnailActions()
+        scene("board-thumbnail-actions")
+        button("fei.edit.block-range-more").tap()
+        wait("The selected board opens its full block panel without a text cursor") { self.button("fei.block.done").isHittable }
+        scene("board-block-panel")
+        let order = try XCTUnwrap(probe?.blockOrder)
+        app.buttons["上移"].firstMatch.tap()
+        wait("Moving the board changes document order") { self.probe.map { $0.blockOrder != order } == true }
+        button("fei.block.undo").tap()
+        wait("Undo restores the board to the same place") { self.probe?.blockOrder == order }
+    }
+
+    func testObjectIndexFromToolbarAndDocumentMenu() throws {
+        try matchedOpen(river, bundled: true)
+        button("fei.more").tap()
+        XCTAssertTrue(app.buttons["文档内查找"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.menus.buttons["查找文内对象"].firstMatch.exists)
+        XCTAssertFalse(app.menus.buttons["剪贴板与文字整理"].firstMatch.exists)
+        scene("document-menu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.84)).tap()
+        let index = button("fei.edit.objects-index")
+        wait("Document toolbar offers the object index") { index.isHittable }
+        index.tap()
+        wait("Real document objects are listed") { self.button("fei.objects.done").isHittable }
+        scene("objects-index")
+        let panel = app.descendants(matching: .any)["fei.editor.panel"].firstMatch
+        let item = panel.buttons["分栏"].firstMatch
+        let scroll = panel.scrollViews.firstMatch
+        for _ in 0..<12 {
+            if item.exists && scroll.frame.insetBy(dx: 0, dy: 8).contains(CGPoint(x: item.frame.midX, y: item.frame.midY)) { break }
+            let from = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.80))
+            let to = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
+            from.press(forDuration: 0.04, thenDragTo: to, withVelocity: 240, thenHoldForDuration: 0.1)
+        }
+        XCTAssertTrue(item.isHittable)
+        item.tap()
+        XCTAssertTrue(button("fei.layout.done").waitForExistence(timeout: 4), app.debugDescription)
+        for name in ["左侧加栏", "右侧加栏", "均分栏宽"] {
+            XCTAssertTrue(panel.buttons[name].firstMatch.isHittable)
+        }
+        scene("columns-icons")
     }
 
     func testV7Board() throws {

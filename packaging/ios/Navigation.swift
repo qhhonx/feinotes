@@ -1652,7 +1652,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             host?.navigationController?.topViewController?.view.endEditing(true)
         }
         if !exportingFile,let presented = host?.navigationController?.topViewController?.presentedViewController,
-           presented is UIAlertController || ["import","restore-backup","print","format","table-menu","format-menu","outline-menu","insert-menu","attachments-menu","objects-menu"].contains(action) {
+           presented is UIAlertController || ["import","restore-backup","print","format","table-menu","format-menu","outline-menu","insert-menu","attachments-menu"].contains(action) {
             presented.dismiss(animated: true, completion: perform)
         } else { perform() }
     }
@@ -1936,23 +1936,6 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             menuAction("outline","list.bullet") { [weak self] in self?.send("outline-menu") },
         ]
         let search = menuSection(navigation)
-        var editing: [UIMenuElement] = []
-        if !state.board_open && (state.can_edit || state.has_code) {
-            editing.append(UIAction(title:localized("查找文内对象","Find objects in document"),image:UIImage(systemName:"scope")) { [weak self] _ in self?.send("objects-menu") })
-        }
-        if !state.board_open && state.can_edit && state.write_allowed {
-            let commands = [
-                ("copy-markdown",localized("复制为 Markdown","Copy as Markdown")),
-                ("paste-plain",localized("粘贴为纯文本","Paste as plain text")),
-                ("space-document",localized("整理本文中西文空格","Space CJK and Latin text in this document"))
-            ]
-            let writing = commands.map { key,title in
-                UIAction(title:title) { [weak self] _ in
-                    self?.send("text-cleanup",value:key,id:id,scope:state.editor_scope)
-                }
-            }
-            editing.append(UIMenu(title:localized("剪贴板与文字整理","Clipboard and text cleanup"),image:UIImage(systemName:"doc.on.clipboard"),children:writing))
-        }
         let standaloneShare = state.shared_session && !state.folder_access
         let item = state.items.first(where: { $0.id == id })
         var organization: [UIMenuElement] = []
@@ -1982,9 +1965,6 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             self.send("export",value: mode,id: id,scope: state.editor_scope)
         },menuAction("pdf","doc.richtext") { [weak self] in self?.send("pdf",id: id) }]
         var groups: [UIMenuElement] = state.board_open ? [] : [search]
-        if !editing.isEmpty {
-            groups.append(menuSection(editing))
-        }
         if let current = state.document_theme {
             let choices = state.document_theme_choices.compactMap { pair -> UIAction? in
                 guard pair.count == 2 else { return nil }

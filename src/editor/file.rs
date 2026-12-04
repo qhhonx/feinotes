@@ -735,7 +735,7 @@ impl R<'_> {
                     .w(px(w))
                     .rounded(px(radius))
                     .border_1()
-                    .border_color(border)
+                    .border_color(if active && frame.is_some() { gpui::transparent_black() } else { border })
                     .when(!themed_card, |d| d.shadow(theme::shadow_button()))
                     .cursor_pointer()
                     .when(menu_on, |d| d.child(ring().rounded(px(radius + 2.))))
