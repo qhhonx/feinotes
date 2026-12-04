@@ -924,6 +924,19 @@ pub fn export_state() -> Result<String, JsValue> {
 }
 
 #[wasm_bindgen]
+pub fn startup_catalogue() -> Result<String, JsValue> {
+    with_workspace(|workspace, _, _| {
+        let mut entries: Vec<_> = workspace.entries.iter()
+            .filter(|entry| uuid::Uuid::parse_str(&entry.id).is_ok()).collect();
+        entries.sort_by_key(|entry| std::cmp::Reverse((entry.meta.opened, entry.meta.modified)));
+        let rows: Vec<_> = entries.into_iter().map(|entry| (
+            &entry.id, crate::settings::display_title(&entry.title), entry.meta.folder.is_some(),
+        )).collect();
+        serde_json::to_string(&rows).map_err(error)
+    })?
+}
+
+#[wasm_bindgen]
 pub fn has_pending_document_save() -> bool {
     with_workspace(|workspace, _, cx| workspace.unsaved
         || workspace.editor.as_ref().is_some_and(|editor| editor.read(cx).composing())).unwrap_or(false)
@@ -1949,26 +1962,6 @@ pub fn protocol_checks() -> Result<String, JsValue> {
 
 pub(crate) fn preferences_saved(preferences: &crate::settings::Preferences) {
     if let Ok(value) = serde_json::to_string(preferences) { notify("preferences", &value); }
-}
-
-pub(crate) fn choose_interface_accent() {
-    let prefs = crate::settings::prefs();
-    let value = if crate::web_accent::custom(&prefs.interface_accent).is_some() {
-        prefs.interface_accent
-    } else {
-        format!("#{:06x}", crate::web_accent::current().fill)
-    };
-    notify("choose-interface-accent", &value);
-}
-
-#[wasm_bindgen]
-pub fn save_interface_accent(value: &str) -> Result<(), JsValue> {
-    if crate::web_accent::custom(value).is_none() {
-        return Err(error("Invalid interface color"));
-    }
-    with_workspace(|workspace, _, cx| {
-        workspace.set_pref(|prefs| prefs.interface_accent = value.to_ascii_lowercase(), cx);
-    })
 }
 
 #[wasm_bindgen]

@@ -33,6 +33,7 @@ __pycache__/
 
 # Generated Fei Notes browser bundle and offline manifest
 /packaging/web/www/wasm/
+/packaging/web/www/covers/
 /packaging/web/www/sw.js
 /packaging/web/deploy-bundle/
 /packaging/web/upload-manifest.json

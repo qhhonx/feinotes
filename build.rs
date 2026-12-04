@@ -207,6 +207,10 @@ fn embed(project: &Path, source: &str, output: &str, skip: &[&str]) {
         files.retain(|(path, _)| !path.starts_with("branding/"));
         files.push(("branding/app-icon.png".into(), icon.to_string_lossy().into_owned()));
     }
+    if source == "assets" && web_product {
+        // The Web gallery keeps its thumbnails embedded and fetches a full image on selection.
+        files.retain(|(path, _)| !path.starts_with("covers/") || path.starts_with("covers/thumb/") || !path.ends_with(".jpg"));
+    }
     files.retain(|(rel, _)| !skip.iter().any(|s| if s.ends_with('/') { rel.starts_with(s) } else { rel == s }));
     files.sort();
     let mut out = String::new();

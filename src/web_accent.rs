@@ -30,27 +30,11 @@ pub(crate) fn current() -> Palette {
     palettes[usize::from(crate::theme::dark())]
 }
 
-pub(crate) fn custom(value: &str) -> Option<u32> {
-    let digits = value.strip_prefix('#')?;
-    (digits.len() == 6).then(|| u32::from_str_radix(digits, 16).ok()).flatten()
-}
-
-pub(crate) fn selected(prefs: &Preferences) -> &'static str {
-    match prefs.interface_accent.as_str() {
-        "blue" => "blue",
-        "amber" => "amber",
-        value if custom(value).is_some() => "custom",
-        _ if prefs.interface_style() == InterfaceStyle::Notes => "amber",
-        _ => "blue",
-    }
-}
-
 pub(crate) fn palette(prefs: &Preferences, dark: bool) -> Palette {
     let surface = if dark { 0x2c2c2e } else { 0xffffff };
-    let seed = match selected(prefs) {
-        "amber" => if dark { 0xe0c276 } else { AMBER },
-        "custom" => custom(&prefs.interface_accent).expect("validated custom color"),
-        _ => if dark { 0x80a3e8 } else { BLUE },
+    let seed = match prefs.interface_style() {
+        InterfaceStyle::Notes => if dark { 0xe0c276 } else { AMBER },
+        InterfaceStyle::Feishu => if dark { 0x80a3e8 } else { BLUE },
     };
     let fill = against(seed, surface, 3.0);
     let foreground = if contrast(fill, 0xffffff) >= 4.5 { 0xffffff } else { 0 };

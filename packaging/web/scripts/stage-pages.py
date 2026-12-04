@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 
 web = Path(__file__).resolve().parents[1]
@@ -33,28 +34,41 @@ if len(re.findall(access_pattern, (shell / "index.html").read_text())) != 1:
 for name in ("feinotes.js", "feinotes_bg.wasm"):
     if not (built / name).is_file():
         sys.exit("build the Web editor with build.sh before staging")
+if not shutil.which("brotli"):
+    sys.exit("install the Brotli CLI before staging the Pages workspace")
 
 staged = output / "w"
-shutil.copytree(shell, staged, ignore=shutil.ignore_patterns("wasm", "config.json"))
+shutil.copytree(shell, staged, ignore=shutil.ignore_patterns("wasm", "covers", "config.json"))
 index = staged / "index.html"
 access = "production-write" if args.production_write else "read-only"
 index.write_text(re.sub(access_pattern, f'data-cloud-access="{access}"', index.read_text()))
 wasm = staged / "wasm"
 wasm.mkdir()
 shutil.copyfile(built / "feinotes.js", wasm / "feinotes.js")
-(wasm / "feinotes_bg.wasm.gz").write_bytes(gzip.compress((built / "feinotes_bg.wasm").read_bytes(), mtime=0))
+editor = built / "feinotes_bg.wasm"
+(wasm / "feinotes_bg.wasm.gz").write_bytes(gzip.compress(editor.read_bytes(), mtime=0))
+subprocess.run(["brotli", "-q", "11", "-o", str(wasm / "feinotes_bg.wasm.br"), str(editor)], check=True)
 if (built / "snippets").is_dir():
     shutil.copytree(built / "snippets", wasm / "snippets")
+
+cover_dir = staged / "covers"
+cover_dir.mkdir(exist_ok=True)
+for image in sorted((web.parents[1] / "assets" / "covers").glob("*.jpg")):
+    shutil.copyfile(image, cover_dir / image.name)
 
 worker = staged / "sw.js"
 script = worker.read_text()
 manifest = re.search(r"^const SHELL=(.+);$", script, re.M)
 assert manifest, "existing Pages worker requires a shell manifest"
-paths = [path for path, _ in json.loads(manifest[1]) if not path.startswith("./wasm/snippets/")]
-for name in ("./apple-upload-ticket.js", "./release-access.js"):
+paths = [path for path, _ in json.loads(manifest[1]) if not path.startswith(("./wasm/snippets/", "./covers/"))]
+for name in ("./apple-upload-ticket.js", "./release-access.js", "./wasm/feinotes_bg.wasm.br",
+             "./startup-home.js", "./brotli-stream.js", "./vendor/brotli-dec-wasm/brotli_dec_wasm.js",
+             "./vendor/brotli-dec-wasm/brotli_dec_wasm_bg.wasm",
+             "./vendor/brotli-dec-wasm/LICENSE-MIT", "./vendor/brotli-dec-wasm/LICENSE-Apache"):
     if name not in paths:
         paths.append(name)
 paths.extend(f"./{item.relative_to(staged)}" for item in sorted(wasm.rglob("snippets/**/*.js")))
+paths.extend(f"./{item.relative_to(staged)}" for item in sorted(cover_dir.glob("*.jpg")))
 integrity = []
 for path in paths:
     data = (staged / ("index.html" if path == "./" else path)).read_bytes()

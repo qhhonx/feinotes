@@ -23,6 +23,11 @@ shutil.copyfile(website / 'assets/fei-notes.png', www / 'fei-notes.png')
 files = ['index.html','style.css','main.js','object-link.js','storage.js','cloudkit.js','cloud-auth.js','backup-check.js','fei-notes.png','wasm/feinotes.js','wasm/feinotes_bg.wasm']
 files += ['attachment-preview.js','cloud-session.js','shared-presence.js','shared-write.js','backup-preview.js','backup-export.js','backup-view.html','backup-view.js','sqlite/sqlite3.mjs','sqlite/sqlite3.wasm']
 files += [str(p.relative_to(www)) for p in sorted((www/'wasm/snippets').rglob('*.js'))]
+cover_dir = www / 'covers'
+cover_dir.mkdir(exist_ok=True)
+for image in sorted((web.parents[1] / 'assets' / 'covers').glob('*.jpg')):
+    shutil.copyfile(image, cover_dir / image.name)
+    files.append(f'covers/{image.name}')
 index = (www/'index.html').read_bytes()
 if args.cloud_read_only:
     index = index.replace(b'<html lang="zh-CN">', b'<html lang="zh-CN" data-cloud-access="read-only">', 1)

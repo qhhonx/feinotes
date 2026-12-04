@@ -147,9 +147,6 @@ pub fn quick_new_markdown() -> bool {
 pub struct Preferences {
     /// Document theme id (themes.rs); empty in files from before themes, see `feishu`.
     pub theme: String,
-    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
-    #[serde(default)]
-    pub interface_accent: String,
     /// Empty in older preferences, when the document theme also chose the interface.
     pub interface_style: String,
     /// The old two-way switch, still written so older builds keep the base style.
@@ -269,8 +266,6 @@ impl Default for Preferences {
         let lang = system_lang();
         let interface_size = if crate::FEI_NOTES && (crate::WEB_LIBRARY || cfg!(target_os = "macos")) { "large" } else { "" };
         Preferences { theme: String::new(),
-            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
-            interface_accent: String::new(),
             interface_style: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_home: false, browser: String::new(), opaque_window: false, hide_outline: false, sidebar_closed: false, ui_font: interface_size.into(), ui_family: String::new(), doc_family: String::new(), doc_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], quick_note_folder: String::new(), comment_author: String::new() }
     }
 }
@@ -2232,7 +2227,7 @@ impl Workspace {
                 }))).into_any_element()
         );
         #[cfg(not(target_os = "ios"))]
-        let interface_size = if crate::FEI_NOTES {
+        let interface_size = if crate::FEI_NOTES && !crate::WEB_LIBRARY {
             self.interface_size_presets(cx)
         } else {
             self.interface_size_row(cx)
@@ -2275,21 +2270,6 @@ impl Workspace {
                     .child(button("theme-duplicate", tr("复制为新主题", "Duplicate")).on_click(cx.listener(move |w, _, _, cx| w.duplicate_theme(&dup_id, cx))))
                     .child(button("theme-edit", tr("编辑 CSS", "Edit CSS")).on_click(cx.listener(move |w, _, _, cx| w.edit_theme(&edit_id, cx))))).into_any_element());
         rows.extend([interface_size, interface_font]);
-        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
-        if crate::FEI_NOTES {
-            let preferences = prefs();
-            let choice = match crate::web_accent::selected(&preferences) {
-                "amber" => 1,
-                "custom" => 2,
-                _ => 0,
-            };
-            rows.push(row(tr("强调色", "Accent color"), None,
-                segmented("interface-accent", &[tr("飞记蓝", "Fei Blue"), tr("琥珀金", "Amber"), tr("自定义", "Custom")], choice,
-                    |w, i, cx| match i {
-                        0 | 1 => w.set_pref(|p| p.interface_accent = ["blue", "amber"][i].into(), cx),
-                        _ => crate::browser_sync::choose_interface_accent(),
-                    }, cx)).into_any_element());
-        }
         rows.extend(style);
         rows.extend([theme_row, doc_font, doc_size]);
         rows.push(row(tr("文档大纲", "Outline"), desc(tr("在正文左侧显示标题目录。", "Shows the headings beside the text.")),

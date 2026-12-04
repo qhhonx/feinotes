@@ -13,6 +13,8 @@ WASM_BINDGEN="$PWD/packaging/web/.tools/bin/wasm-bindgen" packaging/web/scripts/
 python3 packaging/web/serve.py
 ```
 
+Web 构建默认使用偏向体积的 `web` profile。需要和通用发布构建对照时，可设置 `FEINOTES_WEB_PROFILE=release`。
+
 打开 [本地演示](http://127.0.0.1:4173/?demo=1) 即可使用独立的合成文档库，无需登录。演示编辑保存在当前浏览器。访问 [/qa.html](http://127.0.0.1:4173/qa.html) 可运行 100 份文档恢复、10 轮并发编辑、文件夹层级转换和 IndexedDB 事务中止恢复等合成用例。JavaScript 测试用 `node --test packaging/web/tests/*.test.mjs` 运行。
 
 ## Pages 只读工作区
@@ -23,7 +25,8 @@ python3 packaging/web/serve.py
 python3 packaging/web/scripts/stage-pages.py /path/to/new-web-candidate
 ```
 
-输出的 `w/` 是静态文件，包含更新的离线清单和 gzip WASM。生产 CloudKit 配置由官网部署时注入。
+Pages 打包需要 Brotli CLI。输出的 `w/` 包含离线清单、Brotli 编辑器和 gzip 回退版本。
+静态服务器按原始文件提供 `.br` 和 `.gz`，由客户端解码。生产 CloudKit 配置由官网部署时注入。
 
 ## Static website candidate
 

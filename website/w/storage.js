@@ -14,6 +14,16 @@ export async function readLibrary(db,key) {
 export async function writeLibrary(db,key,value) {
   return saveLibraryRecords(db,[[key,value]],false);
 }
+const catalogueKey=key=>'startup-catalogue:'+key;
+export function readStartupCatalogue(db,key){
+  return readLibrary(db,catalogueKey(key));
+}
+export function writeStartupCatalogue(db,key,catalogue){
+  return writeLibrary(db,catalogueKey(key),catalogue);
+}
+export function writeLibrarySnapshot(db,key,state,catalogue){
+  return saveLibraryRecords(db,[[key,state],[catalogueKey(key),catalogue]],false);
+}
 function saveLibraryRecords(db,records,create) {
   return new Promise((resolve,reject)=>{
     const tx=db.transaction('libraries','readwrite',{durability:'strict'});

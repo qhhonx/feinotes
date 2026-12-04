@@ -1,7 +1,9 @@
 import {invitationAppURL,invitationFromFragment,invitationWebURL} from './invitation-link.mjs';
 import * as wasm from './wasm/feinotes.js';
 import {loadWorkspaceEngine} from './workspace-engine.js';
-import {openDatabase,readLibrary,writeLibrary,saveRestoredLibrary,listRestoredLibraries,bytesB64} from './storage.js';
+import {openDatabase,readLibrary,writeLibrary,readStartupCatalogue,writeStartupCatalogue,writeLibrarySnapshot,
+  saveRestoredLibrary,listRestoredLibraries,bytesB64} from './storage.js';
+import {showStartupHome} from './startup-home.js';
 import {loadCloudKit,createPrivateTransport,isDevelopmentLibrary,isExpiredSession,isProductionLibrary,isSharePermissionError,isSharedWebDenied,parseInvitation,readProductionPilotGrant} from './cloudkit.js';
 import {AppleSignIn} from './cloud-auth.js';
 import {createCloudSessionVault,sessionScope} from './cloud-session.js';
@@ -111,6 +113,9 @@ let saveStatusText='正在打开文档库…',saveStatusPhase='saving',connectio
 let reconnectingCloud=false;
 let restoringAtStartup=false;
 let ready=false,db,config,transport,authorization,setupPromise,account=null,epoch=0,serial=Promise.resolve(),timer,syncing=false,dirty=false;
+const workspaceStarted=Promise.withResolvers();
+void workspaceStarted.promise.catch(()=>{});
+let startupHome, startupCloudRestore, seedStartupCatalogue=false;
 let key='local',writer=false,releaseLock,authGeneration=0;
 let saveRevision=0;
 let networkRevision=0,syncRequested=false;
@@ -343,13 +348,18 @@ async function persist(){
   let state;
   try{state=wasm.export_state();}catch(e){if(String(e).includes('composition-pending')){scheduleSave();return false;}throw e;}
   const revision=saveRevision;
-  try{await writeLibrary(db,key,state);}catch(cause){throw Object.assign(new Error('本地保存失败：'+(cause?.message||String(cause))),{localSaveFailed:true});}
+  try{await writeLibrarySnapshot(db,key,state,startupCatalogue());}
+  catch(cause){throw Object.assign(new Error('本地保存失败：'+(cause?.message||String(cause))),{localSaveFailed:true});}
   if(revision!==saveRevision||wasm.has_pending_document_save())return false;
   dirty=false;
   const pending=pendingUploadCount(JSON.parse(state));
   if(account&&cloudReadOnly)status('iCloud · 只读预览','read-only');
   else status(account&&pending?'已保存到此浏览器 · 待同步':'已保存到此浏览器');
   return true;
+}
+function startupCatalogue(){
+  try{return wasm.startup_catalogue();}
+  catch{return '';}
 }
 function markUnsaved(){saveRevision++;dirty=true;status('正在保存…','saving');}
 function scheduleSave(){markUnsaved();clearTimeout(timer);timer=setTimeout(()=>run(async()=>{if(await persist()&&account)void sync({afterCurrent:true});}),400);}
@@ -1091,7 +1101,20 @@ function setupCloud({restoreOnly=false}={}){
       if(entry.owner)cloud.owner=entry.owner;
       let firstPage;
       const joining=canAcceptInvitation&&(!!incomingInvitation||$('invitation').open&&checkInvitationAfterSignIn);
-      try{firstPage=await cloud.changes(null,{bootstrap:true,scopes:[catalogueScope]});}
+      try{
+        const target=restoreOnly&&entry.owner&&pendingObject?.kind===1?pendingObject:null;
+        const linked=target&&scopeMatches(await personalScope(entry.owner,config.zoneName),target)&&pendingObject===target;
+        const bootstrap=scopes=>cloud.changes(null,{bootstrap:true,scopes,current:active});
+        if(linked){
+          try{firstPage=await bootstrap([catalogueScope,target.object]);}
+          catch(error){
+            // A missing body asset must not prevent the regular library sign-in.
+            const code=error?.ckErrorCode||error?.serverErrorCode||error?.code;
+            if(!active()||isExpiredSession(error)||code==='ACCOUNT_MISMATCH'||code==='ZONE_NOT_FOUND')throw error;
+            firstPage=await bootstrap([catalogueScope]);
+          }
+        }else firstPage=await bootstrap([catalogueScope]);
+      }
       catch(error){
         const noPrivateLibrary=[error?.ckErrorCode,error?.serverErrorCode].includes('ZONE_NOT_FOUND');
         if(noPrivateLibrary||joining&&isExpiredSession(error)){
@@ -1118,6 +1141,8 @@ function setupCloud({restoreOnly=false}={}){
       if(!active())return;
       if(productionPilot&&!await cloud.bindProductionPilotAccount(firstPage.owner))
         throw new Error('请使用指定的 Apple 账号验收');
+      await workspaceStarted.promise;
+      if(!active())return;
       if(browserSession){
         const remembered=await browserSession.remember(firstPage.owner);
         if(!active())return;
@@ -2321,10 +2346,6 @@ attachmentFiles.addEventListener('change',async()=>{
   });
 });
 
-$('interface-accent').addEventListener('close',event=>{
-  if(event.currentTarget.returnValue==='save')wasm.save_interface_accent($('interface-accent-color').value);
-});
-
 function applyAppearance(preferences){
   try{
     const {appearance}=JSON.parse(preferences||'{}');
@@ -2399,7 +2420,16 @@ window.addEventListener('feinotes',({detail:{type,data}})=>{
     else status('已保存到此浏览器');
     updateConnectionState();
     $('loading')?.remove();
-    const restoring=restoreCloud();
+    workspaceStarted.resolve();
+    startupHome?.ready();
+    if(seedStartupCatalogue&&writer){
+      const initialKey=key;
+      queueMicrotask(()=>{
+        if(key===initialKey&&writer)void writeStartupCatalogue(db,key,startupCatalogue()).catch(console.warn);
+      });
+    }
+    const restoring=startupCloudRestore??restoreCloud();
+    startupCloudRestore=undefined;
     if(restoringAtStartup){
       if(restoring)status('正在连接 iCloud…','saving');
       void Promise.resolve(restoring).finally(()=>{
@@ -2415,7 +2445,14 @@ window.addEventListener('feinotes',({detail:{type,data}})=>{
         }
       });
     }
-    if(pendingObject)queueMicrotask(openPendingObject);
+    if(pendingObject)queueMicrotask(async()=>{
+      // A resumed connection opens the link itself after installing the directory.
+      if(restoring){
+        await restoring;
+        if(transport)return;
+      }
+      await openPendingObject();
+    });
     if(incomingInvitation)queueMicrotask(async()=>{
       showInvitation(incomingInvitation);
       await restoring;
@@ -2500,16 +2537,6 @@ window.addEventListener('feinotes',({detail:{type,data}})=>{
   }
   else if(type==='download'){const {name,content,mime}=JSON.parse(data);download(name,content,mime);}
   else if(type==='download-binary'){const {name,bytes,mime}=data;download(name,bytes,mime);}
-  else if(type==='choose-interface-accent'){
-    const dialog=$('interface-accent');
-    const english=document.documentElement.lang==='en';
-    $('interface-accent-title').textContent=english?'Custom accent color':'自定义强调色';
-    $('interface-accent-cancel').textContent=english?'Cancel':'取消';
-    $('interface-accent-save').textContent=english?'Apply':'应用';
-    $('interface-accent-color').value=data;
-    dialog.returnValue='';
-    if(!dialog.open)dialog.showModal();
-  }
   else if(type==='preferences'){
     applyAppearance(data);
     const {language,english}=JSON.parse(data);
@@ -2612,7 +2639,7 @@ if(presenceEnabled){
   window.addEventListener('pagehide',clearPresence);
   setInterval(pollPresence,2000);
 }
-try{
+async function prepareWorkspace(){
   db=await openDatabase();
   let recovery;
   if(restoredWorkspace){
@@ -2642,7 +2669,37 @@ try{
   if(recovery&&!state)throw new Error('恢复的文档库数据不可用。');
   let preferences=recovery?.preferences||'';
   try{preferences=localStorage.getItem(preferencesKey)||preferences;}catch{}
-  await loadWorkspaceEngine();
+  if(pendingObject&&restoringAtStartup)startupCloudRestore=restoreCloud();
+  if(!pendingObject&&!incomingInvitation&&!recovery&&!productionAcceptance){
+    let catalogue=await readStartupCatalogue(db,key).catch(()=>null);
+    seedStartupCatalogue=!catalogue;
+    if(!state&&!demo)catalogue='[]';
+    let english=!navigator.language.toLowerCase().startsWith('zh');
+    try{
+      const {language,appearance}=JSON.parse(preferences||'{}');
+      if(language)english=language==='en';
+      document.documentElement.style.colorScheme=appearance==='dark'||appearance==='light'?appearance:'';
+    }catch{}
+    startupHome=showStartupHome({
+      catalogue,english,
+      openAccount:!demo&&!browserWorkspace&&(productionWrite||location.origin==='https://feinotes.app'||developmentWrite)
+        ?openAccount:null,
+      openItem:async(id,folder)=>{
+        const initialKey=key;
+        await workspaceStarted.promise;
+        return key===initialKey&&wasm.restore_library_location(JSON.stringify({
+          scope:0,folder:folder?id:null,document:folder?null:id,
+        }));
+      },
+    });
+  }
+  return {recovery,state,preferences};
+}
+try{
+  const installOffline=!productionAcceptance&&'serviceWorker'in navigator;
+  const [workspace,{offlineDownload}]=await Promise.all([prepareWorkspace(),loadWorkspaceEngine(installOffline)]);
+  const {recovery,preferences}=workspace;
+  let {state}=workspace;
   const ownedFixture=ownedDemo&&!recovery?JSON.parse(wasm.demo_owned_shares(sharedEditPreview,sharedConflictPreview)):null;
   demoShares=demo&&!recovery?(ownedFixture?JSON.stringify(ownedFixture.rooms):wasm.demo_shares()):undefined;
   if(sharedEditPreview&&!recovery){
@@ -2664,9 +2721,11 @@ try{
     lastSuccessfulSync=await readSyncTime(key);
     showConnection('请登录 Apple 账号恢复 iCloud 同步。');
   }
-  if(!productionAcceptance&&'serviceWorker'in navigator)
-    navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).catch(console.warn);
+  if(installOffline)
+    offlineDownload.then(()=>navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'})).catch(console.warn);
 }catch(e){
+  workspaceStarted.reject(e);
+  startupHome?.failed();
   if($('loading')){
     $('loading').dataset.error='';
     $('loading-label').textContent=cloudText('无法打开文档库，请刷新后重试。');

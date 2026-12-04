@@ -1855,10 +1855,6 @@ attachmentFiles.addEventListener('change',async()=>{
   });
 });
 
-$('interface-accent').addEventListener('close',event=>{
-  if(event.currentTarget.returnValue==='save')wasm.save_interface_accent($('interface-accent-color').value);
-});
-
 function applyAppearance(preferences){
   try{
     const {appearance}=JSON.parse(preferences||'{}');
@@ -2001,16 +1997,6 @@ window.addEventListener('feinotes',({detail:{type,data}})=>{
   }
   else if(type==='download'){const {name,content,mime}=JSON.parse(data);download(name,content,mime);}
   else if(type==='download-binary'){const {name,bytes,mime}=data;download(name,bytes,mime);}
-  else if(type==='choose-interface-accent'){
-    const dialog=$('interface-accent');
-    const english=document.documentElement.lang==='en';
-    $('interface-accent-title').textContent=english?'Custom accent color':'自定义强调色';
-    $('interface-accent-cancel').textContent=english?'Cancel':'取消';
-    $('interface-accent-save').textContent=english?'Apply':'应用';
-    $('interface-accent-color').value=data;
-    dialog.returnValue='';
-    if(!dialog.open)dialog.showModal();
-  }
   else if(type==='preferences'){
     applyAppearance(data);
     const {language,english}=JSON.parse(data);

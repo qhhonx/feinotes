@@ -32,6 +32,8 @@ pub struct CoverUi {
     pub drag: Option<CoverDrag>,
     gallery_scroll: ScrollHandle,
     task: Option<Task<()>>,
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    preset_request: u64,
 }
 
 impl CoverUi {
@@ -43,6 +45,8 @@ impl CoverUi {
             drag: None,
             gallery_scroll: ScrollHandle::new(),
             task: None,
+            #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+            preset_request: 0,
         }
     }
 }
@@ -93,6 +97,7 @@ pub fn cover_height(window: &Window) -> f32 {
     (f32::from(window.viewport_size().height) * 0.27).min(400.)
 }
 
+#[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
 fn preset_bytes(name: &str) -> Option<&'static [u8]> {
     crate::assets::get(&format!("covers/{name}.jpg"))
 }
@@ -154,6 +159,10 @@ impl Editor {
     // ---- cover
 
     fn set_cover(&mut self, cover: Option<Cover>, cx: &mut Context<Self>) {
+        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        {
+            self.cover_ui.preset_request += 1;
+        }
         self.cover_ui.drag = None;
         if self.core.doc.cover == cover {
             return;
@@ -165,8 +174,37 @@ impl Editor {
         cx.notify();
     }
 
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     fn apply_preset(&mut self, name: &str, cx: &mut Context<Self>) {
-        let Some(bytes) = preset_bytes(name) else { return };
+        if let Some(bytes) = preset_bytes(name) {
+            self.store_preset(bytes, cx);
+        }
+    }
+
+    #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+    fn apply_preset(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.cover_ui.preset_request += 1;
+        let request = self.cover_ui.preset_request;
+        let document = self.web_document_id.clone();
+        let shared_route = self.web_shared_route.clone();
+        let path = format!("./covers/{name}.jpg");
+        cx.spawn(async move |this, cx| {
+            let image = crate::web::fetch(&path).await;
+            let _ = this.update(cx, |editor, cx| {
+                if editor.read_only || editor.web_document_id != document
+                    || editor.web_shared_route != shared_route || editor.cover_ui.preset_request != request
+                {
+                    return;
+                }
+                match image {
+                    Ok(bytes) => editor.store_preset(&bytes, cx),
+                    Err(_) => editor.toast(crate::settings::tr("无法加载封面图片，请重试。", "Couldn’t load the cover image. Try again."), cx),
+                }
+            });
+        }).detach();
+    }
+
+    fn store_preset(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         match super::image::store_image(&self.library_root, bytes, "jpg") {
             Ok(p) => self.set_cover(Some(Cover { src: self.asset_source(&p), x: 0., y: 0. }), cx),
             Err(msg) => self.toast(msg, cx),
@@ -574,7 +612,9 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{SERIES, geometry, preset_bytes, ratio};
+    use super::{geometry, ratio};
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+    use super::{SERIES, preset_bytes};
 
     #[test]
     fn centred_and_shifted() {
@@ -594,6 +634,7 @@ mod tests {
         assert_eq!(g.mt, -(1000. - 216.));
     }
 
+    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     #[test]
     fn gallery_files_exist() {
         for (_, prefix, n) in SERIES {

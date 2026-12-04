@@ -2,6 +2,13 @@
 
 Quiet.md 本体以 MIT 协议发布（见 [LICENSE](LICENSE)）。下面是随它一起分发的第三方代码和素材。
 
+## 网页编辑器解码器
+
+[brotli-dec-wasm 2.3.0](https://github.com/ustclug-dev/brotli-dec-wasm/tree/v2.3.0)
+以 [MIT](vendor/brotli-dec-wasm/LICENSE-MIT) 或
+[Apache-2.0](vendor/brotli-dec-wasm/LICENSE-Apache) 授权。
+网页包保留 npm 发行包的原始 JavaScript 和 WASM 文件。
+
 ## Rust 依赖
 
 由 `cargo metadata` 生成，共 741 个包。许可逐项列于下表，其中也包含 MPL-2.0；本表记录依赖声明，不替代各组件的许可文本。
