@@ -125,10 +125,12 @@ final class InlineParagraphUITests: XCTestCase {
         wait("Document mode changed"){live()==editing}
     }
 
-    private func matchedOpen(_ name:String) throws {
+    private func matchedOpen(_ name:String, bundled:Bool = false) throws {
         app.launchEnvironment["FEI_QA_EDITING_SESSION"] = UUID().uuidString
         app.launchEnvironment["FEI_NOTES_MODE"] = "local"
-        app.launchEnvironment["FEI_MOBILE_QA_FIXTURES"] = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "PanelFixtures",withExtension:nil)).path
+        if !bundled {
+            app.launchEnvironment["FEI_MOBILE_QA_FIXTURES"] = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "PanelFixtures",withExtension:nil)).path
+        }
         continueAfterFailure = false
         app.launchArguments += ["-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
         app.launchEnvironment["FEI_QA_WINDOW_CONTINUITY"] = "1"
@@ -290,6 +292,30 @@ final class InlineParagraphUITests: XCTestCase {
         wait("Original first paragraph accepts typing"){self.keyboard.isHittable}
     }
 
+    #if FEI_EDITOR_PANEL_EXAMPLE
+    func testBundledRiverOpensFromLibrary() throws {
+        try matchedOpen(river, bundled: true)
+        let body = try XCTUnwrap(m3["qa_body"] as? String)
+        for section in ["集合时间与行程","河岸照片与随行资料","路线草图与测算","补给清单","出发与返程"] {
+            XCTAssertTrue(body.contains(section), section)
+        }
+        scene("bundled-river-open")
+        try focusFirstRiver()
+        button("fei.edit.styles").tap()
+        button("fei.edit.full-format").tap()
+        XCTAssertTrue(button("fei.format.keyboard").isHittable)
+        scene("bundled-river-format")
+        app.terminate()
+        app.launch()
+        if list.isHittable {
+            let rows = list.cells.containing(.staticText, identifier: river)
+            XCTAssertEqual(rows.count, 1)
+            rows.firstMatch.tap()
+        }
+        wait("Reopen the installed example"){ self.m3["qa_title"] as? String == self.river }
+    }
+    #endif
+
     func testV7Text() throws {
         try reviewOpen()
         try focusFirstRiver()
@@ -331,8 +357,22 @@ final class InlineParagraphUITests: XCTestCase {
         XCTAssertTrue(bold.isHittable);bold.tap()
         wait("Actual text bold"){self.firstRow?.bold.isEmpty==false}
         scene("selected-bold")
-        button("fei.edit.undo").tap()
+        let selected = try XCTUnwrap(probe?.selection)
+        button("fei.edit.styles").tap()
+        button("fei.edit.full-format").tap()
+        let pane = app.descendants(matching: .any)["fei.editor.panel"].firstMatch
+        let close = button("fei.format.done")
+        wait("Selected text opens the format panel") { close.isHittable && pane.isHittable }
+        let width = min(CGFloat(402), pane.frame.width)
+        let left = pane.frame.midX - width / 2
+        XCTAssertEqual(close.frame.maxX, left + width - 16, accuracy: 2)
+        print("FORMAT_REVIEW", left, pane.frame.minY, width, close.frame.minY, app.frame)
+        XCTAssertEqual(probe?.selection, selected)
+        scene("selected-format-panel")
+        button("fei.format.undo").tap()
         wait("Undo bold"){self.firstRow?.bold==[]}
+        button("fei.format.keyboard").tap()
+        wait("Keyboard restores the formatted selection") { self.keyboard.isHittable && self.probe?.selection == selected }
     }
 
     func testV7InsertSlash() throws {

@@ -51,6 +51,8 @@ rusqlite = "=0.40.2"
 sha2 = "0.10.9"
 
 [features]
+# Only the separately installed editor preview includes the full example document.
+editor-panel-example = ["cloudkit-sync"]
 datatable = []
 devtools = ["embed-xiaolai"]
 embed-xiaolai = []

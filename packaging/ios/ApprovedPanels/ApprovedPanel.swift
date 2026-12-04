@@ -181,6 +181,8 @@ struct ApprovedPanel: View {
 
   var body: some View {
     GeometryReader { proxy in
+      // Keep the three format rows on the same 402-point measure as the approved composition.
+      let panelWidth: CGFloat = route == .paragraph || route == .selection ? 402 : 548
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 6) {
           if connection.previousPage { round("返回", "chevron.backward") { connection.back() } }
@@ -222,7 +224,7 @@ struct ApprovedPanel: View {
         }
         ScrollView {
           VStack(alignment: .leading, spacing: 5) {
-            controls(width: max(1, min(548, proxy.size.width) - 32))
+            controls(width: max(1, min(panelWidth, proxy.size.width) - 32))
             if let error = connection.error, !error.isEmpty { InlineIssue(error, error: true) }
           }
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -235,7 +237,7 @@ struct ApprovedPanel: View {
         }.scrollBounceBehavior(.basedOnSize).frame(
           height: min(max(44, measured), max(44, limit - filterHeight)))
         if route == .structure { structureDeletion }
-      }.padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: 548)
+      }.padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: panelWidth)
         .frame(maxWidth: .infinity)
         .background(.background).overlay(alignment: .top) { Divider() }
         .fixedSize(horizontal: false, vertical: true)

@@ -59,7 +59,13 @@ pub fn no_folder() -> anyhow::Error { anyhow::anyhow!("{}", crate::settings::tr(
 impl gpui::Global for SharedStore {}
 impl SharedStore {
     pub fn open() -> Result<Self> {
-        if crate::FEI_NOTES { return Ok(Self::from_store(Store::open()?, crate::in_shared_note())); }
+        if crate::FEI_NOTES {
+            let store = Store::open()?;
+            let shared = crate::in_shared_note();
+            #[cfg(all(feature = "editor-panel-example", any(target_os = "ios", target_os = "macos")))]
+            let store = crate::editor_example::prepare(store, shared);
+            return Ok(Self::from_store(store, shared));
+        }
         Ok(Self::with_workspace(Home::load()))
     }
     fn from_store(store: Store, shared: bool) -> Self { Self::new(Home::single(store), true, shared) }
