@@ -148,7 +148,7 @@ fn palette_name(i: usize) -> &'static str {
 /// One color control: the heading, the top picks and the trigger with its
 /// picker. `action` turns a color into the `BoardAction`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn color_picker(id: &'static str, title: Option<&'static str>, p: Pop, current: Option<String>, picks: [&'static str; 5], action: fn(String) -> BoardAction, elements: &[crate::board::types::Element], window: &mut Window, cx: &mut Context<BoardView>) -> Div {
+pub(crate) fn color_picker(touch: bool, id: &'static str, title: Option<&'static str>, p: Pop, current: Option<String>, picks: [&'static str; 5], action: fn(String) -> BoardAction, elements: &[crate::board::types::Element], window: &mut Window, cx: &mut Context<BoardView>) -> Div {
     let open = pop(cx) == Some(p);
     let eid = cx.entity_id();
     if open && p != Pop::CanvasBackground {
@@ -165,19 +165,25 @@ pub(crate) fn color_picker(id: &'static str, title: Option<&'static str>, p: Pop
     let mut top = div().flex().items_center().justify_between().gap(px(5.));
     for (i, c) in picks.into_iter().enumerate() {
         let on = current.as_deref().is_some_and(|x| same(x, c));
-        top = top.child(swatch((id, i), c, 22., 4., on, 240., false).ex_tip(c, None).on_click(cx.listener(move |me, _, window, cx| me.run(action(c.into()), window, cx))));
+        let tile = swatch((id, i), c, 22., 4., on, 240., false);
+        if touch {
+            top = top.child(div().id((id, i + 10)).flex_1().h(px(44.)).flex().items_center().justify_center().child(tile)
+                .on_click(cx.listener(move |me, _, window, cx| me.run(action(c.into()), window, cx))));
+        } else {
+            top = top.child(tile.ex_tip(c, None).on_click(cx.listener(move |me, _, window, cx| me.run(action(c.into()), window, cx))));
+        }
     }
     let at = TRIGGER.with(|t| t.borrow().get(&(eid, p)).copied());
     let label = if p == Pop::Stroke { tr("显示描边颜色选择器", "Show stroke color picker") } else { tr("显示背景颜色选择器", "Show background color picker") };
-    let trig = trigger(id, current.as_deref())
+    let trig = trigger(id, current.as_deref()).when(touch, |d| d.size(px(36.)))
         .child(canvas(move |b, _, _| TRIGGER.with(|t| { t.borrow_mut().insert((eid, p), b); }), |_, _, _, _| {}).absolute().size_full())
         .when(!open, |d| d.ex_tip(label, None))
         .on_click(cx.listener(move |_, _, _, cx| { let open = pop(cx) == Some(p); set_pop(if !open { Some(p) } else if p == Pop::CanvasBackground { Some(Pop::MainMenu) } else { None }, cx) }));
     let popup = at.filter(|_| open).map(|b| picker(id, p, current.as_deref(), action, b, window, cx));
-    div().flex().flex_col()
-        .when_some(title, |d, t| d.child(div().mb(px(4.)).text_size(px(style::LABEL_TEXT)).line_height(style::lh(style::LABEL_TEXT)).child(t)))
+    div().flex().when(touch && title.is_some(), |d| d.items_center().gap(px(4.))).when(!touch || title.is_none(), |d| d.flex_col())
+        .when_some(title, |d, t| d.child(div().when(touch, |d| d.w(px(62.)).flex_none()).when(!touch, |d| d.mb(px(4.))).text_size(px(style::LABEL_TEXT)).line_height(style::lh(style::LABEL_TEXT)).child(t)))
         // `.color-picker-container`: 1fr 15px 1.625rem, padding 4px 0
-        .child(div().py(px(4.)).flex().items_center().child(div().flex_1().child(top)).child(div().w(px(15.)).flex().justify_center().child(div().w(px(1.)).h(px(16.)).bg(style::border()))).child(trig))
+        .child(div().when(touch, |d| d.flex_1().min_w_0()).when(!touch, |d| d.py(px(4.))).flex().items_center().child(div().flex_1().child(top)).child(div().w(px(15.)).flex().justify_center().child(div().w(px(1.)).h(px(16.)).bg(style::border()))).child(trig))
         .children(popup)
 }
 

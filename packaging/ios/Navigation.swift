@@ -38,7 +38,7 @@ struct FeiNavigationState: Decodable, Equatable, Sendable {
 
     // Conflict controls precede the scroll view that normally insets the editor content.
     var editorOverlapsChrome: Bool {
-        ["note","history-preview"].contains(kind) && !objectWorkspaceOpen && !find_active && !document_needs_attention
+        (board_open || (["note","history-preview"].contains(kind) && !objectWorkspaceOpen)) && !find_active && !document_needs_attention
     }
     let shared_opening: SharedOpening?
     struct SharedSync: Decodable, Equatable, Sendable {
@@ -276,6 +276,7 @@ class FeiRouteController: UIViewController {
     struct BarIdentity: Equatable { let kind:String; let scope:String; let shared:Bool; let editing:Bool; let reading:Bool; let writeAllowed:Bool; let typing:Bool; let blockSelected:Bool; let blockRange:FeiNavigationState.BlockRange?; let expanded:Bool; let compactTools:Bool; let topTools:Bool; let toolIDs:[String]; let inlineFormat:FeiNavigationState.InlineFormat.Mode?; let composing:Bool; let comments:Bool; let board:Bool; let embeddedTable:Bool; let embeddedSource:String?; let canShare:Bool; let databaseScope:String?; let databaseModeAllowed:Bool; let databaseActionsAvailable:Bool; let collaborators:[String]; let appearance:String; let theme:FeiMobileTheme?; let labels:[String:String] }
     var barIdentity: BarIdentity?
     var overlapsChrome = false
+    var clearBoardNavigation = false
     var chromeTheme: FeiMobileTheme?
     private var sharedOpening: UIStackView?
     private let openingSpinner = UIActivityIndicatorView(style: .medium)
@@ -1436,12 +1437,13 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             }
         }
         let overlapsChrome = state.editorOverlapsChrome
-        if route.overlapsChrome != overlapsChrome || route.chromeTheme != theme {
+        if route.overlapsChrome != overlapsChrome || route.chromeTheme != theme || route.clearBoardNavigation != state.board_open {
+            route.clearBoardNavigation = state.board_open
             route.overlapsChrome = overlapsChrome
             route.chromeTheme = theme
             let appearance = overlapsChrome ? UINavigationBarAppearance() : nil
             appearance?.configureWithTransparentBackground()
-            if #unavailable(iOS 26.0), let appearance {
+            if #unavailable(iOS 26.0), !state.board_open, let appearance {
                 appearance.backgroundEffect = UIBlurEffect(style: .systemChromeMaterial)
                 appearance.backgroundColor = theme.chromeColor?.withAlphaComponent(0.65)
             }

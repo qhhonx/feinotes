@@ -144,6 +144,25 @@ mod board {
         let hit = r.hit_element.is_some();
         up(s, r.linear_element_editor.unwrap_or(ed), at, NONE, hit)
     }
+    #[test]
+    fn touch_point_and_midpoint_hit_radius_scales_with_zoom() {
+        setup();
+        let mut scene = Scene::new(vec![line("l", 0., 0., vec![[0., 0.], [200., 0.]], None)]);
+        let ed = editor(&mut scene, "l", true);
+        for zoom in [0.5, 1., 2.] {
+            let mouse = LinearCtx { zoom, ..ctx() };
+            let touch = LinearCtx { handle_radius: 20., ..mouse };
+            for x in [0., 100.] {
+                let near = [x, 16. / zoom];
+                assert!(ed.handle_pointer_down(&mut scene, &mouse, near, &NONE, false).hit_element.is_none());
+                let result = ed.handle_pointer_down(&mut scene, &touch, near, &NONE, false);
+                assert_eq!(result.hit_element.as_deref(), Some("l"));
+                assert_eq!(result.linear_element_editor.unwrap().initial_state.segment_midpoint.index, (x == 100.).then_some(1));
+                assert!(ed.handle_pointer_down(&mut scene, &touch, [x, 24. / zoom], &NONE, false).hit_element.is_none());
+            }
+        }
+    }
+
     fn mids(s: &Scene, id: &str, editing: bool) -> Vec<Option<Point>> { get_editor_mid_points(get(s, id), s, 1., editing) }
 
     // -----------------------------------------------------------------------

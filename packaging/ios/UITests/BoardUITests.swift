@@ -38,18 +38,21 @@ final class BoardUITests: XCTestCase {
         board.tap()
     }
 
-    private func tool(_ index: Int, desktopIndex: Int) {
-        let width = surface.frame.width
-        let count: CGFloat = width < 356 ? 6 : 7
-        let compact = (width + 48 - (count * 40 + 4)) / 2 + 22 + CGFloat(index) * 40
-        let full = (width - 542) / 2 + 71 + CGFloat(desktopIndex) * 40
-        point(width < 680 ? compact : full, 30).tap()
+    private func boardControl(_ key: String) throws {
+        let probe = surface
+        func controls() -> [String:[CGFloat]]? {
+            guard let json = probe.value as? String, let state = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String:Any]
+                else { return nil }
+            return state["boardControls"] as? [String:[CGFloat]]
+        }
+        wait("Board control "+key) { controls()?[key]?.count == 2 }
+        let p = try XCTUnwrap(controls()?[key])
+        point(p[0],p[1]).tap()
     }
 
     private func documentChip(topPadding: Bool = false) throws {
         func boardRect() -> [CGFloat]? {
-            let blocks = surfaceState()?["blocks"] as? [[String: Any]]
-            return blocks?.first { ($0["kind"] as? String)?.hasPrefix("Board(") == true }?["rect"] as? [CGFloat]
+            surfaceState()?["board"] as? [CGFloat]
         }
         wait("Board card is laid out") { boardRect()?.count == 4 }
         let rect = try XCTUnwrap(boardRect())
@@ -87,6 +90,7 @@ final class BoardUITests: XCTestCase {
         let paragraphs = (1...24).map { "<p>Board touch fixture paragraph \($0)</p>" }.joined()
         try "<title>\(name)</title>\(paragraphs)".write(to: fixtures.appendingPathComponent("board.xml"), atomically: true, encoding: .utf8)
         app.launchEnvironment["FEI_NOTES_MODE"] = "local"
+        app.launchEnvironment["FEI_QA_WINDOW_CONTINUITY"] = "1"
         app.launchEnvironment["FEI_MOBILE_QA_FIXTURES"] = fixtures.path
         XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
         app.launch()
@@ -105,28 +109,28 @@ final class BoardUITests: XCTestCase {
         let height = surface.frame.height
         let x = max(245, width * 0.57)
         let y = height * 0.56
-        tool(2, desktopIndex: 2)
+        try boardControl("rectangle")
         point(x, y).press(forDuration: 0.1, thenDragTo: point(x + 65, y + 67))
-        wait("Finger drag committed a rectangle") { self.scenes()?.first?[1] as? String == "rectangle" }
+        wait("Finger drag committed a rectangle") { self.scenes()?.first?.last as? String == "rectangle" }
         let before = try XCTUnwrap(scenes()?.first)
 
-        tool(1, desktopIndex: 1)
+        try boardControl("selection")
         point(x + 25, y).tap()
         point(x + 25, y).press(forDuration: 0.1, thenDragTo: point(x + 45, y - 63))
         wait("Finger drag moved the same rectangle") {
             guard let after = self.scenes()?.first else { return false }
-            return after[0] as? String == before[0] as? String && after[3] as? Double != before[3] as? Double
+            return after[0] as? String == before[0] as? String && after[2] as? Double != before[2] as? Double
         }
 
-        tool(4, desktopIndex: 7)
+        try boardControl("freedraw")
         point(x - 25, y + 90).press(forDuration: 0.1, thenDragTo: point(x + 46, y + 115))
-        wait("Finger drew a freehand stroke") { self.scenes()?.last?[1] as? String == "freedraw" }
-        let saved = try XCTUnwrap(surface.value as? String)
+        wait("Finger drew a freehand stroke") { self.scenes()?.last?.last as? String == "freedraw" }
+        let saved = try JSONSerialization.data(withJSONObject: XCTUnwrap(scenes()))
         done.tap()
         XCTAssertTrue(more.waitForExistence(timeout: 8))
         try documentChip(topPadding: true)
         XCTAssertTrue(done.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertEqual(surface.value as? String, saved)
+        XCTAssertEqual(try JSONSerialization.data(withJSONObject: XCTUnwrap(scenes())), saved)
         done.tap()
         XCTAssertTrue(more.waitForExistence(timeout: 8))
 
@@ -140,7 +144,7 @@ final class BoardUITests: XCTestCase {
         XCTAssertTrue(boardAction.staticTexts.matching(NSPredicate(format: "label IN %@", ["编辑画板 1", "Edit board 1"])).firstMatch.exists)
         boardAction.tap()
         XCTAssertTrue(done.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertEqual(surface.value as? String, saved)
+        XCTAssertEqual(try JSONSerialization.data(withJSONObject: XCTUnwrap(scenes())), saved)
         done.tap()
         XCTAssertTrue(more.waitForExistence(timeout: 8))
         enterReadingMode()

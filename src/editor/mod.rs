@@ -34,6 +34,7 @@ mod numbering;
 mod reading;
 mod scrollbar;
 pub mod reminder;
+pub(crate) use render::editor_chrome_insets;
 mod render;
 pub(crate) use render::equation_numbers;
 mod subpages;

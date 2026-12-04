@@ -1253,6 +1253,21 @@ mod board {
     }
 
     #[test]
+    fn two_fingers_move_the_same_scene_point_even_at_zoom_limits() {
+        let canvas = Canvas { offset_left: 40., offset_top: 75., width: 400., height: 700. };
+        let view = Viewport { scroll_x: -80., scroll_y: 45., zoom: 1.5 };
+        let first = [225., 302.];
+        let last = [188., 343.];
+        let anchor = viewport_coords_to_scene_coords(first, view, canvas);
+        for scale in [1., 0.5, 1.8, 100., 0.01] {
+            let next = transform_two_fingers(first, last, scale, view, canvas);
+            let actual = scene_coords_to_viewport_coords(anchor, next, canvas);
+            assert!(close(actual[0], last[0]) && close(actual[1], last[1]));
+            assert!(close(next.zoom, get_normalized_zoom(view.zoom * scale)));
+        }
+    }
+
+    #[test]
     fn pinch_zooms_about_the_fingers_within_the_button_range() {
         let c = Canvas { offset_left: 40., offset_top: 30., width: 1000., height: 800. };
         let v = Viewport { scroll_x: -123.5, scroll_y: 77.25, zoom: 1.3 };

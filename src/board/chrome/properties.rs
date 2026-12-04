@@ -120,8 +120,8 @@ fn fieldset(legend: &'static str) -> Div {
 fn button_list() -> Div { div().py(px(4.)).flex().flex_wrap().gap(px(8.)) }
 
 /// A `RadioSelection` option / action button with its icon.
-fn opt(id: impl Into<ElementId>, icon_name: &str, on: bool, tip: &str, keys: Option<&str>, a: BoardAction, cx: &Context<BoardView>) -> Stateful<Div> {
-    outline_button(id, on).child(icon(icon_name, style::ICON, tool_icon_color(on))).ex_tip(tip, keys).on_click(run(a, cx))
+fn opt(me: &BoardView, id: impl Into<ElementId>, icon_name: &str, on: bool, tip: &str, keys: Option<&str>, a: BoardAction, cx: &Context<BoardView>) -> Stateful<Div> {
+    outline_button(id, on).when(me.touch_layout, |d| d.size(px(44.))).child(icon(icon_name, style::ICON, tool_icon_color(on))).ex_tip(tip, keys).on_click(run(a, cx))
 }
 
 // ---- arrowheads (`IconPicker`)
@@ -165,11 +165,11 @@ thread_local! {
     static MORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn arrowhead_picker(end: End, current: Option<Option<Arrowhead>>, cx: &Context<BoardView>) -> Stateful<Div> {
+fn arrowhead_picker(me: &BoardView, end: End, current: Option<Option<Arrowhead>>, cx: &Context<BoardView>) -> Stateful<Div> {
     let (p, start, id) = if end == End::Start { (Pop::StartArrowhead, true, "board-head-start") } else { (Pop::EndArrowhead, false, "board-head-end") };
     let open = pop(cx) == Some(p);
     let cur = current.flatten();
-    let mut b = outline_button(id, open).relative().child(head_icon(cur, start, size(px(16.), px(16.)), tool_icon_color(open)))
+    let mut b = outline_button(id, open).when(me.touch_layout, |d| d.size(px(44.))).relative().child(head_icon(cur, start, size(px(16.), px(16.)), tool_icon_color(open)))
         .on_click(cx.listener(move |_, _, _, cx| { let o = pop(cx) == Some(p); if !o { MORE.with(|m| m.set(HIDDEN.iter().any(|(h, _)| current == Some(*h)) || current.flatten().is_some_and(|h| CARDINALITY.contains(&h)))); } set_pop(if o { None } else { Some(p) }, cx) }));
     if !open { return b; }
     // `.picker-option`: padding 4 4.5 5.6 4, the 36×18 icon; hover / the
@@ -318,10 +318,10 @@ fn font_picker(me: &BoardView, current: Option<u32>, window: &mut Window, cx: &m
     let open = pop(cx) == Some(Pop::Font);
     let mut picks = div().flex().gap(px(8.));
     for f in FONT_PICKS {
-        picks = picks.child(opt(("board-font-pick", f as usize), font_icon(f), current == Some(f), font_pick_label(f), None, BoardAction::FontFamily(f), cx));
+        picks = picks.child(opt(me, ("board-font-pick", f as usize), font_icon(f), current == Some(f), font_pick_label(f), None, BoardAction::FontFamily(f), cx));
     }
     // the trigger (`FontPickerTrigger`: a borderless standalone button, `TextIcon`)
-    let mut trig = outline_button("board-font-more", open).relative().border_0().child(icon("text", style::ICON, tool_icon_color(open)))
+    let mut trig = outline_button("board-font-more", open).when(me.touch_layout, |d| d.size(px(44.))).relative().border_0().child(icon("text", style::ICON, tool_icon_color(open)))
         .when(!open, |d| d.ex_tip(tr("显示字体选择器", "Show font picker"), None))
         .on_click(cx.listener(|_, _, _, cx| { let o = pop(cx) == Some(Pop::Font); set_pop(if o { None } else { Some(Pop::Font) }, cx) }));
     let state = FONT_LIST.with(|m| m.borrow_mut().get_mut(&cx.entity_id()).map(|l| {
@@ -381,7 +381,7 @@ fn font_picker(me: &BoardView, current: Option<u32>, window: &mut Window, cx: &m
     }
     // `.FontPicker__container`: 3 buttons + 2 gaps, a 16px column with the separator, the trigger
     fieldset(tr("字体", "Font family")).child(div().py(px(4.)).flex().items_center()
-        .child(div().w(px(112.)).child(picks))
+        .child(div().w(px(if me.touch_layout { 148. } else { 112. })).child(picks))
         .child(div().w(px(16.)).flex().justify_center().child(div().w(px(1.)).h(px(16.)).bg(style::border())))
         .child(trig))
 }
@@ -406,6 +406,29 @@ fn opacity(value: Option<f64>, fallback: f64, w: f32, cx: &Context<BoardView>) -
     };
     let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
     let (b1, b2, b3, set2) = (bounds.clone(), bounds.clone(), bounds.clone(), set.clone());
+    #[cfg(target_os = "ios")]
+    let touch_track = {
+        let board = cx.entity().downgrade();
+        let set = set.clone();
+        canvas(|b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal),
+            move |b, hitbox, window, _| {
+                window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                    if !phase.bubble() { return; }
+                    let _ = board.update(cx, |me, cx| {
+                        match ev.phase {
+                            TouchPhase::Started if hitbox.is_hovered(window) => { window.prevent_default(); me.begin_slider(); }
+                            TouchPhase::Moved if me.sliding() => {}
+                            TouchPhase::Ended | TouchPhase::Cancelled if me.sliding() => {
+                                me.end_slider(cx); cx.stop_propagation(); return;
+                            }
+                            _ => return,
+                        }
+                        set(ev.position.x, b, me, window, cx);
+                        cx.stop_propagation();
+                    });
+                });
+            }).absolute().inset_0()
+    };
     let track_after = style::panel_button_bg();
     let track_to = if value.is_some() { style::slider_track() } else { track_after };
     let thumb_x = (w - THUMB) * f;
@@ -417,6 +440,12 @@ fn opacity(value: Option<f64>, fallback: f64, w: f32, cx: &Context<BoardView>) -
             .child(div().absolute().top_0().left(px(thumb_x)).size(px(THUMB)).rounded_full().bg(style::slider_thumb())))
         .child(div().absolute().bottom_0().left(px(4.)).child("0"))
         .when(v > 0., |d| d.child(div().absolute().bottom_0().left(px(thumb_x + THUMB / 2. - 12.)).w(px(24.)).flex().justify_center().child(format!("{}", v.round() as i64))))
+        .map(|d| {
+            #[cfg(target_os = "ios")]
+            { d.child(touch_track) }
+            #[cfg(not(target_os = "ios"))]
+            { d }
+        })
         // one undo step per drag: the steps aren't captured till the release
         .on_mouse_down(MouseButton::Left, cx.listener(move |me, ev: &MouseDownEvent, window, cx| { me.begin_slider(); set(ev.position.x, b2.get(), me, window, cx) }))
         .on_mouse_move(cx.listener(move |me, ev: &MouseMoveEvent, window, cx| if ev.pressed_button == Some(MouseButton::Left) && me.sliding() { set2(ev.position.x, b3.get(), me, window, cx) }))
@@ -519,6 +548,8 @@ fn cached_model(me: &BoardView, board: EntityId) -> Option<Rc<Model>> {
     })
 }
 
+pub(super) fn available(me: &BoardView, cx: &Context<BoardView>) -> bool { cached_model(me, cx.entity_id()).is_some() }
+
 pub(crate) fn render(me: &BoardView, window: &mut Window, cx: &mut Context<BoardView>) -> Option<AnyElement> {
     let model = cached_model(me, cx.entity_id())?;
     let a = me.app_state();
@@ -526,32 +557,38 @@ pub(crate) fn render(me: &BoardView, window: &mut Window, cx: &mut Context<Board
 
     // `.selected-shape-actions`: a column, 8 apart, as wide as its widest
     // section (fit-content, at most 200 with the padding)
-    let mut body = div().flex().flex_col().gap(px(8.));
+    let content_width = touch::dock_width(me.bounds.get().size.width) - 16.;
+    let paired = me.touch_layout && content_width >= 300.;
+    let mut body = if paired {
+        div().grid().grid_cols(2).gap(px(4.))
+    } else { div().flex().flex_col().gap(px(8.)) };
+    let button_list = || if me.touch_layout { div().flex().flex_wrap().gap(px(2.)) } else { button_list() };
     let mut cw: f32 = 0.;
     let mut fit = |w: f32| cw = cw.max(w);
     let list_w = |n: usize| n as f32 * style::DEFAULT_BUTTON + (n.max(1) - 1) as f32 * 8.;
     if s.stroke_color {
         let title = if stroke_kind == ColorTargetKind::Sticky { tr("文字颜色", "Text color") } else { tr("描边", "Stroke") };
         fit(5. * 22. + 4. * 5. + 15. + 26.);
-        body = body.child(color_picker("board-stroke", Some(title), Pop::Stroke, stroke, colors::STROKE_PICKS, BoardAction::StrokeColor, me.elements(), window, cx));
+        body = body.child(color_picker(me.touch_layout, "board-stroke", Some(title), Pop::Stroke, stroke, colors::STROKE_PICKS, BoardAction::StrokeColor, me.elements(), window, cx).when(paired, |d| d.col_span_full()));
     }
     if s.background_color {
         let picks = if bg_kind == ColorTargetKind::Sticky { colors::STICKY_BACKGROUND_PICKS } else { colors::BACKGROUND_PICKS };
         fit(5. * 22. + 4. * 5. + 15. + 26.);
-        body = body.child(color_picker("board-bg", Some(tr("背景", "Background")), Pop::Background, background, picks, BoardAction::BackgroundColor, me.elements(), window, cx));
+        body = body.child(color_picker(me.touch_layout, "board-bg", Some(tr("背景", "Background")), Pop::Background, background, picks, BoardAction::BackgroundColor, me.elements(), window, cx).when(paired, |d| d.col_span_full()));
     }
     if s.fill {
-        let first_tip = format!("{} ({}-Click)", if zigzag { tr("之字形折线", "Zigzag") } else { tr("斜线", "Hachure") }, if cfg!(target_os = "macos") { "Option" } else { "Alt" });
+        let first_tip = format!("{} ({}-Click)", if zigzag { tr("之字形折线", "Zigzag") } else { tr("斜线", "Hachure") }, if cfg!(target_vendor = "apple") { "Option" } else { "Alt" });
         fit(list_w(3));
         body = body.child(fieldset(tr("填充", "Fill")).child(button_list()
-            .child(outline_button(("board-fill", 0usize), zigzag || fill == Some(FillStyle::Hachure)).child(icon(if zigzag { "fill-zigzag" } else { "fill-hachure" }, style::ICON, tool_icon_color(zigzag || fill == Some(FillStyle::Hachure))))
+            .child(outline_button(("board-fill", 0usize), (!me.touch_layout && zigzag) || fill == Some(FillStyle::Hachure)).when(me.touch_layout, |d| d.size(px(44.))).child(icon(if !me.touch_layout && zigzag { "fill-zigzag" } else { "fill-hachure" }, style::ICON, tool_icon_color((!me.touch_layout && zigzag) || fill == Some(FillStyle::Hachure))))
                 .ex_tip(&first_tip, None)
                 .on_click(cx.listener(move |me, ev: &ClickEvent, window, cx| { let f = if ev.modifiers().alt && all_hachure { FillStyle::Zigzag } else { FillStyle::Hachure }; me.run(BoardAction::FillStyle(f), window, cx) })))
-            .child(opt(("board-fill", 1usize), "fill-cross-hatch", fill == Some(FillStyle::CrossHatch), tr("交叉线条", "Cross-hatch"), None, BoardAction::FillStyle(FillStyle::CrossHatch), cx))
-            .child(opt(("board-fill", 2usize), "fill-solid", fill == Some(FillStyle::Solid), tr("实心", "Solid"), None, BoardAction::FillStyle(FillStyle::Solid), cx))));
+            .when(me.touch_layout, |d| d.child(opt(me, "board-fill-zigzag", "fill-zigzag", fill == Some(FillStyle::Zigzag), tr("之字形折线", "Zigzag"), None, BoardAction::FillStyle(FillStyle::Zigzag), cx)))
+            .child(opt(me, ("board-fill", 1usize), "fill-cross-hatch", fill == Some(FillStyle::CrossHatch), tr("交叉线条", "Cross-hatch"), None, BoardAction::FillStyle(FillStyle::CrossHatch), cx))
+            .child(opt(me, ("board-fill", 2usize), "fill-solid", fill == Some(FillStyle::Solid), tr("实心", "Solid"), None, BoardAction::FillStyle(FillStyle::Solid), cx))));
     }
     if s.stroke_width {
-        let o = |k: StrokeWidthKey, i: usize, ic, tip| opt(("board-width", i), ic, width == Some(k), tip, None, BoardAction::StrokeWidth(STROKE_WIDTH[i]), cx);
+        let o = |k: StrokeWidthKey, i: usize, ic, tip| opt(me, ("board-width", i), ic, width == Some(k), tip, None, BoardAction::StrokeWidth(STROKE_WIDTH[i]), cx);
         fit(list_w(3));
         body = body.child(fieldset(tr("描边宽度", "Stroke width")).child(button_list()
             .child(o(StrokeWidthKey::Thin, 0, "stroke-width-base", tr("细", "Thin")))
@@ -559,7 +596,7 @@ pub(crate) fn render(me: &BoardView, window: &mut Window, cx: &mut Context<Board
             .child(o(StrokeWidthKey::Bold, 2, "stroke-width-extra-bold", tr("特粗", "Extra bold")))));
     }
     if s.stroke_style {
-        let o = |v: StrokeStyle, ic, tip| opt(("board-style", v as usize), ic, style_v == Some(v), tip, None, BoardAction::StrokeStyle(v), cx);
+        let o = |v: StrokeStyle, ic, tip| opt(me, ("board-style", v as usize), ic, style_v == Some(v), tip, None, BoardAction::StrokeStyle(v), cx);
         fit(list_w(3));
         body = body.child(fieldset(tr("边框样式", "Stroke style")).child(button_list()
             .child(o(StrokeStyle::Solid, "stroke-width-base", tr("实线", "Solid")))
@@ -567,7 +604,7 @@ pub(crate) fn render(me: &BoardView, window: &mut Window, cx: &mut Context<Board
             .child(o(StrokeStyle::Dotted, "stroke-style-dotted", tr("点虚线", "Dotted")))));
     }
     if s.sloppiness {
-        let o = |v: i64, ic, tip| opt(("board-rough", v as usize), ic, rough == Some(v), tip, None, BoardAction::Roughness(v as f64), cx);
+        let o = |v: i64, ic, tip| opt(me, ("board-rough", v as usize), ic, rough == Some(v), tip, None, BoardAction::Roughness(v as f64), cx);
         fit(list_w(3));
         body = body.child(fieldset(tr("线条风格", "Sloppiness")).child(button_list()
             .child(o(0, "sloppiness-architect", tr("朴素", "Architect")))
@@ -577,11 +614,11 @@ pub(crate) fn render(me: &BoardView, window: &mut Window, cx: &mut Context<Board
     if s.roundness {
         fit(list_w(2));
         body = body.child(fieldset(tr("边角", "Edges")).child(button_list()
-            .child(opt("board-edge-sharp", "edge-sharp", round == Some(StrokeRoundness::Sharp), tr("尖锐", "Sharp"), None, BoardAction::Roundness(false), cx))
-            .child(opt("board-edge-round", "edge-round", round == Some(StrokeRoundness::Round), tr("圆润", "Round"), None, BoardAction::Roundness(true), cx))));
+            .child(opt(me, "board-edge-sharp", "edge-sharp", round == Some(StrokeRoundness::Sharp), tr("尖锐", "Sharp"), None, BoardAction::Roundness(false), cx))
+            .child(opt(me, "board-edge-round", "edge-round", round == Some(StrokeRoundness::Round), tr("圆润", "Round"), None, BoardAction::Roundness(true), cx))));
     }
     if s.arrow_type {
-        let o = |v: ArrowType, ic, tip| opt(("board-arrow-type", v as usize), ic, arrow_type == Some(v), tip, None, BoardAction::ArrowType(v), cx);
+        let o = |v: ArrowType, ic, tip| opt(me, ("board-arrow-type", v as usize), ic, arrow_type == Some(v), tip, None, BoardAction::ArrowType(v), cx);
         fit(list_w(3));
         body = body.child(fieldset(tr("箭头类型", "Arrow type")).child(button_list()
             .child(o(ArrowType::Sharp, "arrow-sharp", tr("直箭头", "Sharp arrow")))
@@ -591,15 +628,15 @@ pub(crate) fn render(me: &BoardView, window: &mut Window, cx: &mut Context<Board
     if s.text {
         fit(112. + 16. + style::DEFAULT_BUTTON);
         fit(list_w(4));
-        body = body.child(font_picker(me, family, window, cx));
+        body = body.child(font_picker(me, family, window, cx).when(paired, |d| d.col_span_full()));
         let sizes = [("font-size-small", tr("小", "Small")), ("font-size-medium", tr("中", "Medium")), ("font-size-large", tr("大", "Large")), ("font-size-extra-large", tr("加大", "Very large"))];
         let mut r = button_list();
         for (i, (ic, tip)) in sizes.into_iter().enumerate() {
-            r = r.child(opt(("board-font-size", i), ic, font_size == Some(FONT_SIZES[i]), tip, None, BoardAction::FontSize(FONT_SIZES[i]), cx));
+            r = r.child(opt(me, ("board-font-size", i), ic, font_size == Some(FONT_SIZES[i]), tip, None, BoardAction::FontSize(FONT_SIZES[i]), cx));
         }
         body = body.child(fieldset(tr("字体大小", "Font size")).child(r));
         if s.text_align {
-            let o = |v: TextAlign, ic, tip| opt(("board-align-text", v as usize), ic, align == Some(v), tip, None, BoardAction::TextAlign(v), cx);
+            let o = |v: TextAlign, ic, tip| opt(me, ("board-align-text", v as usize), ic, align == Some(v), tip, None, BoardAction::TextAlign(v), cx);
             body = body.child(fieldset(tr("文本对齐", "Text align")).child(button_list()
                 .child(o(TextAlign::Left, "text-align-left", tr("左对齐", "Left")))
                 .child(o(TextAlign::Center, "text-align-center", tr("居中", "Center")))
@@ -608,7 +645,7 @@ pub(crate) fn render(me: &BoardView, window: &mut Window, cx: &mut Context<Board
     }
     if s.vertical_align {
         // (no legend upstream)
-        let o = |v: VerticalAlign, ic, tip| opt(("board-valign", v as usize), ic, valign == Some(v), tip, None, BoardAction::VerticalAlign(v), cx);
+        let o = |v: VerticalAlign, ic, tip| opt(me, ("board-valign", v as usize), ic, valign == Some(v), tip, None, BoardAction::VerticalAlign(v), cx);
         body = body.child(button_list()
             .child(o(VerticalAlign::Top, "text-align-top", tr("顶部对齐", "Align top")))
             .child(o(VerticalAlign::Middle, "text-align-middle", tr("垂直居中", "Center vertically")))
@@ -617,7 +654,7 @@ pub(crate) fn render(me: &BoardView, window: &mut Window, cx: &mut Context<Board
     if s.arrowheads {
         fit(list_w(2));
         body = body.child(fieldset(tr("端点", "Arrowheads")).child(button_list()
-            .child(arrowhead_picker(End::Start, start_head, cx)).child(arrowhead_picker(End::End, end_head, cx))));
+            .child(arrowhead_picker(me, End::Start, start_head, cx)).child(arrowhead_picker(me, End::End, end_head, cx))));
     }
     if s.layers { fit(list_w(4)); }
     if s.align { fit(list_w(if s.distribute { 4 } else { 3 })); }
@@ -626,18 +663,20 @@ pub(crate) fn render(me: &BoardView, window: &mut Window, cx: &mut Context<Board
         fit(list_w(n));
     }
     // (a lone range is the browser's default 129px)
-    let cw = if cw == 0. { 129. } else { cw.min(MAX_W - 2. * PAD) };
+    let cw = if me.touch_layout {
+        if paired { (content_width - 4.) / 2. } else { content_width }
+    } else if cw == 0. { 129. } else { cw.min(MAX_W - 2. * PAD) };
     body = body.child(opacity(opacity_v, a.current_item_opacity, cw, cx));
     if s.layers {
-        let o = |l: Layer, ic, tip, k: &str| opt(("board-layer", l as usize), ic, false, tip, Some(&shortcut(k)), BoardAction::Layer(l), cx);
+        let o = |l: Layer, ic, tip, k: &str| opt(me, ("board-layer", l as usize), ic, false, tip, Some(&shortcut(k)), BoardAction::Layer(l), cx);
         body = body.child(fieldset(tr("图层", "Layers")).child(button_list()
-            .child(o(Layer::Back, "send-to-back", tr("置于底层", "Send to back"), if cfg!(target_os = "macos") { "CtrlOrCmd+Alt+[" } else { "CtrlOrCmd+Shift+[" }))
+            .child(o(Layer::Back, "send-to-back", tr("置于底层", "Send to back"), if cfg!(target_vendor = "apple") { "CtrlOrCmd+Alt+[" } else { "CtrlOrCmd+Shift+[" }))
             .child(o(Layer::Backward, "send-backward", tr("下移一层", "Send backward"), "CtrlOrCmd+["))
             .child(o(Layer::Forward, "bring-forward", tr("上移一层", "Bring forward"), "CtrlOrCmd+]"))
-            .child(o(Layer::Front, "bring-to-front", tr("置于顶层", "Bring to front"), if cfg!(target_os = "macos") { "CtrlOrCmd+Alt+]" } else { "CtrlOrCmd+Shift+]" }))));
+            .child(o(Layer::Front, "bring-to-front", tr("置于顶层", "Bring to front"), if cfg!(target_vendor = "apple") { "CtrlOrCmd+Alt+]" } else { "CtrlOrCmd+Shift+]" }))));
     }
     if s.align {
-        let o = |i: usize, ic, tip, k: Option<&str>, act| opt(("board-align", i), ic, false, tip, k.map(shortcut).as_deref(), act, cx);
+        let o = |i: usize, ic, tip, k: Option<&str>, act| opt(me, ("board-align", i), ic, false, tip, k.map(shortcut).as_deref(), act, cx);
         // two rows (`.align-buttons`: 8 apart)
         body = body.child(fieldset(tr("对齐", "Align")).child(div().py(px(4.)).flex().flex_col().gap(px(8.))
             .child(div().flex().flex_wrap().gap(px(8.))
@@ -653,13 +692,15 @@ pub(crate) fn render(me: &BoardView, window: &mut Window, cx: &mut Context<Board
     }
     if s.extra {
         body = body.child(fieldset(tr("操作", "Actions")).child(button_list()
-            .child(opt("board-act-duplicate", "duplicate", false, tr("创建副本", "Duplicate"), Some(&shortcut("CtrlOrCmd+D")), BoardAction::Duplicate, cx))
-            .child(opt("board-act-delete", "trash", false, tr("删除", "Delete"), None, BoardAction::Delete, cx))
-            .when(can_group, |d| d.child(opt("board-act-group", "group", false, tr("编组", "Group selection"), Some(&shortcut("CtrlOrCmd+G")), BoardAction::Group, cx)))
-            .when(can_ungroup(a), |d| d.child(opt("board-act-ungroup", "ungroup", false, tr("解除编组", "Ungroup selection"), Some(&shortcut("CtrlOrCmd+Shift+G")), BoardAction::Ungroup, cx)))
-            .when(s.crop_editor, |d| d.child(opt("board-act-crop", "crop", false, tr("裁剪图片", "Crop image"), None, BoardAction::ToggleCrop, cx)))
-            .when(s.line_editor, |d| d.child(opt("board-act-line", "line-editor", false, if editing_arrow { tr("编辑箭头", "Edit arrow") } else { tr("编辑线条", "Edit line") }, None, BoardAction::ToggleLinearEditor, cx)))));
+            .child(opt(me, "board-act-duplicate", "duplicate", false, tr("创建副本", "Duplicate"), Some(&shortcut("CtrlOrCmd+D")), BoardAction::Duplicate, cx))
+            .child(opt(me, "board-act-delete", "trash", false, tr("删除", "Delete"), None, BoardAction::Delete, cx))
+            .when(can_group, |d| d.child(opt(me, "board-act-group", "group", false, tr("编组", "Group selection"), Some(&shortcut("CtrlOrCmd+G")), BoardAction::Group, cx)))
+            .when(can_ungroup(a), |d| d.child(opt(me, "board-act-ungroup", "ungroup", false, tr("解除编组", "Ungroup selection"), Some(&shortcut("CtrlOrCmd+Shift+G")), BoardAction::Ungroup, cx)))
+            .when(s.crop_editor, |d| d.child(opt(me, "board-act-crop", "crop", false, tr("裁剪图片", "Crop image"), None, BoardAction::ToggleCrop, cx)))
+            .when(s.line_editor, |d| d.child(opt(me, "board-act-line", "line-editor", false, if editing_arrow { tr("编辑箭头", "Edit arrow") } else { tr("编辑线条", "Edit line") }, None, BoardAction::ToggleLinearEditor, cx)))));
     }
+
+    if me.touch_layout { return Some(body.into_any_element()); }
 
     // `appState.height - 166`
     let max_h = (me.bounds.get().size.height - px(166.)).max(px(120.));

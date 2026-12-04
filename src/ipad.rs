@@ -1,4 +1,6 @@
 //! Fei Notes application host using Longbridge's UIKit platform.
+#[path = "ipad_board_input.rs"]
+mod board_input;
 use crate::{assets::Assets, editor, settings, shared_store::SharedStore, themes};
 use crate::cloud_sync::shared::NewSharedItem;
 use gpui::*;

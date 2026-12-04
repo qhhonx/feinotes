@@ -102,6 +102,7 @@ pub fn hits_selection_box(me: &BoardView, p: [f64; 2]) -> bool {
 
 /// `getTransformHandleAt`.
 fn handle_at(me: &BoardView, p: [f64; 2]) -> Option<(Option<String>, HandleType)> {
+    let pointer = if me.touch_layout { PointerType::Touch } else { PointerType::Mouse };
     let sel = me.selected_elements();
     let z = me.app.zoom;
     match sel.len() {
@@ -110,11 +111,11 @@ fn handle_at(me: &BoardView, p: [f64; 2]) -> Option<(Option<String>, HandleType)
             if me.linear.as_ref().is_some_and(|l| l.is_editing || l.hover_point_index != -1) || e.is_elbow_arrow() || (e.is_linear() && e.points().is_some_and(|p| p.len() == 2)) { return None; }
             let selected = &me.app.selected_element_ids;
             let els: Vec<Element> = me.scene.non_deleted_elements().filter(|x| selected.contains(&x.id)).cloned().collect();
-            get_element_with_transform_handle_type(&els, &|x| selected.contains(&x.id), me.app.cropping_element_id.is_some(), p[0], p[1], z, PointerType::Mouse, &me.scene, true)
+            get_element_with_transform_handle_type(&els, &|x| selected.contains(&x.id), me.app.cropping_element_id.is_some(), p[0], p[1], z, pointer, &me.scene, true)
                 .map(|(e, h)| (Some(e.id.clone()), h))
         }
         0 => None,
-        _ => get_transform_handle_type_from_coords(get_common_bounds(sel.iter().copied(), &me.scene), p[0], p[1], z, PointerType::Mouse, true).map(|h| (None, h)),
+        _ => get_transform_handle_type_from_coords(get_common_bounds(sel.iter().copied(), &me.scene), p[0], p[1], z, pointer, true).map(|h| (None, h)),
     }
 }
 
@@ -143,7 +144,8 @@ pub fn down(me: &mut BoardView, p: [f64; 2], mods: Mods, window: &mut Window, cx
     if let Some(le) = me.linear.clone() {
         let m = me.m.clone();
         let hooks = Hooks(&*m);
-        let ctx = LinearCtx { suggested_binding: None, hooks: &hooks, ..LinearCtx::from_app(&me.app, false) };
+        let mut ctx = LinearCtx { suggested_binding: None, hooks: &hooks, ..LinearCtx::from_app(&me.app, false) };
+        if me.touch_layout { ctx.handle_radius = 20.; }
         let grabbable = me.scene.get_non_deleted_element(&le.element_id).cloned().is_some_and(|e| bound_text_grabbable(me, &e, p));
         let ret = le.handle_pointer_down(&mut me.scene, &ctx, p, &mods.linear(), grabbable);
         if ret.capture { me.store.schedule_capture(); }

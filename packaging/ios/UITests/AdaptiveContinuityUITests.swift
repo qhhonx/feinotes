@@ -250,6 +250,19 @@ final class AdaptiveContinuityUITests: XCTestCase {
                        y: canvas[1] + ((shape[2] as! CGFloat) + (shape[4] as! CGFloat)/2 + view[1])*view[2])
     }
 
+    private func boardControl(_ id: String) throws {
+        func center() -> [CGFloat]? { (probe["boardControls"] as? [String:[CGFloat]])?[id] }
+        wait("Visible GPUI control " + id) { center()?.count == 2 }
+        let p = try XCTUnwrap(center())
+        point(p[0],p[1]).tap()
+    }
+
+    private func switchBoardControls(_ id: String) throws {
+        try boardControl("menu")
+        try boardControl(id)
+        wait("Board menu dismissed") { (self.probe["boardControls"] as? [String:[CGFloat]])?[id] == nil }
+    }
+
     private func boardReplay(embedded: Bool) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -289,6 +302,92 @@ final class AdaptiveContinuityUITests: XCTestCase {
         let start = shapePoint(initial)
         point(start.x, start.y).tap()
         wait("The fixture rectangle is selected") { self.probe["selected"] as? [String] == ["m2-rectangle"] }
+        func control(_ id: String) -> [CGFloat]? {
+            (probe["boardControls"] as? [String:[CGFloat]])?[id]
+        }
+        if control("full-panel") == nil { try boardControl("dock-grip") }
+        wait("Expanded toolbar exposes both history commands") {
+            control("undo") != nil && control("redo") != nil
+        }
+        try boardControl("dock-grip") // reset any position left by an earlier run
+        wait("Expanded grip resets to the bottom") {
+            guard let g = control("dock-grip") else { return false }
+            return g[1] > initial.canvas[1] + initial.canvas[3] * 0.8 && control("menu") != nil
+        }
+        let grip = try XCTUnwrap(control("dock-grip"))
+        let y = initial.canvas[1] + initial.canvas[3] * 0.25
+        let rightX = initial.canvas[0] + initial.canvas[2] - 26
+        point(grip[0], grip[1]).press(forDuration: 0.09, thenDragTo: point(rightX, y))
+        wait("Outward drag folds to the right without moving the canvas") {
+            guard let p = control("dock-grip") else { return false }
+            return control("menu") == nil && abs(p[0] - rightX) < 3 && self.boardGeometry()?.viewport == initial.viewport
+        }
+        let folded = try XCTUnwrap(control("dock-grip"))
+        let leftX = initial.canvas[0] + 26
+        point(folded[0], folded[1]).press(forDuration: 0.09, thenDragTo: point(leftX, y))
+        wait("Folded grip switches edges") {
+            guard let p = control("dock-grip") else { return false }
+            return abs(p[0] - leftX) < 3 && abs(p[1] - y) < 18 && control("menu") == nil
+        }
+        try boardControl("dock-grip")
+        wait("Tap opens the toolbar at the same height") {
+            guard let p = control("dock-grip") else { return false }
+            return control("menu") != nil && abs(p[1] - y) < 18
+        }
+        try boardControl("full-panel")
+        let unexpectedFold = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            control("menu") == nil || control("tools") == nil
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [unexpectedFold], timeout: 5.8), .timedOut,
+                       "A panel stays open while the user reads its controls")
+        try boardControl("full-panel")
+        wait("An idle peek returns to the same edge and keeps the original selection") {
+            guard let p = control("dock-grip") else { return false }
+            return control("menu") == nil && abs(p[0] - leftX) < 3 && abs(p[1] - y) < 18
+                && self.boardGeometry()?.viewport == initial.viewport
+                && self.probe["selected"] as? [String] == ["m2-rectangle"]
+        }
+        try boardControl("dock-grip")
+        wait("The folded grip can reopen after idle dismissal") { control("menu") != nil }
+        try boardControl("dock-grip")
+        wait("A second tap resets the expanded bar") {
+            guard let p = control("dock-grip") else { return false }
+            return abs(p[1] - grip[1]) < 3 && control("undo") != nil && control("redo") != nil
+        }
+        // Swipe from the navigation edge on the board itself, outside the dock.
+        let edgeY = initial.canvas[1] + initial.canvas[3] * 0.6
+        point(initial.canvas[0] + 2, edgeY).press(forDuration: 0.03,
+            thenDragTo: point(initial.canvas[0] + initial.canvas[2] * 0.72, edgeY))
+        wait("Edge swipe stays in the board") { self.boardGeometry() != nil && control("full-panel") != nil }
+        point(start.x, start.y).tap()
+        wait("Selection is available after the edge swipe") { self.probe["selected"] as? [String] == ["m2-rectangle"] }
+        try boardControl("full-panel")
+        for tab in ["tools","style"] {
+            try boardControl(tab)
+            capture("touch-panel-" + tab)
+        }
+        try boardControl("full-panel")
+        try boardControl("selection-actions")
+        capture("touch-selection-menu")
+        try boardControl("selection-copy")
+        try switchBoardControls("board-layout-desktop")
+        wait("Desktop controls preserve selection and viewport") {
+            self.probe["selected"] as? [String] == ["m2-rectangle"] && self.boardGeometry()?.viewport == initial.viewport
+                && (self.probe["boardControls"] as? [String:[CGFloat]])?["full-panel"] == nil
+        }
+        capture("board-desktop-controls")
+        if initial.canvas[2] < 680 {
+            let more = try XCTUnwrap((probe["boardControls"] as? [String:[CGFloat]])?["more-tools"])
+            XCTAssertGreaterThan(more[0], initial.canvas[0])
+            XCTAssertLessThan(more[0], initial.canvas[0] + initial.canvas[2])
+            try boardControl("more-tools")
+            wait("Compact toolbar exposes shapes in More") {
+                (self.probe["boardControls"] as? [String:[CGFloat]])?["diamond"] != nil
+            }
+            capture("board-desktop-more-tools")
+            try boardControl("more-tools")
+        }
+        try switchBoardControls("board-layout-touch")
         capture("board-selected-before-window-change")
         changeWindow()
         wait("Board canvas received its new size; selection is unchanged") {
@@ -306,6 +405,12 @@ final class AdaptiveContinuityUITests: XCTestCase {
         wait("Touch moves the selected rectangle after resizing") { self.boardGeometry()?.shape[1] as? Double != initial.shape[1] as? Double }
         let saved = try XCTUnwrap(boardGeometry())
         capture("board-moved")
+        try switchBoardControls("board-layout-desktop")
+        try switchBoardControls("board-layout-touch")
+        try boardControl("undo")
+        wait("Undo crosses both switches") { self.boardGeometry()?.shape[1] as? Double == initial.shape[1] as? Double }
+        try boardControl("redo")
+        wait("Redo restores moved element") { self.boardGeometry()?.shape[1] as? Double == saved.shape[1] as? Double }
 
         if embedded {
             app.buttons["fei.board.done"].tap()
@@ -336,6 +441,16 @@ final class AdaptiveContinuityUITests: XCTestCase {
             return current.shape[0] as? String == "m2-rectangle" && current.shape[1] as? Double == saved.shape[1] as? Double
         }
         capture("board-reopened")
+        let surface = app.descendants(matching:.any).matching(identifier:"fei.editor.surface").firstMatch
+        let beforePinch = try XCTUnwrap(boardGeometry())
+        let grows = beforePinch.viewport[2] < 20
+        surface.pinch(withScale:grows ? 1.6 : 0.6,velocity:grows ? 1.4 : -1.4)
+        wait("Two fingers zoom the board without moving the shape") {
+            guard let next = self.boardGeometry() else { return false }
+            return (grows ? next.viewport[2] > beforePinch.viewport[2] : next.viewport[2] < beforePinch.viewport[2])
+                && next.shape[1] as? Double == beforePinch.shape[1] as? Double
+                && next.shape[2] as? Double == beforePinch.shape[2] as? Double
+        }
     }
 
     func testEmbeddedBoardAcrossWindowChanges() throws { try boardReplay(embedded: true) }

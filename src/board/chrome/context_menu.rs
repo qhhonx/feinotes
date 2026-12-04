@@ -15,7 +15,7 @@ use crate::board::selection::{get_selected_elements, SelectedOpts};
 use crate::settings::tr;
 use crate::design::{MenuItem, MenuSeparator, Popover};
 
-enum Item { Sep, Row(&'static str, Option<String>, BoardAction, bool) }
+pub(super) enum Item { Sep, Row(&'static str, Option<String>, BoardAction, bool) }
 
 fn row(label: &'static str, k: Option<&str>, a: BoardAction) -> Item { Item::Row(label, k.map(shortcut), a, false) }
 
@@ -28,13 +28,12 @@ fn pictures(text: bool) -> Vec<Item> {
     v
 }
 
-pub(crate) fn render(me: &BoardView, _window: &mut Window, cx: &mut Context<BoardView>) -> Option<AnyElement> {
-    let (pos, on_element) = me.context_menu()?;
+pub(super) fn items(me: &BoardView, on_element: bool) -> Vec<Item> {
     let (a, elements) = (me.app_state(), me.elements());
     let selected = get_selected_elements(elements, &a.selected_element_ids, SelectedOpts::default());
-    let mac = cfg!(target_os = "macos");
+    let mac = cfg!(target_vendor = "apple");
     let has_text = get_selected_elements(elements, &a.selected_element_ids, SelectedOpts { include_bound_text_element: true, ..Default::default() }).iter().any(|e| e.is_text());
-    let items: Vec<Item> = if !on_element {
+    if !on_element {
         let mut v = vec![row(tr("粘贴", "Paste"), Some("CtrlOrCmd+V"), BoardAction::Paste), Item::Sep];
         if elements.iter().any(|e| !e.is_deleted) { v.extend(pictures(has_text)); }
         v.extend([Item::Sep, row(tr("全部选中", "Select all"), Some("CtrlOrCmd+A"), BoardAction::SelectAll)]);
@@ -89,12 +88,34 @@ pub(crate) fn render(me: &BoardView, _window: &mut Window, cx: &mut Context<Boar
         if can_toggle_element_lock(elements, a) { v.push(row(if lock { tr("锁定", "Lock") } else { tr("解除锁定", "Unlock") }, Some("CtrlOrCmd+Shift+L"), BoardAction::ToggleLock)); }
         v.extend([Item::Sep, row(tr("删除", "Delete"), Some("Delete"), BoardAction::Delete)]);
         v
-    };
+    }
+}
 
-    let mut menu = eat(Popover::new("board-context-menu").menu().min_w(px(152.)))
+pub(crate) fn render(me: &BoardView, _window: &mut Window, cx: &mut Context<BoardView>) -> Option<AnyElement> {
+    use crate::board::ContextMenuTarget;
+    let (pos, on_element, anchor, room) = match me.menu? {
+        ContextMenuTarget::SelectionToolbar(x) => {
+            let (pos, above, room) = touch::selection_menu_position(me, x);
+            (pos, true, if above { Anchor::BottomRight } else { Anchor::TopRight }, room)
+        }
+        ContextMenuTarget::Pointer(pos, selected) => {
+            let (top, bottom) = crate::editor::editor_chrome_insets();
+            let above = f32::from(pos.y - me.bounds.get().top()) - top;
+            let below = f32::from(me.bounds.get().bottom() - pos.y) - bottom;
+            let anchor = if me.touch_layout && above > below { Anchor::BottomRight } else { Anchor::TopLeft };
+            (pos, selected, anchor, (above.max(below) - 8.).max(44.))
+        }
+    };
+    let menu = eat(Popover::new("board-context-menu").menu().min_w(px(152.)))
+        .when(me.touch_layout, |d| d.fit(room))
         .on_mouse_down_out(cx.listener(|me, _, _, cx| me.close_context_menu(cx)));
+    let menu = append_items(menu, me, on_element, cx);
+    Some(deferred(anchored().anchor(anchor).position(pos).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(4).into_any_element())
+}
+
+pub(super) fn append_items(mut menu: Popover, me: &BoardView, on_element: bool, cx: &Context<BoardView>) -> Popover {
     let (mut pending_sep, mut any) = (false, false);
-    for (i, it) in items.into_iter().enumerate() {
+    for (i, it) in items(me, on_element).into_iter().enumerate() {
         match it {
             Item::Sep => pending_sep = any,
             Item::Row(label, k, act, checked) => {
@@ -102,11 +123,20 @@ pub(crate) fn render(me: &BoardView, _window: &mut Window, cx: &mut Context<Boar
                 any = true;
                 let danger = act == BoardAction::Delete;
                 menu = menu.child(MenuItem::new(("board-cm", i)).label(label).destructive(danger)
-                    .when_some(k, |d, k| d.shortcut(k))
+                    .when_some(k.filter(|_| !me.touch_layout), |d, k| d.shortcut(k))
                     .when(checked, |d| d.checked(true))
-                    .on_click(cx.listener(move |me, _, window, cx| { me.close_context_menu(cx); me.run(act.clone(), window, cx) })));
+                    .when(me.touch_layout, |d| d.min_h(px(44.)))
+                    .when(me.touch_layout && act == BoardAction::Copy, |d| d.children(probe(me, "selection-copy")))
+                    .on_click(cx.listener(move |me, _, window, cx| {
+                        me.close_context_menu(cx);
+                        if me.touch_layout {
+                            set_pop(None, cx);
+                            if act == BoardAction::Delete { return crate::board::keys::delete(me, window, cx); }
+                        }
+                        me.run(act.clone(), window, cx);
+                    })));
             }
         }
     }
-    Some(deferred(anchored().position(pos).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(4).into_any_element())
+    menu
 }

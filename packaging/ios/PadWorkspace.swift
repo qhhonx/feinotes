@@ -358,7 +358,7 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
         let nestedSidebar = showingSidebar && (state?.browser?.folder != nil || state?.browser?.favorites == true || state?.browser?.shared == true)
         // The split controller keeps its edge-open gesture while the sidebar is hidden.
         // A visible folder owns swipes originating inside its actual view.
-        let systemGesture = !nestedSidebar && (showingSidebar || !usesEditorSidebarPan)
+        let systemGesture = !nestedSidebar && (showingSidebar || (!usesEditorSidebarPan && state?.board_open != true))
         if presentsWithGesture != systemGesture { presentsWithGesture = systemGesture }
         // Check the live hierarchy on touch-down. Disabling during a split transition
         // could cancel a swipe whose browser and scope are still valid.
