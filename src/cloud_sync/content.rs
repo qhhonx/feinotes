@@ -86,6 +86,34 @@ pub(super) fn put(map: &LoroMap, key: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
+// Inline database objects move with their parent block. Keep each cell, row,
+// field and view at a stable CRDT key just like a standalone database.
+fn inline_containers(doc: &LoroDoc, id: BlockId) -> (loro::LoroMovableList, LoroMap) {
+    (doc.get_movable_list(format!("inline-db-{}-order", id.0)), doc.get_map(format!("inline-db-{}-parts", id.0)))
+}
+
+fn write_inline(doc: &LoroDoc, block: &Block) -> Result<()> {
+    if let BlockKind::DataTable(r) = &block.kind && r.src.starts_with(crate::table::document::INLINE) {
+        let parts = crate::table::document::unpack_inline(&r.src)?;
+        let (order, map) = inline_containers(doc, block.id);
+        super::table::order(&order, &parts.iter().map(|(id, _)| *id).collect::<Vec<_>>())?;
+        for (id, part) in parts { put(&map, &id.to_string(), &part)?; }
+    }
+    Ok(())
+}
+
+fn project_inline(doc: &LoroDoc, block: &mut Block) -> Result<()> {
+    if let BlockKind::DataTable(r) = &mut block.kind && r.src.starts_with(crate::table::document::INLINE) {
+        let (order, map) = inline_containers(doc, block.id);
+        if order.is_empty() { return Ok(()); }
+        let mut seen = HashSet::new();
+        let parts = super::table::axes(&order)?.into_iter().filter(|id| seen.insert(*id))
+            .map(|id| Ok((id, value(&map, &id.to_string()).context("Missing inline database part")?))).collect::<Result<_>>()?;
+        r.src = crate::table::document::pack_inline(&parts)?;
+    }
+    Ok(())
+}
+
 struct TreeWrite<'a> {
     doc: &'a LoroDoc,
     tree: LoroTree,
@@ -122,6 +150,7 @@ impl TreeWrite<'_> {
                 ensure!(matches!(shape.kind, BlockKind::Table(_)) && block.text.is_empty(), ConflictingBlockShapes);
                 shape.id = storage;
             }
+            write_inline(self.doc, &shape)?;
             if self.fine_tables && matches!(shape.kind, BlockKind::Table(_)) {
                 super::table::write(self.doc, &meta, &shape)?;
             } else {
@@ -313,6 +342,7 @@ pub(super) fn project(doc: &LoroDoc) -> Result<(Document, bool)> {
             let meta = tree.get_meta(node)?;
             let shape = value(&meta, "shape").context("Missing block payload")?;
             let mut block = serde_json::from_str::<Payload>(&shape)?.decode(raw)?;
+            project_inline(doc, &mut block)?;
             if matches!(block.kind, BlockKind::Table(_)) {
                 super::table::render(doc, &shape, &mut block)?;
             }
@@ -756,6 +786,43 @@ mod tests {
         let initial = fixture(xml)?;
         let loro = open(&seed(&initial)?)?;
         assert_eq!(docxml::serialize(&render(&loro)?), docxml::serialize(&initial));
+        Ok(())
+    }
+
+    #[test]
+    fn owned_table_remains_in_its_parent_and_merges_offline_cell_edits() -> Result<()> {
+        use crate::table::{Base, TableRef, Value, document};
+        let src = document::inline_source(&Base::blank(123), None)?;
+        let mut host = fixture("<p>Before</p><p>After</p>")?;
+        host.blocks.insert(1, Block::new(BlockKind::DataTable(TableRef::new(src)), RichText::default()));
+        let wire = docxml::serialize(&host);
+        let parsed = docxml::parse(&wire)?;
+        assert_eq!(docxml::serialize(&parsed), wire);
+        assert!(!document::is_database(&parsed));
+        let snap = seed(&host)?;
+        let a = open(&snap)?;
+        let b = open(&snap)?;
+        let change = |replica: &LoroDoc, peer, row: usize, text: &str| -> Result<Vec<u8>> {
+            let mut doc = render(replica)?;
+            let BlockKind::DataTable(r) = &mut doc.blocks[1].kind else { unreachable!() };
+            let mut base = document::inline_base(&r.src)?;
+            let t = &mut base.tables[0];
+            t.records[row].set(t.fields[0].id, Value::Text(text.into()));
+            r.src = document::inline_source(&base, Some(&r.src))?;
+            edit(replica, peer, &doc)?.context("cell update")
+        };
+        let au = change(&a, 11, 0, "first")?;
+        let bu = change(&b, 12, 1, "second")?;
+        a.import(&bu)?;
+        b.import(&au)?;
+        let restored = render(&open(&a.export(ExportMode::Snapshot)?)?)?;
+        assert_eq!(restored, render(&b)?);
+        assert_eq!(restored.blocks.len(), 3);
+        let BlockKind::DataTable(r) = &restored.blocks[1].kind else { unreachable!() };
+        let base = document::inline_base(&r.src)?;
+        let t = &base.tables[0];
+        assert_eq!(t.records[0].get(t.fields[0].id), &Value::Text("first".into()));
+        assert_eq!(t.records[1].get(t.fields[0].id), &Value::Text("second".into()));
         Ok(())
     }
 

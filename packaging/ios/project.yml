@@ -52,6 +52,7 @@ targets:
       - PadWorkspace.swift
       - Navigation.swift
       - NotesList.swift
+      - Database.swift
       - MobileTheme.swift
       - Settings.swift
       - EditorToolbar.swift

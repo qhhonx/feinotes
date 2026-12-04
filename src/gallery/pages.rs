@@ -236,7 +236,7 @@ pub fn menus(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
         .child(MenuSeparator::new())
         .child(act("d8", "删除", cx).icon("bin").destructive(true));
     let new = Popover::new("am-new").menu().occlude().w(px(200.))
-        .child(act("n1", "文档", cx).leading(kind("doc"))).child(act("n2", "画板", cx).leading(kind("board"))).child(act("n3", "多维表格", cx).leading(kind("datatable")))
+        .child(act("n1", "文档", cx).leading(kind("doc"))).child(act("n2", "画板", cx).leading(kind("board"))).child(act("n3", "数据表", cx).leading(kind("datatable")))
         .child(MenuSeparator::new()).child(act("n4", "文件夹", cx).icon("folder"));
     let mut sort = Popover::new("am-sort").menu().occlude().w(px(200.)).child(MenuLabel::new("排序方式"));
     for (i, s) in ["最近查看", "最近修改", "名称"].into_iter().enumerate() {

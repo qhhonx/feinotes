@@ -914,7 +914,7 @@ pub(crate) fn grouped_toolbar_control(d: Stateful<Div>, base_radius: f32, hover:
     paint_toolbar_control(d, base_radius, hover, active, toolbar_color("toolbar.group.bg").is_some())
 }
 
-fn paint_toolbar_control<E: Styled + StatefulInteractiveElement + ParentElement + FluentBuilder>(d: E, base_radius: f32, hover: fn() -> Hsla, active: Option<fn() -> Hsla>, grouped: bool) -> E {
+fn paint_toolbar_control(d: Stateful<Div>, base_radius: f32, hover: fn() -> Hsla, active: Option<fn() -> Hsla>, grouped: bool) -> Stateful<Div> {
     let radius = px(crate::themes::interface_chrome().num_override("toolbar.button.radius").unwrap_or(base_radius));
     d.rounded(radius)
         .when_some((!grouped).then(|| toolbar_color("toolbar.button.bg")).flatten(), |d, c| d.bg(c))
@@ -931,11 +931,9 @@ pub(crate) fn toolbar_group(d: Div) -> Div {
         .when_some(toolbar_color("toolbar.group.border"), |d, c| d.child(div().absolute().inset_0().rounded(radius).border_1().border_color(c)))
 }
 
-pub(crate) fn grouped_header_icon(id: &'static str, name: &'static str) -> crate::design::Button {
-    let grouped = toolbar_color("toolbar.group.bg").is_some();
-    let button = crate::design::Button::ghost(id).no_drag().size(px(crate::app::HEADER_ACTIONS_H)).flex_none()
-        .child(toolbar_icon(name, 18.));
-    paint_toolbar_control(button, 8., Theme::fill_hover, Some(Theme::fill_pressed), grouped)
+pub(crate) fn grouped_header_icon(id: &'static str, name: &'static str) -> Stateful<Div> {
+    grouped_toolbar_control(div().id(id).no_drag().size(px(crate::app::HEADER_ACTIONS_H)).flex_none().flex().items_center().justify_center().cursor_pointer(),
+        8., Theme::fill_hover, Some(Theme::fill_pressed)).child(toolbar_icon(name, 18.))
 }
 
 pub(crate) fn toolbar_icon(name: &str, size: f32) -> Svg {

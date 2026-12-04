@@ -233,6 +233,8 @@ impl TextField {
     }
 
     fn replace(&mut self, range: Range<usize>, s: &str, cx: &mut Context<Self>) {
+        let range = clamp_range(&self.text, range);
+        self.marked = None;
         let mut s = if self.multiline { s.replace("\r\n", "\n").replace('\r', "\n") } else { s.replace(['\n', '\r'], " ") };
         if self.digits {
             s.retain(|c| c.is_ascii_digit());
@@ -470,29 +472,41 @@ impl TextField {
         self.selecting = false;
     }
 
-    // utf16 helpers
-    fn to16(&self, o: usize) -> usize {
-        self.text[..o.min(self.text.len())].encode_utf16().count()
-    }
-
-    fn from16(&self, o16: usize) -> usize {
-        let mut n = 0;
-        for (i, ch) in self.text.char_indices() {
-            if n >= o16 {
-                return i;
-            }
-            n += ch.len_utf16();
-        }
-        self.text.len()
-    }
-
     fn range16(&self, r: &Range<usize>) -> Range<usize> {
-        self.to16(r.start)..self.to16(r.end)
+        to16(&self.text, r.start)..to16(&self.text, r.end)
     }
 
-    fn range8(&self, r: &Range<usize>) -> Range<usize> {
-        self.from16(r.start)..self.from16(r.end)
+    fn marked8(&self) -> Option<Range<usize>> { live_marked(&self.text, self.marked.clone()) }
+}
+
+/// A platform input method can retain offsets across ordinary key edits.
+pub(crate) fn clamp_range(text: &str, range: Range<usize>) -> Range<usize> {
+    let end = text.floor_char_boundary(range.end);
+    text.floor_char_boundary(range.start).min(end)..end
+}
+
+pub(crate) fn to16(text: &str, offset: usize) -> usize { text[..text.floor_char_boundary(offset)].encode_utf16().count() }
+
+fn from16(text: &str, offset: usize) -> usize {
+    let mut units = 0;
+    for (i, ch) in text.char_indices() {
+        if units >= offset { return i; }
+        units += ch.len_utf16();
     }
+    text.len()
+}
+
+pub(crate) fn range8(text: &str, range: Range<usize>) -> Range<usize> {
+    let end = from16(text, range.end);
+    from16(text, range.start).min(end)..end
+}
+
+pub(crate) fn live_marked(text: &str, marked: Option<Range<usize>>) -> Option<Range<usize>> {
+    marked.filter(|r| clamp_range(text, r.clone()) == *r)
+}
+
+fn composition_range(text: &str, selection: &Range<usize>, marked: Option<Range<usize>>, range: Option<Range<usize>>) -> Range<usize> {
+    range.map(|r| range8(text, r)).or_else(|| live_marked(text, marked)).unwrap_or_else(|| clamp_range(text, selection.clone()))
 }
 
 impl EntityInputHandler for TextField {
@@ -503,7 +517,7 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let r = self.range8(&range);
+        let r = range8(&self.text, range);
         actual.replace(self.range16(&r));
         Some(self.text[r].to_string())
     }
@@ -515,7 +529,7 @@ impl EntityInputHandler for TextField {
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.marked.as_ref().map(|r| self.range16(r))
+        self.marked8().map(|r| self.range16(&r))
     }
 
     fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
@@ -524,7 +538,7 @@ impl EntityInputHandler for TextField {
 
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, s: &str, _: &mut Window, cx: &mut Context<Self>) {
         self.pointer_hidden = true;
-        let r = range.map(|r| self.range8(&r)).or(self.marked.clone()).unwrap_or(self.sel.clone());
+        let r = composition_range(&self.text, &self.sel, self.marked.clone(), range);
         self.marked = None;
         self.replace(r, s, cx);
     }
@@ -538,13 +552,13 @@ impl EntityInputHandler for TextField {
         cx: &mut Context<Self>,
     ) {
         self.pointer_hidden = true;
-        let r = range.map(|r| self.range8(&r)).or(self.marked.clone()).unwrap_or(self.sel.clone());
+        let r = composition_range(&self.text, &self.sel, self.marked.clone(), range);
         self.text.replace_range(r.clone(), s);
         self.marked = (!s.is_empty()).then(|| r.start..r.start + s.len());
         let sel = new_sel
             .map(|ns| {
-                let base16 = self.to16(r.start);
-                self.from16(base16 + ns.start)..self.from16(base16 + ns.end)
+                let base = to16(&self.text, r.start);
+                range8(&self.text, base.saturating_add(ns.start)..base.saturating_add(ns.end))
             })
             .unwrap_or(r.start + s.len()..r.start + s.len());
         self.sel = sel;
@@ -560,7 +574,7 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let r = self.range8(&range);
+        let r = range8(&self.text, range);
         let cache = self.cache.borrow();
         let l = cache.get(&self.id)?;
         let a = l.position_for(r.start);
@@ -569,7 +583,7 @@ impl EntityInputHandler for TextField {
     }
 
     fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
-        Some(self.to16(self.index_for(p)))
+        Some(to16(&self.text, self.index_for(p)))
     }
 }
 
@@ -603,7 +617,7 @@ impl Render for TextField {
             caret: Some(self.cursor()),
             caret_row_end: false,
             fit_content: false,
-            marked: self.marked.clone(),
+            marked: self.marked8(),
             cache: self.cache.clone(),
             show_caret: focused && !self.hide_caret && self.sel.is_empty(),
             highlight: None,
@@ -679,5 +693,20 @@ impl Render for TextField {
                 .absolute()
                 .size_full(),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn composing_after_text_is_emptied_ignores_the_old_mark() {
+        assert_eq!(composition_range("xia", &(3..3), Some(0..3), None), 0..3);
+        assert_eq!(composition_range("", &(0..0), Some(0..3), None), 0..0);
+        assert_eq!(composition_range("中文", &(3..3), Some(1..6), None), 3..3);
+        let reversed = Range { start: usize::MAX, end: 1 };
+        assert_eq!(range8("中🙂文", reversed), 3..3);
+        assert_eq!(to16("中🙂文", 4), 1);
     }
 }

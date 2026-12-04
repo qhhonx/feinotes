@@ -79,7 +79,7 @@ import SwiftUI
     "倒计时": "Countdown",
     "分栏": "Columns",
     "画板": "Board",
-    "多维表格": "Database",
+    "数据表": "Database",
     "子页面列表": "Subpages",
     "项目列表": "Bulleted list",
     "编号列表": "Numbered list",

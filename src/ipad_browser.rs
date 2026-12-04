@@ -107,6 +107,9 @@ pub(crate) fn command(w:&mut Workspace,action:&str,value:Option<&str>,id:Option<
         },
         "browse-import" if !w.is_shared() || w.mobile_personal_browser(cx) =>
             w.personal_action(window,cx,|w,window,cx|w.open_import(window,cx)),
+        "browse-compose" if value == Some("database") => {
+            if !w.is_shared() && w.home.tab == crate::home::HomeTab::Recent { w.create_table(w.folder_current.clone(),window,cx); }
+        }
         "browse-compose" if value == Some("board") => {
             let parent = w.folder_current.clone();
             if w.is_shared() && !w.mobile_personal_browser(cx) {

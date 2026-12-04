@@ -148,24 +148,29 @@ pub(crate) fn paste(v: &mut TableView, cx: &mut Context<TableView>) {
         }
     };
     let tid = v.table;
+    let state = v.state.read(cx);
+    if state.path.as_os_str().is_empty() {
+        let width = plan.2.iter().map(Vec::len).max().unwrap_or(0);
+        if plan.1.iter().take(width).any(|id| state.doc.base.table(tid).and_then(|t| t.field(*id)).is_some_and(|f| matches!(f.ty, FieldType::Attachment | FieldType::Note))) { return; }
+    }
     v.edit(cx, |d| d.paste(tid, &plan.0, &plan.1, &plan.2));
 }
 
-pub(crate) fn export_csv(v: &mut TableView, window: &mut Window, cx: &mut Context<TableView>) {
-    let (name, text) = {
-        let st = v.state.read(cx);
-        let base = &st.doc.base;
-        let Some(t) = base.table(v.table) else { return };
-        let Some(view) = t.view(v.view) else { return };
-        (format!("{}.csv", t.name), csv::write(&csv::export(base, t, view, &v.result.records), ','))
-    };
+pub(crate) fn export_view(v: &mut TableView, markdown: bool, window: &mut Window, cx: &mut Context<TableView>) {
+    #[cfg(target_os = "ios")]
+    if crate::FEI_NOTES {
+        if let Err(err) = v.export_mobile_file(markdown, cx) {
+            eprintln!("Database export failed: {err}");
+        }
+        return;
+    }
+    let Ok((name, text)) = v.export_file(markdown, cx) else { return };
     let picked = crate::devtools::take_pick().and_then(|p| p.into_iter().next());
     let dir = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads")).unwrap_or_default();
     let prompt = picked.is_none().then(|| cx.prompt_for_new_path(&dir, Some(&name)));
     cx.spawn_in(window, async move |_, _| {
         let path = match prompt { Some(p) => p.await.ok().and_then(Result::ok).flatten(), None => picked };
-        // a BOM, so Excel reads the UTF-8 as such
-        if let Some(path) = path { let _ = std::fs::write(path, format!("\u{feff}{text}")); }
+        if let Some(path) = path { let _ = std::fs::write(path, text); }
     }).detach();
 }
 

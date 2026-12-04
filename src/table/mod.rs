@@ -16,6 +16,8 @@ pub mod style;
 
 mod cell;
 mod editors;
+#[cfg(target_os = "ios")]
+pub(crate) use editors::edit_text;
 mod fields;
 mod grid;
 mod keys;
@@ -45,6 +47,9 @@ use style::*;
 struct Hub(HashMap<PathBuf, WeakEntity<BaseState>>);
 impl Global for Hub {}
 
+pub struct DatabaseChanged;
+impl EventEmitter<DatabaseChanged> for BaseState {}
+
 pub struct BaseState {
     pub doc: Doc,
     pub path: PathBuf,
@@ -58,6 +63,12 @@ pub struct BaseState {
 }
 
 impl BaseState {
+    /// An editor-owned database. Its changes are captured by the enclosing
+    /// document transaction. No file is opened or scheduled for writing.
+    pub fn product(base: Base, read_only: bool) -> Self {
+        Self { doc: Doc::new(base), path: PathBuf::new(), error: None, stamp: None, save: None, read_only }
+    }
+
     /// The state of the file at `path`, read now if no view has it open.
     pub fn open(path: &Path, cx: &mut App) -> Entity<BaseState> {
         if let Some(s) = cx.default_global::<Hub>().0.get(path).and_then(|w| w.upgrade()) { return s; }
@@ -106,7 +117,10 @@ impl BaseState {
     pub fn edit<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Doc) -> R) -> R {
         if self.read_only { let mut scratch = self.doc.clone(); return f(&mut scratch); }
         let r = f(&mut self.doc);
-        if !self.doc.dirty.is_clean() && self.save.is_none() {
+        if self.path.as_os_str().is_empty() && !self.doc.dirty.is_clean() {
+            self.doc.dirty = Dirty::default();
+            cx.emit(DatabaseChanged);
+        } else if !self.doc.dirty.is_clean() && self.save.is_none() {
             self.save = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
                 let _ = this.update(cx, |s, _| s.write());
@@ -249,6 +263,8 @@ pub(crate) enum Rename { Table(TableId), Field(FieldId) }
 pub(crate) struct SlideFx { pub rows: HashMap<RecId, crate::sidebar_drag::Spring<1>>, pub cols: HashMap<FieldId, crate::sidebar_drag::Spring<1>>, pub gap: Option<crate::sidebar_drag::Spring<1>>, pub last: Option<web_time::Instant> }
 
 pub struct TableView {
+    #[cfg(target_os = "ios")]
+    compact_width: f32,
     pub state: Entity<BaseState>,
     pub(crate) focus: FocusHandle,
     pub table: TableId,
@@ -361,6 +377,8 @@ impl TableView {
             fdl_core::table::shown(base, shown).map(|(t, v)| (t.id, v.id)).unwrap_or((0, 0))
         };
         TableView {
+            #[cfg(target_os = "ios")]
+            compact_width: 0.,
             state, focus: cx.focus_handle(), table, view, full, standalone, height: shown.height,
             result: Default::default(), tops: Default::default(), order: Default::default(), row_of: Default::default(), result_key: (u64::MAX, 0, 0, 0, 0),
             sel: None, rows_sel: HashSet::new(), col_sel: vec![], editing: None, input, aux, scroll: point(0., 0.),
@@ -492,6 +510,7 @@ impl TableView {
     /// Keep a cell being edited and a name being typed, without a window at hand: the page is about
     /// to be left or saved, and the view may be dropped with no focus change to commit them.
     pub fn commit_pending(&mut self, cx: &mut Context<Self>) {
+        record::finish_text(self, true, cx);
         notes::save(self, cx);
         if let Some(cell) = self.editing.take() {
             let text = self.input.read(cx).text.clone();
@@ -512,6 +531,56 @@ impl TableView {
     }
 
     // ---- 表内搜索 ----
+
+    fn export_file(&mut self, markdown: bool, cx: &mut Context<Self>) -> anyhow::Result<(String, String)> {
+        self.commit_pending(cx);
+        self.sync(cx);
+        let base = &self.state.read(cx).doc.base;
+        let table = base.table(self.table).ok_or_else(|| anyhow::anyhow!("Missing table"))?;
+        let view = table.view(self.view).ok_or_else(|| anyhow::anyhow!("Missing view"))?;
+        let name = table.name.replace(['/', ':', '\\'], "_");
+        let stem = if name.trim_matches('.').trim().is_empty() { "Table" } else { &name };
+        let records = &self.result.records;
+        if markdown { Ok((format!("{stem}.md"), csv::to_markdown(base, table, view, records))) }
+        else {
+            let text = csv::write(&csv::export(base, table, view, records), ',');
+            Ok((format!("{stem}.csv"), format!("\u{feff}{text}")))
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn export_mobile_file(&mut self, markdown: bool, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        let (name, text) = self.export_file(markdown, cx)?;
+        let path = crate::ipad::export_folder()?.join(name);
+        std::fs::write(&path, text)?;
+        crate::ipad::present_export(&path, true);
+        Ok(())
+    }
+
+    pub(crate) fn navigation_tool(&mut self, tool: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if tool == "find" { self.open_find(window, cx); return; }
+        if matches!(tool, "copy-md" | "md" | "csv") {
+            if tool == "copy-md" { self.commit_pending(cx); self.sync(cx); keys::copy(self, true, cx); }
+            else { keys::export_view(self, tool == "md", window, cx); }
+            return;
+        }
+        if self.state.read(cx).read_only { return; }
+        self.commit_pending(cx);
+        let kind = match tool {
+            "add" => { self.add_record(None, window, cx); return; }
+            "undo" => { self.undo(cx); return; }
+            "redo" => { self.redo(cx); return; }
+            "height" => panels::Kind::RowHeight,
+            "color" => panels::Kind::Color,
+            "fields" => panels::Kind::Fields,
+            "filter" => panels::Kind::Filter,
+            "sort" => panels::Kind::Sort,
+            "group" => panels::Kind::Group,
+            _ => return,
+        };
+        let pos = self.body.get().origin;
+        panels::open(self, kind, pos, window, cx);
+    }
 
     pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.is_none() { self.find = Some(Find { hits: vec![], at: 0 }); }
@@ -623,14 +692,17 @@ impl TableView {
 
 impl Render for TableView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact = cfg!(target_os = "ios") && self.full && window.viewport_size().width < px(650.);
+        #[cfg(target_os = "ios")]
+        { self.compact_width = if compact { window.viewport_size().width.into() } else { 0. }; }
         self.sync(cx);
         let state = self.state.clone();
         let st = state.read(cx);
         let root = div().id("table-view").key_context("Table").track_focus(&self.focus).relative().w_full().when(self.full, |d| d.h_full()).flex().flex_col()
             .bg(Theme::bg_body()).font_family(crate::theme::DOC_UI_FONT).text_size(px(text_sm())).text_color(Theme::text())
-            .on_key_down(cx.listener(keys::key_down))
+            .when(!st.read_only, |d| d.on_key_down(cx.listener(keys::key_down)))
             // a selected cell takes typed text (keys.rs, EntityInputHandler)
-            .when(self.sel.is_some() && self.editing.is_none() && self.focus.is_focused(window), |d| {
+            .when(!st.read_only && self.sel.is_some() && self.editing.is_none() && self.focus.is_focused(window), |d| {
                 let (focus, entity) = (self.focus.clone(), cx.entity());
                 d.child(canvas(|_, _, _| {}, move |bounds, _, window, cx| window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)).absolute().size_0())
             })
@@ -659,9 +731,9 @@ impl Render for TableView {
         // one view, a 表格 (a file's old 看板 or other kinds show as one too)
         let main = grid::render(self, base, t, v, window, cx);
         let side = self.expanded.and_then(|r| t.record(r)).map(|r| record::render(self, base, t, v, r, window, cx));
-        let body = div().flex_1().min_h_0().flex()
+        let body = div().relative().flex_1().min_h_0().flex()
             .child(div().relative().flex_1().min_w_0().h_full().flex().flex_col().child(main).children(menus::find_bar(self, cx)).children(menus::selection_bar(self, t, cx)))
-            .children(side)
+            .children(side.map(|panel| if compact { div().absolute().inset_0().occlude().child(panel).into_any_element() } else { panel }))
             .children(notes::ask(self, window, cx));
         // In a page, as 飞书 docx embeds a base: one quiet header line (the table's
         // name; its tools only while the pointer is over the table), no frame
@@ -674,10 +746,10 @@ impl Render for TableView {
             const RADIUS: f32 = SHEET_R;
             // Home's document cards' shadow (`theme::shadow_sheet`), not cast down but all round
             let around: Vec<BoxShadow> = crate::theme::shadow_sheet().into_iter().map(|mut s| { s.offset = point(px(0.), px(0.)); s }).collect();
-            root.px(px(GAP)).pb(px(GAP)).child(div().relative().flex_1().min_h_0()
+            root.px(px(GAP)).pt(px(if cfg!(target_os = "ios") { 10. } else { 0. })).pb(px(if cfg!(target_os = "ios") { 12. } else { GAP })).child(div().relative().flex_1().min_h_0()
                 .child(div().absolute().inset_0().rounded(px(RADIUS)).shadow(around))
                 .child(crate::ui::squircle_surface(RADIUS, Theme::bg_body()).absolute().inset_0())
-                .child(div().absolute().inset_0().rounded(px(RADIUS)).overflow_hidden().flex().flex_col().child(menus::bar(self, t, v, cx)).child(body))
+                .child(div().absolute().inset_0().rounded(px(RADIUS)).overflow_hidden().flex().flex_col().child(menus::bar(self, t, v, compact, cx)).child(body))
                 .child(crate::ui::squircle_outline(RADIUS, 0.5, crate::theme::Theme::line_sheet())))
         } else {
             let rows = self.tops.last().copied().unwrap_or(0.) + add_row_h();

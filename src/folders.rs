@@ -131,12 +131,13 @@ impl Workspace {
 
     /// 新建 › 数据表: a standalone `.sqlite` file in `parent`, opened at once.
     pub(crate) fn create_table(&mut self, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if !crate::DATATABLE || self.is_shared() { return; }
+        if crate::WEB_LIBRARY || !(crate::DATATABLE || crate::FEI_NOTES) || self.is_shared() || parent.as_ref().is_some_and(|id| self.entries.iter().any(|e| &e.id == id && e.meta.share_root.is_some())) { return; }
         self.create_menu = None;
         let p = parent.clone();
         if !self.save_before(cx, move |w, window, cx| w.create_table(p.clone(), window, cx)) { return; }
         let file_before = self.store.track_file_changes();
-        match self.store.create_table_in(crate::settings::text("未命名数据表"), &crate::table::blank_base(), parent.as_deref()) {
+        let result = self.store.create_table_in(crate::settings::text("未命名数据表"), &crate::table::blank_base(), parent.as_deref());
+        match result {
             Ok(id) => {
                 self.search_open = false;
                 self.doc_info = None;
@@ -456,7 +457,7 @@ impl Workspace {
                     if personal { w.personal_action(window, cx, move |w, window, cx| w.create_board(parent, window, cx)); }
                     else { w.create_board(parent, window, cx); }
                 }))))
-                .when(crate::DATATABLE && !crate::WEB_LIBRARY && !self.is_shared(), |d| {
+                .when((crate::DATATABLE || crate::FEI_NOTES) && !crate::WEB_LIBRARY && !self.is_shared() && !table_parent.as_ref().is_some_and(|id| self.entries.iter().any(|e| &e.id == id && e.meta.share_root.is_some())), |d| {
                     let table_parent = table_parent.clone();
                     d.child(row("create-table", "table", crate::settings::text("数据表")).on_click(cx.listener(move |w, _, window, cx| {
                         w.create_menu = None;

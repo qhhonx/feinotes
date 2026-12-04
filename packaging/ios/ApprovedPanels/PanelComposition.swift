@@ -210,13 +210,13 @@ extension ApprovedPanel {
     ] + (1...5).map { ("标题 \($0)", nil) } + [
       ("编号列表", "list.number"), ("项目列表", "list.bullet"), ("引用", "text.quote"), ("高亮块", "lightbulb"),
       ("分隔线", "minus"), ("短横线列表", "list.dash"), ("分栏", "rectangle.split.2x1"), ("公式", "function"),
-      ("多维表格", "tablecells"), ("画板", "scribble"), ("文内按钮", "rectangle.and.hand.point.up.left"),
+      ("画板", "scribble"), ("数据表", "tablecells"), ("文内按钮", "rectangle.and.hand.point.up.left"),
       ("日期提醒", "calendar"),
     ]
   }
   var insertItems: [String] {
     [
-      "引用", "高亮块", "代码块", "公式", "日期提醒", "倒计时", "文内按钮", "分栏", "画板", "多维表格", "子页面列表", "项目列表", "编号列表",
+      "引用", "高亮块", "代码块", "公式", "日期提醒", "倒计时", "文内按钮", "分栏", "画板", "数据表", "子页面列表", "项目列表", "编号列表",
       "待办列表", "标题",
     ]
   }

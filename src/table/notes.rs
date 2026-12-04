@@ -98,7 +98,7 @@ fn place(v: &TableView, cx: &App) -> Option<Place> {
     // a table of its own in the library: not one kept inside a page (`.assets`), not a version being looked at
     if !v.standalone { return None; }
     let st = v.state.read(cx);
-    if st.read_only { return None; }
+    if st.read_only || st.path.as_os_str().is_empty() { return None; }
     let store = store(cx)?;
     let key = store.folder_of_path(&st.path)?;
     let top = store.top_path(&key)?;

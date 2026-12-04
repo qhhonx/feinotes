@@ -216,7 +216,28 @@ impl Editor {
     pub fn open_board_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.board_file || self.boards.open.is_some() { return }
         if let Some(id) = self.core.doc.blocks.iter().find(|b| matches!(b.kind, BlockKind::Board(_))).map(|b| b.id) {
-            self.open_board(id, window, cx);
+            if cfg!(target_os = "ios") { self.open_board_view(id, !self.can_edit_board(cx), window, cx); }
+            else { self.open_board(id, window, cx); }
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(super) fn sync_standalone_board_access(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, view, _)) = &self.boards.open {
+            let view_only = !self.can_edit_board(cx);
+            view.update(cx, |v, cx| { v.view_only = view_only; cx.notify(); });
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn finish_mobile_board_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((id, view, _)) = self.boards.open.as_ref() && self.board_file && !view.read(cx).view_only {
+            let (id, view) = (*id, view.clone());
+            view.update(cx, |v, cx| v.finish_pending(window, cx));
+            if self.core.set_board(id, Arc::unwrap_or_clone(view.read(cx).board()), self.boards.saved_once) {
+                self.boards.saved_once = true;
+                self.changed_preserving_viewport(window, cx);
+            }
         }
     }
 

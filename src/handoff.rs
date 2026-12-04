@@ -94,6 +94,17 @@ pub(crate) enum CommentView {
     Thread { thread: Uuid, #[serde(skip_serializing_if = "Option::is_none")] anchor: Option<u32> },
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct EmbeddedTableView {
+    pub block: crate::model::BlockId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Uuid>,
+    pub table: u64,
+    pub view: u64,
+    pub record: Option<u64>,
+    pub scroll: [f32; 2],
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum DocumentNavigation {
@@ -135,6 +146,8 @@ impl DocumentNavigation {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct DisplayedPosition {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    embedded_table: Option<EmbeddedTableView>,
     // Keep the location fields in their existing position object. Older
     // clients ignore extra fields here, but reject them on the activity.
     #[serde(flatten)]
@@ -152,7 +165,7 @@ struct DisplayedPosition {
 }
 
 impl From<Position> for DisplayedPosition {
-    fn from(location: Position) -> Self { Self { location, authors: None, theme: None, comments: None, comment_markers_hidden: None, navigation: None } }
+    fn from(location: Position) -> Self { Self { location, authors: None, theme: None, comments: None, comment_markers_hidden: None, embedded_table: None, navigation: None } }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -343,7 +356,7 @@ impl Outgoing {
         }
         let position = editor_state.handoff_position(cx);
         let caret = match (&position, self.snapshot.as_ref()) {
-            (Position::Editing { anchor, .. }, Some(doc)) => cloud_sync::handoff_caret(doc, anchor.pos)
+            (Position::Editing { anchor, .. }, Some(doc)) if !editor_state.personal_database => cloud_sync::handoff_caret(doc, anchor.pos)
                 .map(|cursor| URL_SAFE_NO_PAD.encode(cursor.encode())).filter(|cursor| cursor.len() <= MAX_CARET),
             _ => None,
         };
@@ -355,7 +368,7 @@ impl Outgoing {
         // appearance needs a session fallback when devices use different defaults.
         let theme = editor_state.core.doc.theme.is_none().then(|| editor_state.handoff_theme
             .or_else(|| crate::model::DocumentTheme::parse(&crate::settings::prefs().theme_id()))).flatten();
-        let position = Some(DisplayedPosition { location: position, authors, theme, navigation: DocumentNavigation::capture(editor_state,cx), comment_markers_hidden: (!editor_state.comment_markers_visible()).then_some(true), comments: editor_state.handoff_comments() });
+        let position = Some(DisplayedPosition { location: position, authors, theme, embedded_table: editor_state.embedded_handoff_view(cx), navigation: DocumentNavigation::capture(editor_state,cx), comment_markers_hidden: (!editor_state.comment_markers_visible()).then_some(true), comments: editor_state.handoff_comments() });
         Ok(Activity { version: 1, document: link.url(), library, revision, position, caret, shared_room })
     }
 }
@@ -672,7 +685,7 @@ impl Workspace {
     fn finish_handoff(&mut self, id: &str, activity: &Activity, window: &mut Window, cx: &mut Context<Self>) {
         let local_edit = self.handoff.local_edit;
         self.handoff = Handoff::default();
-        if let Some(DisplayedPosition { location: mut position, authors, theme, comments, comment_markers_hidden, navigation }) = activity.position.clone()
+        if let Some(DisplayedPosition { location: mut position, authors, theme, comments, comment_markers_hidden, embedded_table, navigation }) = activity.position.clone()
             && !local_edit && !self.unsaved && let Some(editor) = self.editor.clone()
             && editor.read(cx).marked.is_none()
         {
@@ -693,18 +706,23 @@ impl Workspace {
             let restored = editor.update(cx, |editor, cx| {
                 editor.handoff_theme = theme.filter(|theme| editor.core.doc.theme.is_none() && theme.id() != crate::settings::prefs().theme_id());
                 let style = crate::themes::document_style(editor.displayed_theme());
-                crate::themes::with_style(style, || editor.restore_handoff_position(&position, window, cx))
+                crate::themes::with_style(style, || {
+                    if editor.table_block_open() { editor.close_open_table(window, cx); }
+                    let base = editor.restore_handoff_position(&position, window, cx);
+                    if embedded_table.is_some_and(|shown| editor.restore_embedded_handoff(shown, window, cx)) { c"embedded table" } else { base }
+                })
             });
             trace(c"position restored", restored);
             editor.update(cx, |editor, cx| editor.set_comment_markers_visible(!comment_markers_hidden.unwrap_or(false), window, cx));
             let comments_restored = comments.is_some_and(|view| editor.update(cx, |editor, cx| editor.restore_handoff_comments(view, cx)));
             if comments_restored { trace(c"comments restored", c"comments"); }
+            let resume_navigation = !comments_restored && restored != c"embedded table";
             #[cfg(target_os = "macos")]
-            if !comments_restored && let Some(nav) = navigation {
+            if resume_navigation && let Some(nav) = navigation {
                 editor.update(cx,|ed,cx|nav.restore(ed,window,cx));
             }
             #[cfg(target_os = "ios")]
-            if !comments_restored && (navigation.is_some() || restored == c"editing") {
+            if resume_navigation && (navigation.is_some() || restored == c"editing") {
                 let context = match position { Position::Editing { context,.. } => context, _ => None };
                 self.resume_handoff_input(&editor,context,navigation,window,cx);
             }
@@ -895,6 +913,19 @@ mod tests {
         packet.document = Link { kind: Kind::Shared, ..link }.url();
         packet.position.as_mut().unwrap().location = Position::Editing { anchor,context:None };
         assert!(Activity::decode(&serde_json::to_string(&packet).unwrap()).is_none());
+    }
+
+    #[test]
+    fn legacy_handoff_reads_the_document_under_an_embedded_table() {
+        let anchor = Anchor { pos: Pos::new(crate::model::BlockId(17), 0), row: 3 };
+        let location = Position::Editing { anchor, context: None };
+        let mut packet = activity(Revision::Digest(URL_SAFE_NO_PAD.encode([0;32])), location.clone());
+        packet.position.as_mut().unwrap().embedded_table = Some(super::EmbeddedTableView {
+            block: anchor.pos.block, source: None, table: 2, view: 7, record: Some(9), scroll: [10., 32.],
+        });
+        let wire = serde_json::to_value(&packet).unwrap();
+        assert_eq!(Activity::decode(&wire.to_string()), Some(packet));
+        assert_eq!(serde_json::from_value::<Position>(wire["position"].clone()).unwrap(), location);
     }
 
     #[test]

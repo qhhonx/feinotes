@@ -30,6 +30,11 @@ pub(super) fn rewrite_import_references(doc: &mut Document, source: &mut impl Fn
                         if let Some(path) = &mut file.path { source(path)?; }
                     }
                 }
+                BlockKind::DataTable(t) => {
+                    if let Some(id) = crate::table::referenced_document(&t.src) {
+                        if let Some(new) = ids.get(id) { t.src = format!("{}{new}", crate::table::DOCUMENT_REF); }
+                    } else if crate::table::asset_reference(&t.src) { source(&mut t.src)?; }
+                }
                 BlockKind::Image { src, .. } => source(src)?,
                 BlockKind::File(file) if file.src_kind == "path" => source(&mut file.src)?,
                 BlockKind::Table(table) => {

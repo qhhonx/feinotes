@@ -494,6 +494,22 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         ws.open(&blank, window, cx);
                         ws.open(&guard, window, cx);
                         eprintln!("QA_GUARD {blank} {guard}");
+                    } else if cmd == "qa-note-database-mode" {
+                        let e = ws.editor.as_ref().expect("open table").read(cx);
+                        let reading = rest == "reading";
+                        assert!(e.personal_database && matches!(rest, "reading" | "editing"));
+                        assert_eq!(ws.reading(), reading);
+                        assert_ne!(e.database_writable(), reading);
+                        let position = e.handoff_position(cx);
+                        assert_eq!(matches!(position, crate::handoff::Position::Reading { .. }), reading);
+                        eprintln!("QA_DATABASE_MODE {rest}");
+                    } else if cmd == "qa-note-database-remote-mode" {
+                        assert!(ws.editor.as_ref().expect("open table").read(cx).personal_database);
+                        let id = ws.current.clone().unwrap();
+                        assert!(matches!(rest, "reading" | "editing"));
+                        ws.store.update_meta(&id, |m| m.reading = rest == "reading").unwrap();
+                        let library = ws.store.root().to_owned();
+                        cx.defer(move |cx| crate::app::cloud_notes_changed(&library, &[], true, cx));
                     } else if cmd == "qa-note-open" {
                         let id = ws.entries.iter().find(|e| e.title == rest).expect("fixture").id.clone();
                         ws.open(&id, window, cx);

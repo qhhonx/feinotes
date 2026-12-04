@@ -79,6 +79,12 @@ fn begin(v: &mut TableView, cell: CellId, window: &mut Window, cx: &mut Context<
 
 /// Done typing: the text becomes the cell's value (when it changed), or is dropped.
 fn commit(v: &mut TableView, save: bool, window: &mut Window, cx: &mut Context<TableView>) {
+    let input = v.record.input.clone();
+    finish_text(v, save, cx);
+    if let Some(input) = input && input.read(cx).is_focused(window) { window.focus(&v.focus, cx); }
+}
+
+pub(super) fn finish_text(v: &mut TableView, save: bool, cx: &mut Context<TableView>) {
     let Some((rec, fid)) = v.record.editing.take() else { return };
     let Some(input) = v.record.input.clone() else { return };
     if save {
@@ -88,7 +94,6 @@ fn commit(v: &mut TableView, save: bool, window: &mut Window, cx: &mut Context<T
             if new != old { d.set_cells(tid, vec![(rec, fid, new)]); }
         });
     }
-    if input.read(cx).is_focused(window) { window.focus(&v.focus, cx); }
     cx.notify();
 }
 
@@ -96,7 +101,7 @@ fn commit(v: &mut TableView, save: bool, window: &mut Window, cx: &mut Context<T
 fn activate(v: &mut TableView, cell: CellId, at: Point<Pixels>, window: &mut Window, cx: &mut Context<TableView>) {
     commit(v, true, window, cx);
     let Some(ty) = v.state.read(cx).doc.base.table(v.table).and_then(|t| t.field(cell.1)).map(|f| f.ty) else { return };
-    if ty.computed() { return; }
+    if ty.computed() || (v.state.read(cx).path.as_os_str().is_empty() && matches!(ty, FieldType::Attachment | FieldType::Note)) { return; }
     let under = point(at.x - px(16.), at.y + px(16.));
     match ty {
         FieldType::Checkbox => v.toggle_check(cell, cx),
@@ -129,6 +134,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, r: &Rec
     let rid = r.id;
     // a table in a page opens the record as a dialog over the window (飞书 docx), not beside the table
     let modal = !v.full;
+    let writable = !v.state.read(cx).read_only;
     let label_w = if modal { 240. } else { LABEL_W };
     let ui = &v.record;
     // the neighbours in the view's order (a record the filter leaves out has none)
@@ -151,12 +157,12 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, r: &Rec
         .child(nav("tb-rec-next", false, next))
         .when_some(place, |d, p| d.child(div().pl(px(4.)).text_size(px(12.)).text_color(Theme::text_placeholder()).child(format!("{}/{}", p + 1, v.result.records.len()))))
         .child(div().flex_1())
-        .child(button("tb-rec-more", "ellipsis", true).on_click(cx.listener(|v, ev: &ClickEvent, window, cx| {
+        .when(writable, |d| d.child(button("tb-rec-more", "ellipsis", true).on_click(cx.listener(|v, ev: &ClickEvent, window, cx| {
             commit(v, true, window, cx);
             let p = ev.position();
             v.record.menu = Some(point(p.x - px(150.), p.y + px(18.)));
             cx.notify();
-        })))
+        }))))
         .child(button("tb-rec-close", "x", true).on_click(cx.listener(|v, _, window, cx| close(v, window, cx))));
 
     // a value's box: a hairline while it is typed in, a tint under the pointer when a click would edit it
@@ -171,15 +177,16 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, r: &Rec
     let title_cell = primary.map(|f| (rid, f.id));
     let title_editing = title_cell.is_some() && ui.editing == title_cell;
     let title_el = div().px(px(16.)).pt(px(if modal { 24. } else { 16. })).pb(px(if modal { 16. } else { 8. })).flex().text_size(px(if modal { 24. } else { 20. })).line_height(px(if modal { 32. } else { 28. })).font_weight(if modal { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-        .child(value_box("tb-rec-title".into(), title_editing, primary.is_some_and(|f| !f.ty.computed()))
+        .child(value_box("tb-rec-title".into(), title_editing, writable && primary.is_some_and(|f| !f.ty.computed()))
             .map(|d| if title_editing { input(d) } else if title.is_empty() { d.child(empty("未命名记录")) } else { d.child(div().w_full().child(SharedString::from(title))) })
-            .when_some(title_cell.filter(|_| !title_editing), |d, cell| d.on_click(cx.listener(move |v, ev: &ClickEvent, window, cx| activate(v, cell, ev.position(), window, cx)))));
+            .when_some(title_cell.filter(|_| writable && !title_editing), |d, cell| d.on_click(cx.listener(move |v, ev: &ClickEvent, window, cx| activate(v, cell, ev.position(), window, cx)))));
 
     let row = |f: &Field| {
         let (fid, val) = (f.id, r.get(f.id));
         let cell: CellId = (rid, fid);
         let editing = ui.editing == Some(cell);
         let content = match f.ty {
+            _ if !writable => Some(value(base, f, val)),
             _ if editing => None,
             FieldType::Checkbox => Some(checkbox(matches!(val, Value::Bool(true))).into_any_element()),
             FieldType::Rating => {
@@ -204,9 +211,9 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, r: &Rec
             .child(div().flex_none().w(px(label_w)).h(px(36.)).pl(px(8.)).flex().items_center().gap(px(6.))
                 .child(icon(field_glyph(f.ty), 15., Theme::icon()))
                 .child(div().flex_1().min_w_0().text_color(Theme::text_caption()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(f.name.clone()))))
-            .child(value_box(("tb-rec-val", fid).into(), editing, !f.ty.computed() && f.ty != FieldType::Rating)
+            .child(value_box(("tb-rec-val", fid).into(), editing, writable && !f.ty.computed() && f.ty != FieldType::Rating)
                 .map(|d| match content { Some(c) => d.child(c), None => input(d) })
-                .when(!editing && !f.ty.computed(), |d| d.on_click(cx.listener(move |v, ev: &ClickEvent, window, cx| activate(v, cell, ev.position(), window, cx)))))
+                .when(writable && !editing && !f.ty.computed(), |d| d.on_click(cx.listener(move |v, ev: &ClickEvent, window, cx| activate(v, cell, ev.position(), window, cx)))))
     };
 
     let fields = t.ordered_fields(view);
@@ -219,12 +226,12 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, r: &Rec
         if ui.show_hidden { list = list.children(hidden.into_iter().map(row)); }
     }
     list = list
-        .child(div().px(px(16.)).pt(px(8.)).flex().child(ghost_btn("tb-rec-add", "plus", label("新增字段")).sized(crate::design::ButtonSize::Sm)
+        .when(writable, |d| d.child(div().px(px(16.)).pt(px(8.)).flex().child(ghost_btn("tb-rec-add", "plus", label("新增字段")).sized(crate::design::ButtonSize::Sm)
             .on_click(cx.listener(|v, ev: &ClickEvent, window, cx| {
                 commit(v, true, window, cx);
                 let p = ev.position();
                 menus::add_field(v, None, point(p.x - px(20.), p.y + px(20.)), window, cx);
-            }))))
+            })))))
         .child(div().px(px(24.)).pt(px(16.)).pb(px(24.)).text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_placeholder())
             .child(format!("{} {}", label("创建于"), field::format_date(r.created, DateFmt::Dash, true)))
             .child(format!("{} {}", label("最后更新于"), field::format_date(r.modified, DateFmt::Dash, true))));
@@ -256,7 +263,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, r: &Rec
                     .child(div().id("tb-rec-body").flex_1().min_h_0().overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-rec-body")).px(px(40.)).pb(px(24.)).child(list).child(crate::design::scroll::bar_corners("tb-rec-body", &crate::design::scroll::handle("tb-rec-body"), 0., crate::design::geo().dialog_r)))
                     .children(menu)))).with_priority(4).into_any_element();
     }
-    let panel = div().id("tb-record").relative().flex_none().w(px(notes::panel_w(v))).h_full().flex().flex_col().bg(Theme::bg_body()).border_l_1().border_color(line());
+    let panel = div().id("tb-record").relative().flex_none().w(px(notes::panel_w(v))).when(cfg!(target_os = "ios") && window.viewport_size().width < px(650.), |d| d.w_full()).h_full().flex().flex_col().bg(Theme::bg_body()).border_l_1().border_color(line());
     // a 笔记 cell's note: the note alone, under a page's head
     if let Some(note) = notes::pane(v, rid, cx) { return panel.child(note).child(notes::grip(v, cx)).into_any_element(); }
     panel

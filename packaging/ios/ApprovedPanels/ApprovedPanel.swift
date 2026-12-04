@@ -304,7 +304,7 @@ struct ApprovedPanel: View {
     [
       "照片": "photos", "图片": "image", "文件": "file", "表格": "table", "链接": "link", "分隔线": "divider",
       "引用": "quote", "高亮块": "callout", "代码块": "code", "公式": "equation", "日期提醒": "reminder",
-      "倒计时": "countdown", "文内按钮": "button", "分栏": "columns", "画板": "board", "多维表格": "database",
+      "倒计时": "countdown", "文内按钮": "button", "分栏": "columns", "画板": "board", "数据表": "database",
       "子页面列表": "subpages", "项目列表": "bullet", "编号列表": "ordered", "待办列表": "todo", "标题": "heading1",
     ]
   }

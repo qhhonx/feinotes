@@ -29,7 +29,7 @@ enum PanelRoute: String, CaseIterable, Identifiable {
   case divider = "分隔线"
   case subpages = "子页面列表"
   case board = "嵌入画板"
-  case database = "嵌入多维表格"
+  case database = "嵌入数据表"
   case index = "文内对象索引"
   case attachments = "附件索引"
   case find = "正文查找与替换"

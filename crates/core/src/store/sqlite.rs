@@ -264,19 +264,26 @@ impl Store {
     }
 
     pub fn show_shared_note(db: &Connection, id: &str, front: &str, registered: u64, kind: DocKind) -> Result<bool> {
+        let database = kind == DocKind::Doc && Self::has_database_marker(db, id)?;
         if let Some(raw) = db.query_row("SELECT meta FROM library_entries WHERE id = ?1", [id], |row| row.get::<_, String>(0)).optional()? {
-            if kind != DocKind::Board { return Ok(false); }
             let mut meta: Meta = serde_json::from_str(&raw)?;
-            if meta.kind != DocKind::Doc || meta.folder.is_some() { return Ok(false); }
+            if meta.folder.is_some() || meta.kind != DocKind::Doc || (kind == DocKind::Doc && (!database || meta.database)) { return Ok(false); }
             meta.kind = kind;
+            meta.database = database;
             write_meta(db, id, &meta)?;
             return Ok(true);
         }
         if !db.query_row("SELECT EXISTS(SELECT 1 FROM library_documents WHERE id = ?1 AND trashed = 0)", [id], |row| row.get::<_, bool>(0))? {
             return Ok(false);
         }
-        write_meta(db, id, &Meta { created: registered, modified: registered, markdown: !front.is_empty(), kind, ..Default::default() })?;
+        write_meta(db, id, &Meta { created: registered, modified: registered, markdown: !front.is_empty(), kind, database, ..Default::default() })?;
         Ok(true)
+    }
+
+    /// The catalogue flag can be absent after an edit by an older client.
+    pub fn has_database_marker(db: &Connection, id: &str) -> Result<bool> {
+        Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM library_blocks WHERE document=?1 AND parent IS NULL
+            AND position=0 AND json_extract(payload,'$.xml') GLOB '<fei-database-*')", [id], |r| r.get(0))?)
     }
 
     /// Read a body for the sync journal, including bodies in the trash.
@@ -654,12 +661,20 @@ impl Store {
         let db = library.read()?;
         let descriptor: serde_json::Value = serde_json::from_slice(&std::fs::read(self.top_dir.join("shared-note.json"))?)?;
         let scope = &descriptor["scope"];
-        let access: Option<Vec<u8>> = db.query_row("SELECT value FROM state WHERE key='shared_access'", [], |r| r.get(0)).optional()?;
-        let writable = match access { Some(value) => matches!(serde_json::from_slice::<String>(&value)?.as_str(), "owner" | "readWrite"), None => scope["owner"].is_null() };
-        anyhow::ensure!(writable && !self.top_dir.join("shared-note-ended").exists(), "共享访问为只读 / This share is read-only");
+        self.check_room_write_access(db, scope)?;
         if scope["folder"].as_bool() == Some(true) && structural_target.is_some() {
             anyhow::ensure!(structural_target != scope["note"].as_str(), "请从共享菜单管理顶层文件夹 / Manage the root from the sharing menu");
         }
+        Ok(())
+    }
+
+    fn check_room_write_access(&self, db: &Connection, scope: &serde_json::Value) -> Result<()> {
+        let access: Option<Vec<u8>> = db.query_row("SELECT value FROM state WHERE key='shared_access'", [], |r| r.get(0)).optional()?;
+        let writable = match access {
+            Some(raw) => matches!(serde_json::from_slice::<String>(&raw)?.as_str(), "owner" | "readWrite"),
+            None => scope["owner"].is_null(),
+        };
+        anyhow::ensure!(writable && !self.top_dir.join("shared-note-ended").exists(), "共享访问为只读 / This share is read-only");
         Ok(())
     }
 
@@ -718,6 +733,27 @@ impl Store {
             self.loaded.borrow_mut().insert(id.to_string(), revision.to_string());
         }
         Ok(())
+    }
+
+    /// Older writers cached @mentions but omitted live database embeds. Verify
+    /// candidate blocks when confirming deletion, without rewriting old notes.
+    pub fn linked_database_parents(&self, targets: &HashSet<String>) -> Result<HashSet<String>> {
+        let mut parents = HashSet::new();
+        let Some(sqlite) = &self.sqlite else { return Ok(parents); };
+        let db = sqlite.read()?;
+        let mut query = db.prepare("SELECT b.document, b.block, b.payload FROM library_blocks b
+            JOIN library_documents d ON d.id=b.document AND d.trashed=0
+            WHERE instr(b.payload, 'fei-database:')>0")?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            if targets.contains(&id) || parents.contains(&id) { continue; }
+            let payload: Payload = serde_json::from_str(&row.get::<_, String>(2)?)?;
+            let block = payload.decode(BlockId(row.get::<_, i64>(1)? as u64))?;
+            let doc = Document { blocks: vec![block], ..Default::default() };
+            if doc.doc_links().iter().any(|link| targets.contains(&link.target)) { parents.insert(id); }
+        }
+        Ok(parents)
     }
 
     pub(super) fn list_sqlite(&self) -> Result<Vec<Entry>> {
@@ -785,6 +821,29 @@ impl Store {
         let now = now();
         let mut meta = meta.or_else(|| self.index.get(id).cloned()).unwrap_or(Meta { created: now, ..Default::default() });
         if meta.markdown { meta.name = Some(doc.title.text.trim().to_string()); }
+        if meta.database || crate::table::document::is_database(doc) || previous.as_ref().is_some_and(crate::table::document::is_database) {
+            let descriptor = self.top_dir.join("shared-note.json");
+            if descriptor.exists() {
+                let room: serde_json::Value = serde_json::from_slice(&std::fs::read(descriptor)?)?;
+                let scope = &room["scope"];
+                anyhow::ensure!(scope["folder"].as_bool() != Some(true) && scope["note"].as_str() == Some(id)
+                    && previous.as_ref().is_some_and(crate::table::document::is_database),
+                    "Only the original standalone database can be edited in this share");
+                self.check_room_write_access(&tx, scope)?;
+            }
+            let persisted_parent: Option<Option<String>> = tx.query_row("SELECT json_extract(meta,'$.parent') FROM library_entries WHERE id=?1", [id], |row| row.get(0)).optional()?;
+            let mut at = persisted_parent.unwrap_or_else(|| meta.parent.clone());
+            let mut seen = std::collections::HashSet::new();
+            while let Some(parent) = at {
+                anyhow::ensure!(seen.insert(parent.to_owned()), "Invalid folder hierarchy");
+                let raw: String = tx.query_row("SELECT meta FROM library_entries WHERE id=?1", [parent], |r| r.get(0)).context("Missing database folder")?;
+                let folder: Meta = serde_json::from_str(&raw)?;
+                anyhow::ensure!(folder.share_root.is_none(), "Shared databases are read-only");
+                at = folder.parent;
+            }
+            crate::table::document::decode(doc)?;
+            meta.database = true;
+        }
         meta.modified = now;
         let written = write_document(&tx, id, false, doc, &front)?;
         write_meta(&tx, id, &meta)?;
@@ -985,6 +1044,110 @@ mod tests {
         std::fs::write(stage.join(".cloud-restore-ready"), "synthetic account\n")?;
         Store::initialize_sqlite(&temp.0)?;
         Ok(temp)
+    }
+
+    #[test]
+    fn blank_product_database_keeps_the_first_edit_and_identity_after_reopen() -> Result<()> {
+        use crate::table::{Base, Value, document};
+        let temp = isolated_sqlite("blank-product-database")?;
+        let mut store = Store::open_sqlite_at(temp.0.clone())?;
+        let title = "Untitled data table";
+        let id = store.create_table_in(title, &Base::blank_named(1, title, "Text"), None)?;
+        let doc = store.load(&id)?;
+        let mut base = document::decode(&doc)?;
+        let table = &mut base.tables[0];
+        assert!(table.records.iter().all(|r| r.cells.is_empty()));
+        let field = table.fields[0].id;
+        let row = table.records[0].id;
+        let value = Value::Text("First entry".into());
+        table.records[0].set(field, value.clone());
+        store.save(&id, &document::encode(&base, Some(&doc), title)?)?;
+        drop(store);
+        let reopened = Store::open_sqlite_at(temp.0.clone())?;
+        let saved = document::decode(&reopened.load(&id)?)?;
+        assert_eq!(saved.tables[0].record(row).unwrap().get(field), &value);
+        Ok(())
+    }
+
+    #[test]
+    fn linked_database_survives_trash_restore_with_legacy_link_cache() -> Result<()> {
+        let temp = isolated_sqlite("database-referrers")?;
+        let mut store = Store::open_sqlite_at(temp.0.clone())?;
+        let base = crate::table::document::reading_list()?;
+        let table = store.create_table_in("阅读清单", &base, None)?;
+        let other = store.create_table_in("阅读清单", &base, None)?;
+        let doc = docxml::parse(&format!(r#"<title>读书笔记</title><p><cite type="doc" doc-id="{other}" file-type="docx">阅读清单</cite></p><datatable src="fei-database:{table}"/>"#))?;
+        let guide = store.create_from(&doc)?;
+        let original = store.load(&table)?;
+        let ids = HashSet::from([table.clone()]);
+        let cached = store.load(&guide)?.doc_links();
+        assert!(cached.iter().any(|l| l.target == table && l.block == 1));
+        assert!(cached.iter().any(|l| l.target == other && l.block == 0));
+        store.sqlite.as_ref().unwrap().connect()?.execute("UPDATE library_documents SET links='[]' WHERE id=?1", [&guide])?;
+        assert_eq!(store.linked_database_parents(&ids)?, HashSet::from([guide.clone()]));
+        store.delete(&table, None)?;
+        drop(store);
+        let mut store = Store::open_sqlite_at(temp.0.clone())?;
+        assert!(store.personal_database_modified(&table).is_none());
+        assert!(store.load(&guide)?.doc_links().iter().any(|l| l.target == table));
+        store.restore(&table)?;
+        assert!(store.personal_database_modified(&table).is_some());
+        assert_eq!(store.load(&table)?, original);
+        store.delete(&guide, None)?;
+        assert!(store.linked_database_parents(&ids)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn embedded_database_guide_import_preserves_companion_and_ordinary_table() -> Result<()> {
+        let source = isolated_sqlite("embedded-source")?;
+        let library = isolated_sqlite("embedded-target")?;
+        let guide = source.0.join("数据库/guide.xml");
+        std::fs::create_dir_all(guide.parent().unwrap())?;
+        std::fs::create_dir_all(source.0.join(".quiet"))?;
+        let relative = ".assets/guides/tables/reading-week-zh.sqlite";
+        let companion = source.0.join(relative);
+        std::fs::create_dir_all(companion.parent().unwrap())?;
+        std::fs::write(&companion, include_bytes!("../../tests/fixtures/database/reading-week-zh.sqlite"))?;
+        std::fs::write(&guide, include_str!("../../tests/fixtures/database/guide-zh.xml"))?;
+        let mut store = Store::open_sqlite_at(library.0.clone())?;
+        let id = store.import(&guide)?;
+        drop(store);
+        drop(source);
+        let store = Store::open_sqlite_at(library.0.clone())?;
+        let doc = store.load(&id)?;
+        assert!(!crate::table::document::is_database(&doc));
+        assert!(doc.blocks.iter().any(|b| matches!(b.kind, crate::model::BlockKind::Table(_))));
+        let reference = doc.blocks.iter().find_map(|b| match &b.kind {
+            crate::model::BlockKind::DataTable(t) => Some(t), _ => None
+        }).expect("guide contains a database block");
+        assert!(doc.asset_sources().contains(&reference.src));
+        let file = crate::table::embedded_asset(&library.0, &reference.src).unwrap();
+        let base = crate::table::sqlite::load(&file)?;
+        let (table, view) = crate::table::shown(&base, reference).unwrap();
+        assert_eq!((&table.name[..], &view.name[..], table.records.len()), ("本周阅读", "全部", 4));
+        assert!(table.records.iter().any(|r| table.title(r) == "深度工作"));
+        assert!(crate::table::embedded_asset(&library.0, "assets/../library.sqlite").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn personal_database_rechecks_shared_ancestors_and_room_at_save() -> Result<()> {
+        let temp = isolated_sqlite("database-permissions")?;
+        let mut store = Store::open_sqlite_at(temp.0.clone())?;
+        let folder = store.create_folder("Folder", None)?;
+        let id = store.create_table_in("QA", &crate::table::Base::blank(0), Some(&folder))?;
+        let original = store.load_for_edit(&id, false)?;
+        let mut changed = original.clone();
+        changed.title = crate::model::RichText::plain("Denied");
+        let db = store.sqlite.as_ref().unwrap().connect()?;
+        db.execute("UPDATE library_entries SET meta=json_set(meta,'$.share_root',?1) WHERE id=?1", [&folder])?;
+        assert!(store.save_editor(&id, &changed).is_err());
+        db.execute("UPDATE library_entries SET meta=json_remove(meta,'$.share_root') WHERE id=?1", [&folder])?;
+        std::fs::write(temp.0.join("shared-note.json"), "{}")?;
+        assert!(store.save_editor(&id, &changed).is_err());
+        assert_eq!(store.load(&id)?, original);
+        Ok(())
     }
 
     #[test]

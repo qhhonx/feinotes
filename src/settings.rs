@@ -4099,7 +4099,6 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "复制字段/列" => "Duplicate field",
         "复制视图" => "Duplicate view",
         "复选框" => "Checkbox",
-        "多维表格" => "Base",
         "多选" => "Multiple select",
         "大于" => "Greater than",
         "大于或等于" => "Greater than or equal",

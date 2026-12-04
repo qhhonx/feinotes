@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 /// A rendered horizontal scroller in GPUI editor coordinates.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub(crate) enum HorizontalScroll { Table = 0, Code = 1, Database = 2 }
+pub(crate) enum HorizontalScroll { Table = 0, Code = 1, Database = 2, Board = 3 }
 
 struct HorizontalViewport {
     bounds: Bounds<Pixels>,
@@ -108,11 +108,12 @@ impl Editor {
 }
 
 
-pub(super) fn record_horizontal_viewport(_kind: HorizontalScroll, bounds: Bounds<Pixels>, scroll: &ScrollHandle, window: &Window) {
+pub(super) fn record_horizontal_viewport(kind: HorizontalScroll, bounds: Bounds<Pixels>, scroll: &ScrollHandle, window: &Window) {
     if scroll.max_offset().x <= px(0.5) { return; }
-    record_pan_region(_kind, bounds.intersect(&scroll.bounds()), scroll.offset().x, window);
+    record_pan_region(kind, bounds.intersect(&scroll.bounds()), scroll.offset().x, window);
 }
 
+/// Painted content that owns a horizontal drag from touch-down, including at its scroll limits.
 pub(crate) fn record_pan_region(_kind: HorizontalScroll, bounds: Bounds<Pixels>, _offset: Pixels, window: &Window) {
     let bounds = bounds.intersect(&window.content_mask().bounds);
     if bounds.size.width > px(0.) && bounds.size.height > px(0.) {

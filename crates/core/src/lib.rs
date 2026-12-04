@@ -19,6 +19,7 @@ pub mod merge;
 pub mod merge_file;
 pub mod comments;
 pub mod model;
+pub mod natural;
 pub mod palette;
 pub mod paths;
 pub mod paste;
@@ -35,5 +36,3 @@ pub mod versions;
 pub mod vfs;
 pub mod whiteboard;
 pub mod home;
-
-pub mod natural;

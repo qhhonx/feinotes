@@ -48,6 +48,13 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
         gesture.maximumNumberOfTouches = 1
         return gesture
     }()
+    private lazy var editorSidebarPan: UIPanGestureRecognizer = {
+        let pan = UIPanGestureRecognizer(target: self,action: #selector(revealEditorSidebar(_:)))
+        pan.delegate = self
+        pan.maximumNumberOfTouches = 1
+        pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        return pan
+    }()
     private var sidebarSwipeScope: String?
     private var metricsScale: CGFloat = 0
     private var lastBrowserScope: String?
@@ -93,6 +100,7 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
         view.accessibilityIdentifier = usesPhoneNavigation ? "fei.workspace" : "fei.ipad.workspace"
         browser.view.accessibilityIdentifier = "fei.ipad.browser"
         view.addGestureRecognizer(sidebarBackGesture)
+        view.addGestureRecognizer(editorSidebarPan)
         guard !usesPhoneNavigation else { updateFit(); return }
         editor.view.accessibilityIdentifier = "fei.ipad.detail"
         empty.font = .preferredFont(forTextStyle: .title2)
@@ -181,7 +189,10 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
         let title = next.browser?.title ?? next.labels["sharing"]
         controllers.last?.title = title
         controllers.last?.navigationItem.title = title
-        if let destination = controllers.last, browserNavigation.viewControllers.map(ObjectIdentifier.init) != controllers.map(ObjectIdentifier.init) {
+        // UIKit appends the secondary navigation controller to the collapsed primary
+        // stack. Only compare our browser pages when deciding to replace that stack.
+        let browserPages = browserNavigation.viewControllers.compactMap { $0 as? FeiRouteController }.filter(\.isWorkspaceBrowser)
+        if let destination = controllers.last, browserPages.map(ObjectIdentifier.init) != controllers.map(ObjectIdentifier.init) {
             destination.updateListing(next.browser?.listing,labels: next.labels,busy: next.busy,coordinator: coordinator,selectedNote: selectedNote)
             let from = browserNavigation.viewControllers
             let animated = previous != nil && primaryVisible && !UIAccessibility.isReduceMotionEnabled
@@ -279,6 +290,12 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
             return
         }
         if ["notes","folder"].contains(state.kind) { controller.navigationItem.rightBarButtonItems = [] }
+        if state.database != nil, let stack = controller.navigationController?.viewControllers,
+           let index = stack.firstIndex(of: controller), index > 0 {
+            controller.navigationItem.leftItemsSupplementBackButton = false
+            controller.navigationItem.leftBarButtonItems = nil
+            return
+        }
         updateSidebarButton(state)
         controller.navigationItem.leftItemsSupplementBackButton = !settingsRoot && !state.standalone_board_open
             && (controller.navigationController?.viewControllers.count ?? 0) > 1
@@ -317,6 +334,22 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
 
     private var backDirection: CGFloat { browserNavigation.view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1 }
 
+    // On an expanded editor route, the system split recognizer cannot ask GPUI
+    // whether the contact began on pannable content. Use the same hit test as pop.
+    private var usesEditorSidebarPan: Bool {
+        guard let state, !isCollapsed, state.kind == "note", !state.busy else { return false }
+        return state.database == nil || state.sharedDatabaseGrid != nil
+    }
+
+    @objc private func revealEditorSidebar(_ pan: UIPanGestureRecognizer) {
+        guard pan.state == .ended, usesEditorSidebarPan, !primaryVisible else { return }
+        let travel = pan.translation(in: view)
+        if travel.x * backDirection > 48 && abs(travel.x) > abs(travel.y) {
+            editor.settleEditorComposition()
+            show(.primary)
+        }
+    }
+
     private func updateSidebarGestures() {
         guard !usesPhoneNavigation else { return }
         let showingSidebar: Bool
@@ -325,12 +358,24 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
         let nestedSidebar = showingSidebar && (state?.browser?.folder != nil || state?.browser?.favorites == true || state?.browser?.shared == true)
         // The split controller keeps its edge-open gesture while the sidebar is hidden.
         // A visible folder owns swipes originating inside its actual view.
-        if presentsWithGesture == nestedSidebar { presentsWithGesture = !nestedSidebar }
+        let systemGesture = !nestedSidebar && (showingSidebar || !usesEditorSidebarPan)
+        if presentsWithGesture != systemGesture { presentsWithGesture = systemGesture }
         // Check the live hierarchy on touch-down. Disabling during a split transition
         // could cancel a swipe whose browser and scope are still valid.
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === editorSidebarPan {
+            guard usesEditorSidebarPan, !primaryVisible, !editor.ownsHorizontalDrag(touch),
+                  let touched = touch.view, touched.isDescendant(of: editorNavigation.view),
+                  editorNavigation.presentedViewController == nil else { return false }
+            let x = touch.location(in: view).x
+            let leading = backDirection > 0 ? x : view.bounds.width - x
+            let bar = editorNavigation.navigationBar
+            // A windowed iPad can place system window controls before the sidebar
+            // button. Allow a drag from the leading navigation control as well.
+            return leading <= 24 || (touched.isDescendant(of: bar) && leading <= min(96,bar.bounds.width / 4))
+        }
         guard gestureRecognizer === sidebarBackGesture,state?.busy == false,
               (state?.browser?.folder != nil || state?.browser?.favorites == true || state?.browser?.shared == true),state?.browser?.listing.selection == nil,
               browser.notesList?.allowsFolderBackGesture == true,
@@ -340,7 +385,8 @@ final class FeiPadWorkspaceController: UISplitViewController, UISplitViewControl
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        let velocity = sidebarBackGesture.velocity(in: view)
+        guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+        let velocity = pan.velocity(in: view)
         return velocity.x*backDirection > abs(velocity.y)*1.35
     }
 

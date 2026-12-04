@@ -1,7 +1,7 @@
 //! 数据表 block: the table drawn in the page itself (`crate::table::TableView`,
 //! editable where it is, as tall as its rows), and 全屏 over
-//! the whole note pane the way a 画板 opens. The block only names its file;
-//! the view reads and writes it (`crate::table::BaseState`). A standalone
+//! the whole note pane the way a 画板 opens. In Fei Notes a new block stores
+//! its table in the host document. Existing document and file references retain their source. A standalone
 //! `.sqlite` file opens straight into the full view.
 
 use super::render::R;
@@ -14,8 +14,13 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub struct DataTablesUi {
+    pub(super) database: Option<(Entity<TableView>, Subscription)>,
+    database_rev: u64,
     /// A view per 数据表 block of the page.
     views: HashMap<BlockId, (Entity<TableView>, Subscription)>,
+    owned: HashMap<BlockId, (Subscription, u64)>,
+    // Cache key: inline payload and write access, source document revision, or immutable asset.
+    sources: HashMap<BlockId, (String, Option<u64>)>,
     /// The block shown over the whole pane.
     open: Option<BlockId>,
     /// A side being dragged: the block, where the press was, the width then, which side (+1 right, −1 left), the width now.
@@ -35,7 +40,9 @@ impl R<'_> {
         let Some(view) = self.ed.datatables.views.get(&id).map(|v| v.0.clone()).filter(|_| !self.ghost) else {
             return frame().h(px(t.height.min(160.))).border_1().border_color(Theme::line_border()).flex().items_center().justify_center()
                 .text_size(px(13.)).text_color(Theme::text_placeholder())
-                .child(crate::settings::label("数据表")).into_any_element();
+                .child(if crate::FEI_NOTES && !self.ghost {
+                    crate::settings::tr("无法读取内嵌数据表，请确认来源表或配套的 .sqlite 附件可用", "Embedded database unavailable. Check the source table or its companion .sqlite attachment.").to_owned()
+                } else { crate::settings::label("数据表") }).into_any_element();
         };
         let covered = self.ed.datatables.open == Some(id);
         // the view is as tall as its rows (`TableView::render`); while it is full-pane, a gap of its height stays
@@ -64,7 +71,7 @@ impl R<'_> {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .when(covered, |d| d.h(px(h)))
-            .when(!covered, |d| d.child(view).child(side(-1.)).child(side(1.)))
+            .when(!covered, |d| d.child(view).when(!self.ed.read_only && !self.ed.preview, |d| d.child(side(-1.)).child(side(1.))))
             // the drag follows the pointer anywhere in the window and ends on release
             .when(dragging.is_some(), |d| {
                 let (a, b) = (cx.weak_entity(), cx.weak_entity());
@@ -80,12 +87,112 @@ impl R<'_> {
 use gpui::prelude::FluentBuilder;
 
 impl Editor {
+    pub(crate) fn database_writable(&self) -> bool {
+        self.personal_database && !self.database_locked && !self.database_reading && !self.preview
+    }
+
+    pub(crate) fn apply_database(&mut self, base: &crate::table::Base, window: &mut Window, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        anyhow::ensure!(self.database_writable(), "Database is read-only");
+        if self.capture_database(base, cx)? { self.changed_preserving_viewport(window, cx); }
+        Ok(())
+    }
+
+    fn active_database_writable(&self) -> bool {
+        self.database_writable() || (!self.read_only && !self.preview && !self.database_locked &&
+            self.datatables.open.is_some_and(|id| self.datatables.owned.contains_key(&id)))
+    }
+
+    pub(crate) fn database_navigation_tool(&mut self, tool: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(tool, "csv" | "md" | "copy-md") {
+            if !self.personal_database || self.database_locked || self.preview { return; }
+        } else if tool != "find" && !self.active_database_writable() { return; }
+        let view = if self.personal_database { self.datatables.database.as_ref() }
+            else { self.datatables.open.and_then(|id| self.datatables.views.get(&id)) };
+        if let Some((view, _)) = view {
+            #[cfg(target_os = "ios")]
+            if matches!(tool, "csv" | "md") {
+                if let Err(error) = view.update(cx, |v, cx| v.export_mobile_file(tool == "md", cx)) { self.toast_kind(crate::ui::ToastKind::Error, &error.to_string(), cx); }
+                return;
+            }
+            view.update(cx, |v, cx| v.navigation_tool(tool, window, cx));
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn add_visible_database_record(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        anyhow::ensure!(self.database_writable(), "Database is read-only");
+        let ids: (u64, u64) = serde_json::from_str(value)?;
+        let Some((view, _)) = &self.datatables.database else { anyhow::bail!("Missing database grid"); };
+        view.update(cx, |v, cx| v.add_from_navigation(ids, window, cx))
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn apply_native_database(&mut self, base: &crate::table::Base, window: &mut Window, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        self.apply_database(base, window, cx)?;
+        // The native record form changed the editor document outside TableView's undo stack.
+        self.datatables.database = None;
+        Ok(())
+    }
+
+    fn capture_database(&mut self, base: &crate::table::Base, _cx: &App) -> anyhow::Result<bool> {
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        if self.shared_database_room {
+            anyhow::ensure!(crate::cloud_sync::shared::can_edit_in(&self.library_root, _cx), "This share is read-only");
+        }
+        anyhow::ensure!(self.database_writable(), "Database is read-only");
+        let next = crate::table::document::encode(base, Some(&self.core.doc), &self.core.doc.title.text)?;
+        if next == self.core.doc { return Ok(false); }
+        self.core.replace_database(next);
+        self.ro_doc = Some(self.core.doc.clone());
+        Ok(true)
+    }
+
+    pub(super) fn product_database(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.datatables.database.is_none() {
+            let Ok(base) = crate::table::document::decode(&self.core.doc) else {
+                return div().child(crate::settings::tr("无法读取此版本的数据表", "Unsupported database version")).into_any_element()
+            };
+            let read_only = !self.database_writable();
+            let state = cx.new(|_| BaseState::product(base, read_only));
+            let view = cx.new(|cx| TableView::new(state.clone(), &TableRef::new(""), true, true, window, cx));
+            self.datatables.database_rev = state.read(cx).doc.rev;
+            let sub = cx.subscribe_in(&state, window, |e, state, _: &crate::table::DatabaseChanged, window, cx| {
+                let rev = state.read(cx).doc.rev;
+                if e.datatables.database_rev == rev { return; }
+                let base = state.read(cx).doc.base.clone();
+                if let Err(error) = e.apply_database(&base, window, cx) {
+                    e.datatables.database = None;
+                    e.toast_kind(crate::ui::ToastKind::Error, &error.to_string(), cx);
+                } else { e.datatables.database_rev = rev; }
+            });
+            self.datatables.database = Some((view, sub));
+        }
+        self.datatables.database.as_ref().unwrap().0.clone().into_any_element()
+    }
+
+    fn capture_owned_table(&mut self, id: BlockId, state: &BaseState) -> anyhow::Result<bool> {
+        if self.read_only || self.preview || self.database_locked { return Ok(false); }
+        let Some((_, rev)) = self.datatables.owned.get_mut(&id) else { return Ok(false) };
+        if *rev == state.doc.rev { return Ok(false); }
+        let Some(BlockKind::DataTable(old)) = self.core.kind_of(id) else { return Ok(false) };
+        let Some(key) = self.datatables.sources.get_mut(&id) else { return Ok(false) };
+        if !old.src.starts_with(crate::table::document::INLINE) || old.src != key.0 { return Ok(false); }
+        let src = crate::table::document::inline_source(&state.doc.base, Some(&old.src))?;
+        let next = TableRef { src: src.clone(), ..old.clone() };
+        let changed = self.core.set_table_ref(id, next);
+        *rev = state.doc.rev;
+        key.0 = src;
+        Ok(changed)
+    }
+
     /// A view for every 数据表 block of the page; views of blocks that are gone are dropped.
     pub(super) fn sync_tables(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !crate::DATATABLE || self.read_only || self.preview { return; }
+        if !crate::FEI_NOTES && (!crate::DATATABLE || self.read_only || self.preview) { return; }
         let mut blocks: Vec<(BlockId, TableRef)> = vec![];
         self.core.doc.for_each_block(|b| if let BlockKind::DataTable(t) = &b.kind { blocks.push((b.id, t.clone())) });
         if blocks.is_empty() && self.datatables.views.is_empty() { return; }
+        self.datatables.owned.retain(|id, _| blocks.iter().any(|b| b.0 == *id));
+        self.datatables.sources.retain(|id, _| blocks.iter().any(|b| b.0 == *id));
         self.datatables.views.retain(|id, _| blocks.iter().any(|b| b.0 == *id));
         let lost = self.datatables.open.is_some_and(|id| !self.datatables.views.contains_key(&id) && !blocks.iter().any(|b| b.0 == id)) || std::mem::take(&mut self.datatables.reopen);
         if lost { self.datatables.open = None; }
@@ -93,23 +200,69 @@ impl Editor {
         if lost && self.table_file && let Some(&(id, _)) = blocks.first() { cx.defer_in(window, move |e, window, cx| e.open_table(id, window, cx)); }
         let root = self.library_root.clone();
         for (id, t) in blocks {
-            if self.datatables.views.contains_key(&id) { continue; }
-            #[cfg(not(target_family = "wasm"))]
-            let Some(path) = crate::table::resolve_file(&root, &t.src) else { continue };
-            #[cfg(target_family = "wasm")]
-            let path = root.join(&t.src);
-            let state = BaseState::open(&path, cx);
+            let state = if crate::FEI_NOTES {
+                let target = crate::table::referenced_document(&t.src);
+                let store = self.embedded_store.as_ref().filter(|s| !self.database_locked && !s.is_shared() && s.root() == root);
+                let modified = target.and_then(|doc| store.and_then(|s| s.with(Some(doc), |s| Ok(s.personal_database_modified(doc))).ok().flatten()));
+                let owned = t.src.starts_with(crate::table::document::INLINE);
+                let writable = owned && !crate::WEB_LIBRARY && !self.read_only && !self.preview && !self.database_locked;
+                let key = (t.src.clone(), if owned { Some(u64::from(writable)) } else { modified });
+                if self.datatables.sources.get(&id) == Some(&key) { continue; }
+                self.datatables.sources.insert(id, key);
+                self.datatables.views.remove(&id);
+                self.datatables.owned.remove(&id);
+                let base = if owned { crate::table::document::inline_base(&t.src).ok() } else if let Some(doc) = target {
+                    modified.and_then(|_| store?.load(doc).ok()).and_then(|d| crate::table::document::decode(&d).ok())
+                } else {
+                    #[cfg(not(target_family = "wasm"))]
+                    let base = crate::table::embedded_asset(&root, &t.src)
+                        .filter(|path| crate::table::sqlite::is_table_file(path))
+                        .and_then(|path| crate::table::sqlite::load(&path).ok());
+                    #[cfg(target_family = "wasm")]
+                    let base = None;
+                    base
+                };
+                let Some(base) = base else {
+                    if self.datatables.open == Some(id) { self.datatables.open = None; }
+                    continue;
+                };
+                let state = cx.new(|_| BaseState::product(base, !writable));
+                if writable {
+                    let sub = cx.subscribe_in(&state, window, move |e, state, _: &crate::table::DatabaseChanged, window, cx| {
+                        if !e.datatables.views.get(&id).is_some_and(|(v, _)| v.read(cx).state == *state) { return; }
+                        match e.capture_owned_table(id, state.read(cx)) {
+                            Ok(true) => e.changed_preserving_viewport(window, cx),
+                            Err(err) => e.toast_kind(crate::ui::ToastKind::Error, &err.to_string(), cx),
+                            _ => (),
+                        }
+                    });
+                    self.datatables.owned.insert(id, (sub, state.read(cx).doc.rev));
+                }
+                state
+            } else {
+                if self.datatables.views.contains_key(&id) { continue; }
+                #[cfg(not(target_family = "wasm"))]
+                let Some(path) = crate::table::resolve_file(&root, &t.src) else { continue };
+                #[cfg(target_family = "wasm")]
+                let path = root.join(&t.src);
+                BaseState::open(&path, cx)
+            };
             let standalone = self.table_file;
-            let view = cx.new(|cx| TableView::new(state, &t, standalone, standalone, window, cx));
+            let full = standalone || self.datatables.open == Some(id);
+            let view = cx.new(|cx| TableView::new(state, &t, full, standalone, window, cx));
             let sub = cx.subscribe_in(&view, window, move |e, view, ev: &TableEvent, window, cx| match ev {
-                TableEvent::Expand => e.open_table(id, window, cx),
+                TableEvent::Expand => {
+                    if !cfg!(target_os = "ios") && let Some(doc) = e.linked_table(id) {
+                        if e.can_open_table_source(doc) { cx.emit(EditorEvent::OpenDoc(doc.to_owned())); }
+                    } else { e.open_table(id, window, cx); }
+                },
                 TableEvent::Close => e.close_table(window, cx),
                 // which table and view shows: the block remembers
                 TableEvent::Shown => {
                     let Some(BlockKind::DataTable(old)) = e.core.block(id).map(|b| b.kind.clone()) else { return };
                     let (table, shown) = view.read(cx).shown(cx);
                     let new = TableRef { src: old.src.clone(), table, view: shown, height: view.read(cx).height, width: old.width };
-                    if !e.table_file && e.core.set_table_ref(id, new) { e.changed_preserving_viewport(window, cx); }
+                    if !e.read_only && !e.preview && !e.table_file && e.core.set_table_ref(id, new) { e.changed_preserving_viewport(window, cx); }
                 }
                 // 笔记 cells: the workspace opens, lists and keeps the notes
                 TableEvent::OpenNote(doc) => cx.emit(EditorEvent::OpenDoc(doc.clone())),
@@ -118,6 +271,23 @@ impl Editor {
             });
             self.datatables.views.insert(id, (view, sub));
         }
+    }
+
+    fn linked_table(&self, id: BlockId) -> Option<&str> {
+        let BlockKind::DataTable(t) = &self.core.block(id)?.kind else { return None; };
+        crate::table::referenced_document(&t.src)
+    }
+
+    pub(crate) fn can_open_table_source(&self, doc: &str) -> bool {
+        !self.database_locked && self.embedded_store.as_ref().is_some_and(|store| !store.is_shared()
+            && store.root() == self.library_root && store.with(Some(doc), |s| Ok(s.personal_database_modified(doc).is_some())).unwrap_or(false))
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn open_table_source(&self) -> Option<&str> {
+        let block = self.datatables.open?;
+        let doc = self.linked_table(block)?;
+        self.datatables.views.contains_key(&block).then_some(doc)
     }
 
     fn drag_table_width(&mut self, x: f32, (lo, hi): (f32, f32), cx: &mut Context<Self>) {
@@ -172,8 +342,55 @@ impl Editor {
     pub fn table_open(&self) -> bool { self.datatables.open.is_some() }
 
     /// Keep what the page's tables have in progress (a cell being edited): the page is being saved or left.
-    pub fn commit_tables(&mut self, cx: &mut Context<Self>) {
+    pub fn commit_tables(&mut self, cx: &mut Context<Self>) -> anyhow::Result<bool> {
         for (view, _) in self.datatables.views.values() { view.update(cx, |v, cx| v.commit_pending(cx)); }
+        let mut inline_changed = false;
+        for id in self.datatables.owned.keys().copied().collect::<Vec<_>>() {
+            if let Some((view, _)) = self.datatables.views.get(&id) {
+                let state = view.read(cx).state.clone();
+                inline_changed |= self.capture_owned_table(id, state.read(cx))?;
+            }
+        }
+        let Some((view, _)) = &self.datatables.database else { return Ok(inline_changed) };
+        view.update(cx, |v, cx| v.commit_pending(cx));
+        let state = view.read(cx).state.read(cx);
+        let rev = state.doc.rev;
+        if self.datatables.database_rev == rev { return Ok(false); }
+        let base = state.doc.base.clone();
+        let changed = self.capture_database(&base, cx)?;
+        self.datatables.database_rev = rev;
+        Ok(changed)
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(crate) fn embedded_handoff_view(&self, cx: &App) -> Option<crate::handoff::EmbeddedTableView> {
+        if !self.table_block_open() { return None; }
+        let block = self.datatables.open?;
+        let view = self.datatables.views.get(&block)?.0.read(cx);
+        Some(crate::handoff::EmbeddedTableView { block, source: self.linked_table(block).and_then(|doc| uuid::Uuid::parse_str(doc).ok()), table: view.table, view: view.view,
+            record: view.expanded, scroll: [view.scroll.x, view.scroll.y] })
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(crate) fn restore_embedded_handoff(&mut self, shown: crate::handoff::EmbeddedTableView, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.preview || self.personal_database || !matches!(self.core.block(shown.block).map(|b| &b.kind),
+            Some(BlockKind::DataTable(t)) if match shown.source {
+                Some(source) => self.linked_table(shown.block).is_some_and(|doc| uuid::Uuid::parse_str(doc).ok() == Some(source) && self.can_open_table_source(doc)),
+                None => t.src.starts_with(crate::table::document::INLINE) || crate::table::asset_reference(&t.src),
+            }) { return false; }
+        self.sync_tables(window, cx);
+        let Some((view, _)) = self.datatables.views.get(&shown.block) else { return false };
+        let restored = view.update(cx, |v, cx| {
+            let base = &v.state.read(cx).doc.base;
+            let Some(t) = base.table(shown.table).filter(|t| t.view(shown.view).is_some()) else { return false; };
+            v.expanded = shown.record.filter(|id| t.record(*id).is_some());
+            v.table = shown.table;
+            v.view = shown.view;
+            v.scroll = point(shown.scroll[0].clamp(0., 1e8), shown.scroll[1].clamp(0., 1e8));
+            true
+        });
+        if restored { self.open_table(shown.block, window, cx); }
+        restored
     }
 
     /// The open table belongs to the page (not a standalone file).
@@ -193,6 +410,8 @@ impl Editor {
     /// The page is about to be replaced by another copy of itself (a version previewed, or back to
     /// now): its views go, so the next ones read the file the new page points at.
     pub fn reset_tables(&mut self) {
+        self.datatables.owned.clear();
+        self.datatables.sources.clear();
         self.datatables.views.clear();
         if self.datatables.open.take().is_some() { self.datatables.reopen = true; }
     }

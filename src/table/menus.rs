@@ -39,20 +39,39 @@ fn icon_button(id: &'static str, glyph: &'static str, off: bool) -> crate::desig
 /// A file is one table with one view: the pane's chrome is one line. Left, 添加记录; right, 撤销 and
 /// 重做, the view's tools (字段配置 … 填色), 表内搜索, the 「…」 menu (and, for a page's table opened
 /// full, back to the page).
-pub(crate) fn bar(v: &TableView, t: &Table, view: &View, cx: &Context<TableView>) -> AnyElement {
+pub(crate) fn bar(v: &TableView, t: &Table, view: &View, compact: bool, cx: &Context<TableView>) -> AnyElement {
+    let state = v.state.read(cx);
+    let show_close = !v.standalone && !(cfg!(target_os = "ios") && crate::FEI_NOTES);
+    if state.read_only {
+        let mut tabs = div().id("tb-read-views").overflow_x_scroll().flex_none().h(px(BAR_H)).flex().items_center().gap(px(6.)).px(px(12.)).border_b_1().border_color(line());
+        for table in &state.doc.base.tables {
+            for shown in &table.views {
+                let (tid, vid) = (table.id, shown.id);
+                tabs = tabs.child(div().id(("tb-read-view", vid as usize)).flex_none().px(px(6.)).rounded(px(4.)).cursor_pointer()
+                    .when((v.table, v.view) == (tid, vid), |d| d.bg(Theme::fill_hover()))
+                    .child(ui_text(format!("{} · {}", table.name, shown.name)))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.table = tid; v.view = vid; v.expanded = None; v.scroll = point(0., 0.); cx.notify();
+                    })));
+            }
+        }
+        return tabs.when(show_close, |d| d.child(icon_button("tb-collapse", "x", false)
+            .tip_above(crate::settings::text("退出全屏"), None)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::Close))))).into_any_element();
+    }
     let (can_undo, can_redo) = { let d = &v.state.read(cx).doc; (d.can_undo(), d.can_redo()) };
     let divider = || div().flex_none().w(px(1.)).h(px(16.)).mx(px(4.)).bg(line());
-    let left = crate::design::Button::ghost("tb-add").icon("plus").label(crate::settings::label("添加记录")).on_click(cx.listener(|v, _, window, cx| v.add_record(None, window, cx)));
+    let left = crate::design::Button::ghost("tb-add").icon("plus").when(!compact, |b| b.label(crate::settings::label("添加记录"))).on_click(cx.listener(|v, _, window, cx| v.add_record(None, window, cx)));
     let right = div().flex_none().flex().items_center().gap(px(4.))
         .child(icon_button("tb-undo", "undo", !can_undo).on_click(cx.listener(|v, _, _, cx| v.undo(cx))))
         .child(icon_button("tb-redo", "redo", !can_redo).on_click(cx.listener(|v, _, _, cx| v.redo(cx))))
         .child(divider())
-        .child(tool_icons(v, t, view, true, cx))
+        .child(tool_icons(v, t, view, !compact, cx))
         .child(divider())
         .child(icon_button("tb-find", "search", false).on_click(cx.listener(|v, _, window, cx| v.open_find(window, cx))))
         .child(icon_button("tb-more", "ellipsis", false).relative().child(v.anchor("tb-more")).on_click(cx.listener(|v, _, _, cx| v.hang_popup("tb-more", crate::design::Align::End, |v, pos| v.open_popup(pos, Popup::More, cx)))))
-        .when(!v.standalone, |d| d.child(icon_button("tb-collapse", "x", false).tip_above(crate::settings::text("退出全屏"), None).on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::Close)))));
-    div().id("tb-bar").flex_none().h(px(BAR_H)).flex().items_center().justify_between().gap(px(8.)).px(px(12.)).border_b_1().border_color(line())
+        .when(show_close, |d| d.child(icon_button("tb-collapse", "x", false).tip_above(crate::settings::text("退出全屏"), None).on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::Close)))));
+    div().id("tb-bar").when(compact, |d| d.overflow_x_scroll()).flex_none().h(px(BAR_H)).flex().items_center().justify_between().gap(px(8.)).px(px(12.)).border_b_1().border_color(line())
         .child(left).child(right)
         .into_any_element()
 }
@@ -61,6 +80,12 @@ pub(crate) fn bar(v: &TableView, t: &Table, view: &View, cx: &Context<TableView>
 /// table's for one made inside the page, which can be renamed here); right, while the pointer is over the
 /// block (or a panel of theirs is open), the tools as icons and 全屏.
 pub(crate) fn inline_header(v: &TableView, t: &Table, view: &View, cx: &Context<TableView>) -> AnyElement {
+    if v.state.read(cx).read_only || cfg!(target_os = "ios") && crate::FEI_NOTES {
+        return div().flex_none().h(px(INLINE_HEAD_H)).px(px(6.)).flex().items_center().justify_between()
+            .child(ui_text(format!("{} · {}", t.name, view.name)))
+            .child(icon_button("tb-in-full", "maximize", false).tip_above(crate::settings::text("全屏"), None)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::Expand)))).into_any_element();
+    }
     let o = &view.opts;
     let tid = t.id;
     // a library file goes by its name (rename it in the sidebar); one made inside a page sits in .assets under an id, and goes by its table's
@@ -284,7 +309,7 @@ fn cell_menu(v: &TableView, t: &Table, view: &View, rec: RecId, cx: &Context<Tab
 
 fn more_menu(v: &TableView, cx: &Context<TableView>) -> AnyElement {
     shell("tb-more-menu", 220., v.popup_room(), cx)
-        .child(menu_item("tb-mm-export", "export", label("导出为 CSV"), false).on_click(cx.listener(|v, _, window, cx| { v.close_popup(window, cx); keys::export_csv(v, window, cx); })))
-        .child(menu_item("tb-mm-md", "copy", label("复制为 Markdown 表格"), false).on_click(cx.listener(|v, _, window, cx| { keys::copy(v, true, cx); v.close_popup(window, cx); })))
+        .child(menu_item("tb-mm-export", "export", label("导出为 CSV"), false).on_click(cx.listener(|v, _, window, cx| { v.close_popup(window, cx); keys::export_view(v, false, window, cx); })))
+        .child(menu_item("tb-mm-md", if crate::FEI_NOTES { "export" } else { "copy" }, if crate::FEI_NOTES { crate::docmenu::export_format_label(true).to_owned() } else { label("复制为 Markdown 表格") }, false).on_click(cx.listener(|v, _, window, cx| { v.close_popup(window, cx); if crate::FEI_NOTES { keys::export_view(v, true, window, cx); } else { keys::copy(v, true, cx); } })))
         .into_any_element()
 }

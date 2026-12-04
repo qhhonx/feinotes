@@ -109,6 +109,7 @@ impl Editor {
     fn mobile_insert_items(&self) -> Vec<(usize,&'static SlashItem)> {
         let mut seen = Vec::new();
         menus::SLASH_ITEMS.iter().enumerate().filter(|(_,item)| {
+            if item.kind == SlashKind::DataTable && !self.can_insert_database() { return false; }
             if self.markdown && !menus::markdown_ok(item.kind) || seen.contains(&item.kind) { return false; }
             seen.push(item.kind);
             true

@@ -22,6 +22,7 @@ impl Editor {
     /// read-only rules are 阅读模式's; only the hint differs.
     pub fn set_preview(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.preview == on { return }
+        self.datatables.database = None;
         self.preview = on;
         if on { self.discard_image_edit(cx); }
         cx.notify();
@@ -50,7 +51,9 @@ impl Editor {
     }
 
     pub fn set_read_only(&mut self, on: bool, cx: &mut Context<Self>) {
-        let on = on || (self.table_file && !crate::DATATABLE);
+        if self.personal_database && self.database_reading != on { self.datatables.database = None; cx.notify(); }
+        self.database_reading = on;
+        let on = on || self.personal_database || (self.table_file && !crate::DATATABLE);
         if self.read_only == on {
             return;
         }
@@ -62,9 +65,11 @@ impl Editor {
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]
         if on { self.cancel_background_composition(cx); }
         self.read_only = on;
+        #[cfg(target_os = "ios")]
+        if self.board_file { self.sync_standalone_board_access(cx); }
         if on {
+            if !(cfg!(target_os = "ios") && self.board_file) { self.discard_open_board(); }
             self.discard_image_edit(cx);
-            self.discard_open_board();
             if let Some(find) = &mut self.find { find.replace = false; }
         }
         self.ro_doc = on.then(|| self.core.doc.clone());

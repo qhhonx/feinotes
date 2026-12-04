@@ -435,7 +435,7 @@ impl Workspace {
                     let phase = status.map(|s| s.phase);
                     let error = if cloud_sync::account_revision() != revision {
                         Some(shared_account_changed())
-                    } else if phase == Some(Revoked) || shared::access(&store, cx) == Some(Access::Revoked) {
+                    } else if cloud_sync::revoked_since(store.root(), started, cx) {
                         Some(tr("你已无法访问此共享项目。", "You no longer have access to this shared item."))
                     } else if shared_item_ready(&store, &target, cx) {
                         ws.cancel_shared_open(); cx.notify();

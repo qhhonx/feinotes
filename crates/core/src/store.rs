@@ -51,6 +51,9 @@ pub use sqlite::SQLITE_FILE;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Meta {
+    /// A standalone database in a product SQLite library. Legacy clients ignore this flag.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub database: bool,
     /// A folder, by its name on disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
@@ -170,7 +173,7 @@ fn catalogue_closed_default() -> bool { true }
 impl Default for Meta {
     fn default() -> Self {
         Self {
-            folder: None, clipper_destination: false, share_root: None, top_order: None, created: 0, modified: 0, pinned: false, opened: 0,
+            database: false, folder: None, clipper_destination: false, share_root: None, top_order: None, created: 0, modified: 0, pinned: false, opened: 0,
             width: PageWidth::default(), catalogue_closed: true,
             parent: None, order: 0, shared_order: None, starred: 0, reading: false,
             info: InfoRow::default(), refs_hidden: false,
@@ -1506,6 +1509,10 @@ impl Store {
     }
 
     /// Whether `id` is one of this library's documents or folders.
+    pub fn personal_database_modified(&self, id: &str) -> Option<u64> {
+        self.index.get(id).filter(|m| m.database && m.share_root.is_none() && !m.local()).map(|m| m.modified)
+    }
+
     pub fn has(&self, id: &str) -> bool { self.index.contains_key(id) }
 
     /// Every id this library hands out, for 主页 to tell its folders apart.
@@ -3331,7 +3338,10 @@ impl Store {
     #[cfg(not(target_family = "wasm"))]
     pub fn create_table_in(&mut self, title: &str, base: &crate::table::Base, parent: Option<&str>) -> Result<String> {
         #[cfg(feature = "sqlite-store")]
-        anyhow::ensure!(self.sqlite.is_none(), "数据表只支持文件文档库");
+        if self.sqlite.is_some() {
+            let doc = crate::table::document::encode(base, None, title)?;
+            return self.create_from_in(&doc, parent);
+        }
         anyhow::ensure!(!self.flat, "旧格式的文档库不能新建数据表");
         let id = uuid::Uuid::new_v4().to_string();
         let lock = self.begin_write()?;
@@ -3870,7 +3880,37 @@ impl Store {
     /// `import` into folder `parent`.
     pub fn import_into(&mut self, path: &std::path::Path, parent: Option<&str>) -> Result<String> {
         let xml = crate::vfs::read_to_string(path)?;
-        self.create_from_in(&docxml::parse(&xml)?, parent)
+        let doc = docxml::parse(&xml)?;
+        #[cfg(all(feature = "sqlite-store", not(target_family = "wasm")))]
+        if self.sqlite.is_some() {
+            let mut doc = doc;
+            let dir = path.parent().unwrap_or(Path::new("."));
+            let library = dir.ancestors().find(|p| p.join(".quiet").is_dir());
+            let mut copies = HashMap::new();
+            let mut created = Vec::new();
+            let result = (|| {
+                let mut sources = Vec::new();
+                doc.for_each_block(|b| if let crate::model::BlockKind::DataTable(t) = &b.kind { sources.push(t.src.clone()); });
+                for src in sources {
+                    if copies.contains_key(&src) { continue; }
+                    let found = crate::table::embedded_asset(dir, &src)
+                        .or_else(|| library.and_then(|root| crate::table::embedded_asset(root, &src)));
+                    let Some(file) = found else { continue };
+                    anyhow::ensure!(crate::table::sqlite::is_table_file(&file), "Invalid Quiet.md database attachment");
+                    let base = crate::table::sqlite::load(&file)?;
+                    let relative = format!("assets/{}.sqlite", uuid::Uuid::new_v4());
+                    let destination = self.top_dir.join(&relative);
+                    created.push(destination.clone());
+                    crate::table::sqlite::create(&destination, &base)?;
+                    copies.insert(src, relative);
+                }
+                doc.map_sources(|src| copies.get(src).cloned());
+                self.create_from_in(&doc, parent)
+            })();
+            if result.is_err() { for file in created { let _ = std::fs::remove_file(file); } }
+            return result;
+        }
+        self.create_from_in(&doc, parent)
     }
 
     pub fn set_width(&mut self, id: &str, width: PageWidth) -> Result<()> {

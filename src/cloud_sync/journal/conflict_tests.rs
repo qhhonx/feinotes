@@ -641,6 +641,58 @@ fn shared_editors_and_readers_project_identical_tables_without_permission_change
 }
 
 #[test]
+fn personal_database_three_offline_replicas_preserve_cells_and_retry_atomic_save() -> Result<()> {
+    use fdl_core::table::{self, Value, document};
+    let libraries = [HistoryFixture::new()?, HistoryFixture::new()?, HistoryFixture::new()?];
+    let mut journals = libraries.iter().map(|l| Journal::open(&l.0, None)).collect::<Result<Vec<_>>>()?;
+    let mut store = Store::open_sqlite_at(libraries[0].0.clone())?;
+    let base = document::reading_list()?;
+    let t = &base.tables[0];
+    assert_eq!((t.fields.len(), t.records.len()), (25, 20));
+    let id = store.create_table_in("Reading list", &base, None)?;
+    journals[0].merge(&Default::default())?;
+    fn copy(edits: &[Edit]) -> Vec<Edit> {
+        edits.iter().map(|e| Edit { id: e.id.clone(), note: e.note.clone(), data: Bytes(e.data.0.clone()), collaborator: false, author: e.author.clone() }).collect()
+    }
+    let seed = journals[0].request()?.edits;
+    for (i, journal) in journals.iter_mut().enumerate() {
+        let uploaded = if i == 0 { seed.iter().map(|e| e.id.clone()).collect() } else { vec![] };
+        journal.receive(page(copy(&seed), uploaded, 1))?;
+        journal.merge(&Default::default())?;
+    }
+    let fields = ["书名", "作者", "笔记"].map(|s| t.field_named(s).unwrap().id);
+    let mut offline = Vec::new();
+    for (i, journal) in journals.iter_mut().enumerate() {
+        let mut store = SharedStore::for_test(Store::open_sqlite_at(libraries[i].0.clone())?);
+        assert!(store.list().iter().any(|e| e.id == id && e.meta.database));
+        let before = store.load_for_edit(&id, false)?;
+        let mut d = table::Doc::new(document::decode(&before)?);
+        assert!(d.set_cells(t.id, vec![(t.records[0].id, fields[i], Value::Text(format!("Device {i}")))]));
+        let next = document::encode(&d.base, Some(&before), "Reading list")?;
+        if i == 1 {
+            let queued_before = queued(&journal.db, &id)?;
+            journal.db.execute_batch("CREATE TRIGGER reject_db_edit BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT,'injected failure'); END;")?;
+            assert!(journal.save(&mut store, &id, &Core::new(next.clone())).is_err());
+            assert_eq!(store.load(&id)?, before);
+            assert_eq!(queued(&journal.db, &id)?, queued_before);
+            journal.db.execute_batch("DROP TRIGGER reject_db_edit")?;
+        }
+        journal.save(&mut store, &id, &Core::new(next))?;
+        offline.push(journal.request()?.edits);
+    }
+    for (i, journal) in journals.iter_mut().enumerate() {
+        let edits = offline.iter().rev().flat_map(|batch| copy(batch)).collect();
+        journal.receive(page(edits, offline[i].iter().map(|e| e.id.clone()).collect(), 2))?;
+        journal.merge(&Default::default())?;
+        let reopened = Store::open_sqlite_at(libraries[i].0.clone())?.load(&id)?;
+        let merged = document::decode(&reopened)?;
+        let row = merged.table(t.id).unwrap().record(t.records[0].id).unwrap();
+        for (writer, f) in fields.iter().enumerate() { assert_eq!(row.get(*f), &Value::Text(format!("Device {writer}"))); }
+    }
+    Ok(())
+}
+
+#[test]
 fn sync_diagnostics_replay_preserves_both_versions_and_hides_private_fields() -> Result<()> {
     use crate::cloud_sync::{SyncPhase, SyncStatus, diagnostics::{Failure, History, Platform, Preview, Scope}};
     let fixture = HistoryFixture::new()?;

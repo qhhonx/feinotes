@@ -541,7 +541,7 @@ impl Workspace {
     pub(crate) fn sharing_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         if !self.is_shared() {
             let id = self.current.clone()?;
-            if self.store.local_path(&id).is_some() { return None; }
+            if self.store.local_path(&id).is_some() || self.editor.as_ref().is_some_and(|ed| ed.read(cx).personal_database) && !self.personal_row_can_share(&id, cx) { return None; }
             let button = sharing_toolbar_button(window, "doc-create-share", "share",
                 self.header_action_labels(window).then(|| tr("共享", "Share")), false, true);
             return Some(self.anchor_share_control(button.tip(tr("共享", "Share"), None)
@@ -848,7 +848,7 @@ impl Workspace {
         if row.meta.share_root.as_deref() == Some(id) { return true; }
         let members = crate::tree::Tree::new(&entries).subtree(id);
         entries.iter().filter(|row| members.contains(&row.id)).all(|row|
-            row.meta.share_root.is_none() && !row.meta.local() && row.meta.kind != crate::store::DocKind::Table)
+            row.meta.share_root.is_none() && !row.meta.local() && (row.id == id || !row.meta.database) && row.meta.kind != crate::store::DocKind::Table)
     }
 
     pub(crate) fn create_shared_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {

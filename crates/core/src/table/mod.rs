@@ -5,6 +5,7 @@
 //! the file, `csv` import / export and the clipboard. No GPUI.
 
 pub mod actions;
+pub mod document;
 pub mod calc;
 pub mod csv;
 pub mod field;
@@ -79,10 +80,43 @@ pub fn resolve_file(root: &std::path::Path, src: &str) -> Option<std::path::Path
     (file.starts_with(root) && file.is_file()).then_some(file)
 }
 
+/// Only portable, library-relative database attachments enter the product asset pipeline.
+pub fn asset_reference(src: &str) -> bool {
+    use std::path::{Component, Path};
+    let p = Path::new(src);
+    (p.starts_with("assets") || p.starts_with(".assets")) &&
+        p.components().all(|c| matches!(c, Component::Normal(_))) &&
+        p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("sqlite"))
+}
+
+/// A Quiet.md companion in the explicitly selected library's asset directory.
+#[cfg(not(target_family = "wasm"))]
+pub fn embedded_asset(root: &std::path::Path, src: &str) -> Option<std::path::PathBuf> {
+    if !asset_reference(src) { return None; }
+    let relative = std::path::Path::new(src);
+    let assets = if relative.starts_with(".assets") { ".assets" } else { "assets" };
+    let suffix = relative.strip_prefix(assets).ok()?;
+    let expected = root.canonicalize().ok()?.join(assets);
+    let file = expected.join(suffix).canonicalize().ok()?;
+    (file.starts_with(&expected) && file.is_file()).then_some(file)
+}
+
+pub const DOCUMENT_REF: &str = "fei-database:";
+pub fn referenced_document(src: &str) -> Option<&str> {
+    let id = src.strip_prefix(DOCUMENT_REF)?;
+    uuid::Uuid::parse_str(id).ok().filter(|u| u.to_string() == id).map(|_| id)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn block_base(root: &std::path::Path, r: &TableRef) -> Option<Base> {
+    if r.src.starts_with(document::INLINE) { return document::inline_base(&r.src).ok(); }
+    resolve_file(root, &r.src).and_then(|path| sqlite::load(&path).ok())
+}
+
 /// A 数据表 block as a Markdown table (导出): the view it shows, as it is filtered and sorted.
 #[cfg(not(target_family = "wasm"))]
 pub fn block_markdown(root: &std::path::Path, r: &TableRef) -> String {
-    let Some(base) = resolve_file(root, &r.src).and_then(|path| sqlite::load(&path).ok()) else { return String::new() };
+    let Some(base) = block_base(root, r) else { return String::new() };
     let base = Doc::new(base).base;
     let Some((t, v)) = shown(&base, r) else { return String::new() };
     csv::to_markdown(&base, t, v, &query::run(&base, t, v).records)
@@ -93,7 +127,7 @@ pub fn block_markdown(_root: &std::path::Path, _r: &TableRef) -> String { String
 /// A 数据表 block's words (搜索): every cell of the file.
 #[cfg(not(target_family = "wasm"))]
 pub fn block_text(root: &std::path::Path, r: &TableRef) -> String {
-    let Some(base) = resolve_file(root, &r.src).and_then(|path| sqlite::load(&path).ok()) else { return String::new() };
+    let Some(base) = block_base(root, r) else { return String::new() };
     let base = Doc::new(base).base;
     base.tables.iter().map(|t| csv::plain_text(&base, t)).collect::<Vec<_>>().join("\n")
 }
@@ -114,7 +148,7 @@ pub fn diff_text(_path: &std::path::Path) -> String { String::new() }
 /// A 数据表 block as a grid of text, header first (HTML 导出, printing).
 #[cfg(not(target_family = "wasm"))]
 pub fn block_grid(root: &std::path::Path, r: &TableRef) -> Vec<Vec<String>> {
-    let Some(base) = resolve_file(root, &r.src).and_then(|path| sqlite::load(&path).ok()) else { return vec![] };
+    let Some(base) = block_base(root, r) else { return vec![] };
     let base = Doc::new(base).base;
     let Some((t, v)) = shown(&base, r) else { return vec![] };
     csv::export(&base, t, v, &query::run(&base, t, v).records)

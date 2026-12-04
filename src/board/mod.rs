@@ -609,7 +609,8 @@ impl Render for BoardView {
             return div().id("board").track_focus(&self.focus).occlude().relative().size_full()
                 .bg(render::color(color::color_or_black(&self.app.view_background_color), 1.))
                 .cursor(canvas::cursor(self)).map(|d| canvas::view_only_listeners(d, cx))
-                .child(canvas::canvas_element(self, cx)).children(canvas::capture_layer(self, cx)).into_any_element();
+                .child(canvas::canvas_element(self, cx)).children(canvas::capture_layer(self, cx))
+                .when(cfg!(target_os = "ios"), |d| d.child(chrome::controls::footer(self, cx))).into_any_element();
         }
         text_editor::restyle(self, window, cx);
         if std::mem::take(&mut self.refocus) && self.text.is_none() && self.frame_name.is_none() { self.focus(window, cx); }

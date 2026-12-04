@@ -580,6 +580,25 @@ mod tests {
     }
 
     #[test]
+    fn personal_database_backup_round_trips_schema_records_and_identity() -> Result<()> {
+        let fixture = Stage::new(std::env::temp_dir().join(format!("fei-db-backup-{}", uuid::Uuid::new_v4())))?;
+        let source = fixture.0.join("source");
+        let target = fixture.0.join("target");
+        for root in [&source, &target] { fs::create_dir(root)?; Store::initialize_local_sqlite(root)?; }
+        let mut store = Store::open_sqlite_at(source.clone())?;
+        let base = fdl_core::table::document::reading_list()?;
+        let id = store.create_table_in("Reading list", &base, None)?;
+        let before = store.load(&id)?;
+        let (archive, _) = create(&source, &fixture.0)?;
+        prepare(&target, &archive)?.schedule(&target)?;
+        let _lock = install(&target)?.context("Missing restored database")?;
+        let mut restored = Store::open_sqlite_at(target)?;
+        assert!(restored.list().iter().any(|e| e.id == id && e.meta.database));
+        assert_eq!(restored.load(&id)?, before);
+        Ok(())
+    }
+
+    #[test]
     fn local_library_backup_can_restore_without_an_icloud_account() -> Result<()> {
         let fixture = Stage::new(std::env::temp_dir().join(format!("fei-local-backup-test-{}", uuid::Uuid::new_v4())))?;
         let source = fixture.0.join("source");

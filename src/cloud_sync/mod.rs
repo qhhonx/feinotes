@@ -236,6 +236,7 @@ struct Session {
     presence_wake: async_channel::Sender<()>,
     retry_attachments: bool,
     shared_asset_inventory_confirmed: bool,
+    last_revocation_check: Option<Instant>,
     progress: progress::Monitor,
     diagnostics: diagnostics::History,
     account_revision: u64,
@@ -257,6 +258,12 @@ pub(crate) fn block_authors(root: &Path, id: &str, body: &crate::model::Document
         .and_then(|session| session.journal.block_authors(id, body).ok()).unwrap_or_default()
 }
 
+// A persisted denial still blocks reads and writes, but after a new invitation
+// it cannot tell the navigation UI whether the server has denied this open.
+pub(crate) fn revoked_since(root: &Path, opened: Instant, cx: &App) -> bool {
+    session(root, cx).and_then(|s| s.last_revocation_check).is_some_and(|check| check >= opened)
+}
+
 pub(crate) fn scope<'a>(root: &Path, cx: &'a App) -> Option<&'a shared::Scope> { session(root, cx)?.journal.room() }
 
 pub(crate) fn shared_attachment_pending(root: &Path, source: &str, cx: &App) -> bool {
@@ -276,6 +283,7 @@ fn receive_shared_revocation(session: &mut Session) -> Result<()> {
     session.journal.receive(Changes { retention: None, uploaded: vec![], edits: vec![], token: None, more: false, legacy: false,
         room_access: Some(shared::Access::Revoked), upload_quota_exceeded: false,
         #[cfg(feature = "devtools")] cursor_replayed: false })?;
+    session.last_revocation_check = Some(Instant::now());
     Ok(())
 }
 
@@ -685,7 +693,7 @@ fn install_session_in(store: SharedStore, opened: Journal, parent: Option<PathBu
         None
     });
     cx.global_mut::<Sync>().0.insert(root.clone(), Session { journal: opened, store, generation, sender: retry_tx.clone(), presence_wake,
-        retry_attachments: false, shared_asset_inventory_confirmed: false, diagnostics: Default::default(), progress: progress::Monitor::new(last_success), account_revision: account_revision() });
+        retry_attachments: false, shared_asset_inventory_confirmed: false, last_revocation_check: None, diagnostics: Default::default(), progress: progress::Monitor::new(last_success), account_revision: account_revision() });
     cx.update_global::<SyncStatuses, _>(|statuses, _| { statuses.0.insert(root.clone(), SyncStatus::default()); });
     let watch = ACCOUNT_WATCH.get_or_init(Default::default);
     let first = { let mut watch = watch.lock().unwrap(); let first = watch.is_empty(); watch.insert(root.clone(), (marker, retry_tx, account_tx)); first };
@@ -782,6 +790,7 @@ fn install_session_in(store: SharedStore, opened: Journal, parent: Option<PathBu
             });
             let Ok(request) = result else { break };
             let revision = account_revision();
+            let exchange_started = Instant::now();
             let (legacy, allow_upload, wanted) = request.as_ref().map(|(legacy, allow_upload, request)|
                 (*legacy, *allow_upload, request.downloads.clone())).unwrap_or_default();
             let result = match request {
@@ -813,7 +822,10 @@ fn install_session_in(store: SharedStore, opened: Journal, parent: Option<PathBu
                 let shared_inventory_changed = room && (inventory_confirmed != scope_session.shared_asset_inventory_confirmed
                     || page.retention.as_ref().is_some_and(|r| r.reset || !r.chunks.is_empty() || !r.deleted.is_empty()));
                 let (access_changed, uploaded) = scope_session.journal.receive_page(page)?;
-                if room { scope_session.shared_asset_inventory_confirmed = inventory_confirmed; }
+                if room {
+                    scope_session.shared_asset_inventory_confirmed = inventory_confirmed;
+                    scope_session.last_revocation_check = (scope_session.journal.access() == Some(shared::Access::Revoked)).then_some(exchange_started);
+                }
                 round.uploaded = uploaded;
                 round.download_advanced = more && cursor_advanced;
                 if access_changed { app::cloud_notes_changed(&root, &[], true, cx); }

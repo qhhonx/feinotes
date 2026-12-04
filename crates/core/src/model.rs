@@ -1185,7 +1185,7 @@ impl Document {
         out
     }
 
-    /// Its @文档 mentions, one per (target, block): the block's position in
+    /// Its @文档 mentions and embedded document references, one per (target, block): the block's position in
     /// `for_each_block` order and its text, for 反向引用.
     pub fn doc_links(&self) -> Vec<DocLink> {
         let mut out: Vec<DocLink> = vec![];
@@ -1193,6 +1193,10 @@ impl Document {
         self.for_each_block(|b| {
             let here = ord;
             ord += 1;
+            if let BlockKind::DataTable(reference) = &b.kind
+                && let Some(id) = crate::table::referenced_document(&reference.src) {
+                out.push(DocLink { target: id.to_owned(), block: here, line: vec![(String::new(), Some(id.to_owned()))] });
+            }
             if !b.text.text.contains('\u{fffc}') {
                 return;
             }
@@ -1217,6 +1221,7 @@ impl Document {
         fn walk(blocks: &mut [Block], f: &mut dyn FnMut(&str) -> Option<String>) {
             for b in blocks {
                 match &mut b.kind {
+                    BlockKind::DataTable(t) if crate::table::asset_reference(&t.src) => if let Some(new) = f(&t.src) { t.src = new },
                     BlockKind::Image { src, .. } => if let Some(new) = f(src) { *src = new },
                     BlockKind::File(file) if file.src_kind == "path" => if let Some(new) = f(&file.src) { file.src = new },
                     BlockKind::Board(board) => {
@@ -1248,6 +1253,7 @@ impl Document {
         let mut out = vec![];
         self.for_each_block(|b| {
             match &b.kind {
+                BlockKind::DataTable(t) if crate::table::asset_reference(&t.src) => out.push(t.src.clone()),
                 BlockKind::Board(board) => out.extend(board.files.values().filter_map(|f| f.path.clone())),
                 BlockKind::Image { src, .. } => out.push(src.clone()),
                 BlockKind::File(f) if f.src_kind == "path" => out.push(f.src.clone()),

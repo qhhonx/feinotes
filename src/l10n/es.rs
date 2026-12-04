@@ -1296,7 +1296,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("复制字段/列", "Duplicar campo"),
     ("复制视图", "Duplicar vista"),
     ("复选框", "Casilla"),
-    ("多维表格", "Base"),
     ("多选", "Selección múltiple"),
     ("大于", "Mayor que"),
     ("大于或等于", "Mayor o igual que"),

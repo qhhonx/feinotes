@@ -8,7 +8,7 @@ use super::menus::{self, SlashKind};
 use super::text::{LayoutCache, hit_test};
 use crate::docxml;
 use crate::theme;
-use crate::input::{TextField, TextFieldEvent};
+use crate::input::{TextField, TextFieldEvent, clamp_range, live_marked, range8, to16};
 use crate::model::*;
 use crate::store::PageWidth;
 use gpui::*;
@@ -191,6 +191,7 @@ pub struct Editor {
     pub(crate) web_shared_route: Option<String>,
     #[cfg(all(target_family = "wasm", feature = "web-sync"))]
     pub(crate) web_document_id: Option<String>,
+    pub(crate) embedded_store: Option<crate::shared_store::SharedStore>,
     pub core: Core,
     pub focus: FocusHandle,
     pub cache: LayoutCache,
@@ -354,6 +355,13 @@ pub struct Editor {
     pub(super) datatables: super::datatable::DataTablesUi,
     /// A standalone 数据表 (`.sqlite`): its table fills the pane.
     pub table_file: bool,
+    pub personal_database: bool,
+    #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
+    pub(crate) database_projection: std::cell::RefCell<Option<((u64, bool), serde_json::Value)>>,
+    pub database_locked: bool,
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(crate) shared_database_room: bool,
+    pub database_reading: bool,
     pub(super) btn: super::button::BtnUi,
     pub(super) rm: super::reminder::RmUi,
     pub(super) file: super::file::FileUi,
@@ -399,21 +407,6 @@ impl Focusable for Editor {
     }
 }
 
-fn to16(s: &str, o: usize) -> usize {
-    s[..o.min(s.len())].encode_utf16().count()
-}
-
-fn from16(s: &str, o16: usize) -> usize {
-    let mut n = 0;
-    for (i, ch) in s.char_indices() {
-        if n >= o16 {
-            return i;
-        }
-        n += ch.len_utf16();
-    }
-    s.len()
-}
-
 fn looks_like_url(q: &str) -> bool {
     q.contains("://") || q.starts_with("www.") || (q.contains('@') && q.contains('.'))
 }
@@ -426,6 +419,7 @@ impl Editor {
     }
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     pub(crate) fn cloud_attachments_ready(&mut self, cx: &mut Context<Self>) {
+        self.reset_tables();
         self.file.invalidate_missing_sizes();
         self.img.generation += 1;
         cx.notify();
@@ -485,8 +479,11 @@ impl Editor {
                 if !matches!(this.menu, Some(Menu::Equation { .. })) { return; }
                 match ev {
                     TextFieldEvent::Changed => {
-                        let src = field.read(cx).text.clone();
+                        let field = field.read(cx);
+                        let at_end = field.caret() == field.text.len();
+                        let src = field.text.clone();
                         this.update_equation_source(&src, window, cx);
+                        if at_end { crate::design::scroll::handle("equation-input").scroll_to_bottom(); }
                     }
                     TextFieldEvent::Cancel | TextFieldEvent::RightEdge => this.close_equation_editor(true, window, cx),
                     TextFieldEvent::LeftEdge => this.close_equation_editor(false, window, cx),
@@ -522,11 +519,18 @@ impl Editor {
         let (rm, rm_subs) = super::reminder::RmUi::new(window, cx);
         subs.extend(rm_subs);
         let mut e = Editor {
+            embedded_store: None,
             library_root: crate::store::Store::root_dir(),
             #[cfg(all(target_family = "wasm", feature = "web-sync"))]
             web_shared_route: None,
             #[cfg(all(target_family = "wasm", feature = "web-sync"))]
             web_document_id: None,
+            personal_database: crate::FEI_NOTES && crate::table::document::is_database(&doc),
+            #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
+            database_projection: Default::default(),
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            shared_database_room: false,
+            database_locked: crate::WEB_LIBRARY, database_reading: false,
             core: Core::new(doc),
             focus: cx.focus_handle(),
             cache: Default::default(),
@@ -677,6 +681,15 @@ impl Editor {
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     pub(crate) fn handoff_position(&self, cx: &App) -> crate::handoff::Position {
         use crate::handoff::{Anchor, Position};
+        if self.personal_database {
+            // The backing document is always protected. Handoff carries the table's own mode.
+            let anchor = Anchor { pos: Pos::new(TITLE, 0), row: 0 };
+            return if self.database_writable() { Position::Editing { anchor, context: None } } else { Position::Reading { anchor } };
+        }
+        if let Some(shown) = self.embedded_handoff_view(cx) {
+            let anchor = Anchor { pos: Pos::new(shown.block, 0), row: self.item_of(shown.block).unwrap_or(0) };
+            return if self.read_only { Position::Reading { anchor } } else { Position::Editing { anchor, context: None } };
+        }
         if let Some((id, center, zoom, selected)) = self.handoff_board_position(cx) {
             return Position::Board { anchor: Anchor { pos: Pos::new(id, 0), row: self.item_of(id).unwrap_or(0) }, center, zoom, reading: self.read_only, selected };
         }
@@ -724,6 +737,10 @@ impl Editor {
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     pub(crate) fn restore_handoff_position(&mut self, position: &crate::handoff::Position, window: &mut Window, cx: &mut Context<Self>) -> &'static std::ffi::CStr {
         use crate::handoff::Position;
+        if self.personal_database {
+            cx.notify();
+            return if self.database_writable() { c"database editing" } else { c"database reading" };
+        }
         let anchor = match position {
             Position::Board { anchor, center, zoom, selected, .. } => {
                 if self.restore_handoff_board(anchor.pos.block, *center, *zoom, selected, window, cx) { return c"board"; }
@@ -963,6 +980,8 @@ impl Editor {
             self.discard_open_board();
             None
         } else { self.open_board_at() };
+        self.datatables.database = None;
+        self.reset_tables();
         if self.core.doc.theme != core.doc.theme { self.handoff_theme = None; }
         self.cancel_image_resize();
         self.cancel_crop(cx);
@@ -1168,6 +1187,16 @@ impl Editor {
         text.get(s.start..self.core.sel.head.offset).unwrap_or("").to_string()
     }
 
+    pub(super) fn can_insert_database(&self) -> bool {
+        !crate::WEB_LIBRARY && !self.read_only && !self.preview && (crate::DATATABLE || crate::FEI_NOTES && !self.database_locked && self.embedded_store.is_some())
+    }
+
+    fn new_embedded_table(&mut self) -> anyhow::Result<String> {
+        anyhow::ensure!(self.can_insert_database(), "Database insertion unavailable");
+        if !crate::FEI_NOTES { return new_table_file().ok_or_else(|| anyhow::anyhow!("Could not create database")); }
+        crate::table::document::inline_source(&crate::table::blank_base(), None)
+    }
+
     /// Matching items in display order: grouped under their group title,
     /// groups ordered by their best hit (design-spec §4).
     pub fn slash_results(&self) -> Vec<usize> {
@@ -1179,6 +1208,7 @@ impl Editor {
         let (grid, with_text) = (self.slash_grid(), self.slash_grid_text());
         let ranked: Vec<usize> =
             ranked.into_iter().filter(|i| menus::SLASH_ITEMS[*i].group != 0 || menus::basic_visible(menus::SLASH_ITEMS[*i].kind, grid, with_text))
+                .filter(|i| menus::SLASH_ITEMS[*i].kind != SlashKind::DataTable || self.can_insert_database())
                 .filter(|i| !self.markdown || menus::markdown_ok(menus::SLASH_ITEMS[*i].kind))
                 .collect();
         #[cfg(target_os = "ios")]
@@ -1433,6 +1463,13 @@ impl Editor {
         // Whatever asks (the slash menu lists only these), a Markdown file gets
         // only blocks it can keep.
         if self.markdown && !menus::markdown_ok(kind) { return; }
+        let database_src = if kind == SlashKind::DataTable {
+            if self.preview || self.read_only { return; }
+            match self.new_embedded_table() {
+                Ok(src) => Some(src),
+                Err(error) => { self.toast_kind(crate::ui::ToastKind::Error, &error.to_string(), cx); return; }
+            }
+        } else { None };
         #[cfg(target_os = "ios")]
         if matches!(kind, SlashKind::Button | SlashKind::Countdown) {
             return self.start_mobile_object_insert(kind,action,None,window,cx);
@@ -1522,10 +1559,9 @@ impl Editor {
                 self.changed(window, cx);
                 return self.open_board(nid, window, cx);
             }
-            // an empty 数据表 in a file of its own, shown in the page
+            // A new embedded table belongs to this page in the product library.
             SlashKind::DataTable => {
-                if !crate::DATATABLE || self.read_only || self.preview { return; }
-                let Some(src) = new_table_file() else { return };
+                let Some(src) = database_src else { return };
                 let nid = self.core.insert_block(Block::new(BlockKind::DataTable(crate::table::TableRef::new(src)), RichText::default()));
                 let p = self.core.ensure_paragraph_after(nid);
                 self.core.sel = Selection::caret(Pos::new(p, 0));
@@ -2337,6 +2373,7 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        self.take_marked_text();
         if self.cropping() {
             return self.cancel_crop(cx);
         }
@@ -2356,6 +2393,7 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        self.take_marked_text();
         if self.cropping() {
             return self.cancel_crop(cx);
         }
@@ -2374,6 +2412,7 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        self.take_marked_text();
         if self.cropping() {
             return self.cancel_crop(cx);
         }
@@ -2390,6 +2429,7 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        self.take_marked_text();
         if self.cropping() {
             return self.cancel_crop(cx);
         }
@@ -2415,6 +2455,7 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        self.take_marked_text();
         if self.cropping() {
             return self.cancel_crop(cx);
         }
@@ -2653,7 +2694,8 @@ impl Editor {
     }
 
     fn on_copy_markdown(&mut self, _: &k::CopyMarkdown, window: &mut Window, cx: &mut Context<Self>) {
-        if self.guard(window, cx) {
+        if self.personal_database { self.database_navigation_tool("copy-md", window, cx); }
+        else if self.guard(window, cx) {
             self.copy_markdown(cx);
         }
     }
@@ -2693,6 +2735,7 @@ impl Editor {
     }
 
     fn remove_cut_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.take_marked_text();
         if self.core.cell_sel.is_some() {
             self.core.table_clear_cells();
         } else if self.core.in_block_mode() {
@@ -2718,6 +2761,7 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        self.take_marked_text();
         let fake = crate::clipboard::FAKE_CLIPBOARD.lock().unwrap().clone();
         if let Some(f) = fake {
             self.paste_content(plain, PastedContent { text: Some(f.text), html: f.html, images: f.images, ..Default::default() }, window, cx);
@@ -3733,7 +3777,7 @@ impl EntityInputHandler for Editor {
         _: &mut Context<Self>,
     ) -> Option<String> {
         let t = self.head_text()?;
-        let r = from16(&t, range.start)..from16(&t, range.end);
+        let r = range8(&t, range);
         actual.replace(to16(&t, r.start)..to16(&t, r.end));
         Some(t[r].to_string())
     }
@@ -3756,6 +3800,7 @@ impl EntityInputHandler for Editor {
             return None;
         }
         let t = self.core.text_of(*b)?;
+        let r = live_marked(&t.text, Some(r.clone()))?;
         Some(to16(&t.text, r.start)..to16(&t.text, r.end))
     }
 
@@ -3780,13 +3825,18 @@ impl EntityInputHandler for Editor {
             return;
         }
         let head = self.core.sel.head.block;
-        if let Some((b, r)) = self.take_marked_text() {
-            self.core.sel = Selection { anchor: Pos::new(b, r.start), head: Pos::new(b, r.end) };
+        let marked = self.take_marked_text().and_then(|(block, r)| {
+            let text = self.core.text_of(block)?;
+            (block == head).then_some(())?;
+            live_marked(&text.text, Some(r))
+        });
+        if let Some(r) = marked {
+            self.core.sel = Selection { anchor: Pos::new(head, r.start), head: Pos::new(head, r.end) };
         } else if let Some(r16) = range
             && let Some(t) = self.head_text()
         {
             let (rep, _) = self.reported_range(&t);
-            let r = from16(&t, r16.start)..from16(&t, r16.end);
+            let r = range8(&t, r16);
             if r != rep {
                 self.core.sel = Selection { anchor: Pos::new(head, r.start), head: Pos::new(head, r.end) };
             }
@@ -3826,11 +3876,9 @@ impl EntityInputHandler for Editor {
         }
         let head = self.core.sel.head.block;
         let t = self.core.text_of(head).map(|t| t.text.clone()).unwrap_or_default();
-        let r = match (&self.marked, range) {
-            (Some((b, r)), _) if *b == head => r.clone(),
-            (_, Some(r16)) => from16(&t, r16.start)..from16(&t, r16.end),
-            _ => self.reported_range(&t).0,
-        };
+        let marked = self.marked.as_ref().filter(|(block, _)| *block == head).and_then(|(_, r)| live_marked(&t, Some(r.clone())));
+        let r = marked.or_else(|| range.map(|r| range8(&t, r)))
+            .unwrap_or_else(|| clamp_range(&t, self.reported_range(&t).0));
         self.core.replace_in_block(head, r.clone(), text);
         if text.is_empty() {
             self.take_marked_text();
@@ -3840,9 +3888,8 @@ impl EntityInputHandler for Editor {
         if let Some(ns) = new_sel {
             let t2 = self.core.text_of(head).map(|t| t.text.clone()).unwrap_or_default();
             let base = to16(&t2, r.start);
-            let a = from16(&t2, base + ns.start);
-            let b = from16(&t2, base + ns.end);
-            self.core.sel = Selection { anchor: Pos::new(head, a), head: Pos::new(head, b) };
+            let selection = range8(&t2, base.saturating_add(ns.start)..base.saturating_add(ns.end));
+            self.core.sel = Selection { anchor: Pos::new(head, selection.start), head: Pos::new(head, selection.end) };
         }
         self.slash = None;
         self.toolbar_hidden = true;
@@ -3857,8 +3904,9 @@ impl EntityInputHandler for Editor {
         let at = |ix: usize| {
             if self.caret_row_end == Some((head, ix)) { l.position_at_row_end(ix) } else { l.position_for(ix) }
         };
-        let a = at(from16(&t, range.start));
-        let b = at(from16(&t, range.end));
+        let r = range8(&t, range);
+        let a = at(r.start);
+        let b = at(r.end);
         let r = Bounds::from_corners(a, point(b.x.max(a.x), b.y + l.line_height));
         Some(r)
     }

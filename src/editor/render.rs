@@ -2285,6 +2285,8 @@ impl Render for Editor {
         if self.board_open() || self.table_open() { super::touch::clear_native_scroll_layout(); }
         let editor = if self.board_open() {
             div().size_full().children(self.board_el()).into_any_element()
+        } else if self.personal_database {
+            self.product_database(window, cx)
         } else if self.table_open() {
             div().size_full().children(self.table_el()).into_any_element()
         } else {

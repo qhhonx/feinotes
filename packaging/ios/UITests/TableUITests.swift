@@ -16,6 +16,93 @@ final class TableUITests: XCTestCase {
         try checkHorizontalSwipes(kind: "code")
     }
 
+    func testDatabaseContentPanAndOutsideEdge() throws {
+        try checkObjectPan(board: false)
+    }
+
+    func testStandaloneBoardPanAndOutsideEdge() throws {
+        try checkObjectPan(board: true)
+    }
+
+    private func checkObjectPan(board: Bool) throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        XCUIDevice.shared.orientation = pad ? .landscapeLeft : .portrait
+        app.launchEnvironment["FEI_NOTES_MODE"] = "local"
+        let kind = board ? "board" : "database"
+        app.launchEnvironment["FEI_QA_HORIZONTAL_SCROLL"] = kind
+        app.launch()
+        let more = app.buttons["fei.library-actions"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 20))
+        more.tap()
+        let names = board ? ["新建画板","New board"] : ["新建数据表","New database"]
+        app.buttons.matching(NSPredicate(format: "label IN %@",names)).firstMatch.tap()
+        let surface = app.descendants(matching: .any)["fei.editor.surface"].firstMatch
+        func metrics() -> [CGFloat] {
+            guard let value = surface.value as? String,value.hasPrefix("horizontal:") else { return [] }
+            return value.dropFirst(11).split(separator: ",").compactMap { Double($0).map { CGFloat($0) } }
+        }
+        func wait(_ message: String,_ condition: @escaping () -> Bool) {
+            let exp = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in condition() },object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [exp],timeout: 10),.completed,message)
+        }
+        wait("Painted object viewport") { metrics().count == 5 }
+        if pad {
+            let focus = app.buttons["fei.ipad.focus"].firstMatch
+            if focus.exists && (focus.label.contains("隐藏") || focus.label.contains("Hide")) { focus.tap() }
+        }
+        let m = metrics()
+        XCTAssertEqual(m.count,5)
+        let origin = surface.coordinate(withNormalizedOffset: .zero)
+        func point(_ x: CGFloat,_ y: CGFloat) -> XCUICoordinate { origin.withOffset(CGVector(dx:x,dy:y)) }
+        if board {
+            let width = surface.frame.width
+            let compactCount: CGFloat = width < 356 ? 6 : 7
+            let x = width < 680 ? (width + 48 - (compactCount * 40 + 4))/2 + 22 : (width - 542)/2 + 71
+            point(x,30).tap()
+        }
+        let y = m[1] + m[3]*0.52
+        let left = point(m[0]+(pad && board ? 22 : 6),y), right = point(m[0]+m[2]*0.7,y)
+        func drag(_ a: XCUICoordinate,_ b: XCUICoordinate) {
+            a.press(forDuration: 0.07,thenDragTo: b,withVelocity: .fast,thenHoldForDuration: 0)
+        }
+        let start = m[4]
+        let initialWidth = surface.frame.width
+        drag(right,left)
+        wait("Leftward touch moves the content") { metrics().last.map { $0 < start-20 } == true }
+        let shifted = try XCTUnwrap(metrics().last)
+        drag(left,right)
+        wait("Leading-side touch returns toward earlier content") { metrics().last.map { $0 > shifted+20 } == true }
+        drag(left,right)
+        XCTAssertEqual(metrics().count,5)
+        if pad {
+            XCTAssertEqual(surface.frame.width,initialWidth,accuracy: 1)
+            XCTAssertFalse(more.isHittable)
+        }
+        shot(kind + "-inside")
+        if pad {
+            if board {
+                // The canvas fills its surface. Leave it using the visible sidebar button.
+                let focus = app.buttons["fei.ipad.focus"].firstMatch
+                XCTAssertTrue(focus.isHittable)
+                focus.tap()
+            } else {
+                // Begin on the shared grid toolbar, clear of both cells and system chrome.
+                XCTAssertGreaterThan(m[1],12)
+                let outside = point(20,m[1]-12)
+                drag(outside,outside.withOffset(CGVector(dx: surface.frame.width*0.6,dy: 0)))
+            }
+        } else {
+            let edge = app.coordinate(withNormalizedOffset: .zero)
+            let bar = try XCTUnwrap(app.navigationBars.allElementsBoundByIndex.first(where: { $0.isHittable }))
+            let y = bar.frame.midY - app.frame.minY
+            drag(edge.withOffset(CGVector(dx: 3,dy: y)),edge.withOffset(CGVector(dx: app.frame.width*0.83,dy: y)))
+        }
+        wait("Outside edge returns to the library or reveals its sidebar") { more.isHittable }
+        shot(kind + "-outside")
+    }
+
     private func checkHorizontalSwipes(kind: String) throws {
         continueAfterFailure = false
         let fixtures = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

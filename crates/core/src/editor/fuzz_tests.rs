@@ -223,6 +223,18 @@ fn step(c: &mut Core, rng: &mut Rng) -> String {
             c.move_blocks(&[a], b, place);
             format!("move_blocks({a:?}, {b:?}, {place:?})")
         }
+        27 if rng.chance(8) => {
+            let base = crate::table::Base::blank_seeded(0, rng.below(1_000_000) as u64 + 1);
+            let original = crate::table::document::encode(&base, None, "QA").unwrap();
+            let mut editor = Core::new(original.clone());
+            let changed = crate::table::document::encode(&base, Some(&original), "Renamed").unwrap();
+            editor.replace_database(changed.clone());
+            assert!(editor.undo());
+            assert_eq!(editor.doc, original);
+            assert!(editor.redo());
+            assert_eq!(editor.doc, changed);
+            "database_replace_undo_redo".into()
+        }
         27 => {
             c.toggle_todos(&c.selected_blocks());
             "toggle_selected_todos".into()

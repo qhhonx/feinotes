@@ -21,6 +21,17 @@ fn entries(db: &Connection) -> Result<BTreeMap<String, Meta>> {
     Ok(entries)
 }
 
+// Older clients can drop the additive database flag during a catalogue edit.
+fn check_shareable_database(db: &Connection, id: &str, meta: &Meta, standalone: bool) -> Result<()> {
+    ensure!(meta.kind != DocKind::Table, "External database files cannot be shared in place");
+    if meta.folder.is_none() && (meta.database || Store::has_database_marker(db, id)?) {
+        ensure!(standalone, "请单独共享数据表 / Share this database separately");
+        let (doc, _, _) = Store::read_sync_body(db, id, false)?;
+        crate::table::document::decode(&doc)?;
+    }
+    Ok(())
+}
+
 fn trash_entries(db: &Connection) -> Result<BTreeMap<String, Trashed>> {
     let mut stmt = db.prepare("SELECT id,meta FROM library_trash")?;
     let mut rows = stmt.query([])?;
@@ -211,6 +222,7 @@ fn prepare_with_access(personal: &Path, id: &str, title: &str, public_link: Opti
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let all = entries(&tx)?;
     let ids = subtree(&all, id)?;
+    for key in &ids { check_shareable_database(&tx, key, &all[key], key == id)?; }
     let root_meta = &all[id];
     ensure!(!root_meta.local(), "External files cannot be shared in place");
     let room = Room { scope: Scope { note: id.into(), owner: None, folder: root_meta.folder.is_some() }, title: title.into() };
@@ -243,7 +255,7 @@ fn prepare_with_access(personal: &Path, id: &str, title: &str, public_link: Opti
         let dest = dest.transaction()?;
         for key in &ids {
             let source = &all[key];
-            let meta = Meta { folder: source.folder.clone(), kind: source.kind, markdown: source.markdown, name: source.name.clone(),
+            let meta = Meta { folder: source.folder.clone(), kind: source.kind, database: source.database, markdown: source.markdown, name: source.name.clone(),
                 parent: if key == id { None } else { source.parent.clone() }, order: source.order, created: source.created,
                 modified: source.modified, ..Default::default() };
             copy_entry((&tx, personal), (&dest, staged), key, &meta)?;
@@ -523,6 +535,7 @@ pub(crate) fn move_into(personal: &Path, room: &Room, selection: &[String], dest
     ensure!(shared.get(destination).is_some_and(|m| m.folder.is_some()), "Destination folder unavailable");
     let mut adding = BTreeSet::new();
     for id in selection { adding.extend(subtree(&all, id)?); }
+    for key in &adding { check_shareable_database(&source, key, &all[key], false)?; }
     ensure!(!adding.contains(destination) && adding.iter().all(|key| !all[key].local() && all[key].share_root.is_none()), "This selection contains a shared or external item");
     dest.execute_batch("CREATE TABLE IF NOT EXISTS owner_imports(id TEXT PRIMARY KEY, revision INTEGER, parent TEXT)")?;
     for key in &adding {
@@ -1097,6 +1110,84 @@ mod tests {
         let request = reader.request()?;
         assert!(request.edits.is_empty() && request.maintenance.is_none());
         drop((owner, reader, store, restored, private)); fs::remove_dir_all(temp)?;
+        Ok(())
+    }
+
+    #[test]
+    fn standalone_database_sharing_preserves_identity_and_enforces_room_access() -> Result<()> {
+        let temp = std::env::temp_dir().join(format!("fei-db-share-{}", uuid::Uuid::new_v4()));
+        Store::initialize_local_sqlite(&temp)?;
+        fs::write(temp.join(".cloud-restore-ready"), format!("{}\n","a".repeat(64)))?;
+        let mut store = Store::open_sqlite_at(temp.clone())?;
+        let folder = store.create_folder("Private", None)?;
+        let base = crate::table::document::reading_list()?;
+        let id = store.create_table_in("阅读清单", &base, Some(&folder))?;
+        connect(&temp)?.execute("UPDATE library_entries SET meta=json_remove(meta,'$.database') WHERE id=?1",[&id])?;
+        assert!(prepare_local(&temp, &folder, "Private".into(), false).is_err());
+        let room = prepare_local(&temp, &id, "阅读清单".into(), false)?;
+        let shared_root = room_root(&temp, &id)?;
+        let mut owner = Journal::open(&shared_root, None)?;
+        let guest = temp.join("guest");
+        Store::initialize_local_sqlite(&guest)?;
+        fs::write(guest.join(".cloud-restore-ready"), format!("{}\n", "b".repeat(64)))?;
+        let mut invitation = room.clone();
+        invitation.scope.owner = Some("synthetic-owner".into());
+        let guest_root = stage(&guest, &invitation, None)?;
+        let mut participant = Journal::open(&guest_root, None)?;
+        let page = |edits, access| Changes { retention: None, uploaded: vec![], edits, token: Some(Bytes(vec![1])),
+            more: false, legacy: false, room_access: Some(access), #[cfg(feature = "devtools")] cursor_replayed: false, upload_quota_exceeded: false };
+        participant.receive(page(owner.request()?.edits, Access::ReadOnly))?;
+        participant.merge(&Default::default())?;
+        let mut guest_store = Store::open_sqlite_at(guest_root.clone())?;
+        let original = guest_store.load_for_edit(&id, false)?;
+        let mut data = crate::table::document::decode(&original)?;
+        assert_eq!(data.tables[0].records.len(), 20);
+        assert_eq!(entries(&connect(&guest_root)?)?.keys().collect::<Vec<_>>(), vec![&id]);
+        assert!(entries(&connect(&guest_root)?)?[&id].database);
+        let title = data.tables[0].field_named("书名").unwrap().id;
+        data.tables[0].records[0].set(title, crate::table::Value::Text("Shared edit".into()));
+        let edited = crate::table::document::encode(&data, Some(&original), "阅读清单")?;
+        assert!(guest_store.save(&id, &edited).is_err());
+        assert!(participant.request()?.edits.is_empty());
+        participant.receive(page(vec![], Access::ReadWrite))?;
+        let mut guest_editor = crate::shared_store::SharedStore::from_shared_store(Store::open_sqlite_at(guest_root.clone())?);
+        guest_editor.load_for_edit(&id, false)?;
+        participant.save(&mut guest_editor, &id, &crate::editor::core::Core::new(edited.clone()))?;
+        let mut owner_editor = crate::shared_store::SharedStore::from_shared_store(Store::open_sqlite_at(shared_root.clone())?);
+        let owner_before = owner_editor.load_for_edit(&id, false)?;
+        let mut owner_data = crate::table::document::decode(&owner_before)?;
+        let author = owner_data.tables[0].field_named("作者").unwrap().id;
+        owner_data.tables[0].records[0].set(author, crate::table::Value::Text("Owner edit".into()));
+        let owner_edit = crate::table::document::encode(&owner_data, Some(&owner_before), "阅读清单")?;
+        owner.save(&mut owner_editor, &id, &crate::editor::core::Core::new(owner_edit))?;
+        owner.receive(page(participant.request()?.edits, Access::Owner))?;
+        owner.merge(&Default::default())?;
+        let received = Store::open_sqlite_at(shared_root)?.load(&id)?;
+        let decoded = crate::table::document::decode(&received)?;
+        assert_eq!(decoded.tables[0].records[0].get(title), &crate::table::Value::Text("Shared edit".into()));
+        assert_eq!(decoded.tables[0].records[0].get(author), &crate::table::Value::Text("Owner edit".into()));
+        participant.receive(page(owner.request()?.edits, Access::ReadWrite))?;
+        participant.merge(&Default::default())?;
+        assert_eq!(guest_store.load_for_edit(&id, false)?, received);
+        participant.receive(page(vec![], Access::ReadOnly))?;
+        assert!(guest_store.save(&id, &original).is_err());
+        assert!(participant.save(&mut guest_editor, &id, &crate::editor::core::Core::new(original.clone())).is_err());
+        participant.receive(page(vec![], Access::ReadWrite))?;
+        fs::write(guest_root.join("shared-note-ended"), b"ended")?;
+        assert!(guest_store.save(&id, &original).is_err());
+        let mut revoked = page(vec![], Access::Revoked);
+        revoked.token = None;
+        participant.receive(revoked)?;
+        assert!(entries(&connect(&guest_root)?)?.is_empty());
+        assert!(participant.save(&mut guest_editor, &id, &crate::editor::core::Core::new(original.clone())).is_err());
+        assert!(store.save(&id, &original).is_err());
+        restore(&temp, &room, || Ok(()))?;
+        assert_eq!(store.load(&id)?, received);
+        let restored = entries(&connect(&temp)?)?;
+        assert_eq!(restored[&id].parent.as_ref(), Some(&folder));
+        assert!(restored[&id].share_root.is_none());
+        drop((owner, participant, store, guest_store, guest_editor, owner_editor));
+        fs::remove_dir_all(temp)?;
         Ok(())
     }
 

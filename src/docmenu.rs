@@ -164,7 +164,7 @@ impl Workspace {
             let items = crate::tree::Tree::new(&self.entries).subtree(&room.scope.note);
             if !room.scope.folder || id == room.scope.note || !items.iter().any(|item| item == id)
                 || !parent.as_ref().is_some_and(|parent| items.contains(parent))
-                || !entry.is_some_and(|e| e.meta.folder.is_none() && e.meta.kind != crate::store::DocKind::Table)
+                || !entry.is_some_and(|e| e.meta.folder.is_none() && !e.meta.database && e.meta.kind != crate::store::DocKind::Table)
                 || !self.sharing_access(cx).is_some_and(shared::Access::can_write)
                 || shared::editing_paused(&self.store, cx) { return None; }
         }
@@ -274,7 +274,11 @@ impl Workspace {
         // the document's text is hidden under an open board
         if self.editor.as_ref().is_some_and(|e| e.read(cx).board_open()) { return; }
         if let Some(ed) = &self.editor {
-            ed.update(cx, |e, cx| e.open_find(replace, window, cx));
+            ed.update(cx, |e, cx| {
+                if e.personal_database {
+                    if !replace { e.database_navigation_tool("find", window, cx); }
+                } else { e.open_find(replace, window, cx); }
+            });
         }
     }
 
@@ -480,7 +484,13 @@ impl Workspace {
         // editor shortcuts; a standalone board file has no Markdown or
         // references either
         let (board, board_file) = self.editor.as_ref().map_or((false, false), |e| { let e = e.read(cx); (e.board_open(), e.board_file) });
+        let database = self.editor.as_ref().is_some_and(|e| e.read(cx).personal_database);
+        let export_database = self.editor.as_ref().is_some_and(|e| {
+            let e = e.read(cx);
+            e.personal_database && !e.database_locked && !e.preview
+        });
         let reading = self.reading();
+        let allow_theme = !database && self.can_set_document_theme(cx);
         let sub = self.doc_sub;
         let hover_sub = |s: Option<DocSub>| {
             cx.listener(move |w: &mut Workspace, hovered: &bool, _, cx| {
@@ -502,9 +512,9 @@ impl Workspace {
         let (pin_id, star_id, mv_id, del_id, dup_id, print_id) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
         let rename = id.clone();
         // 新建子文档 (#357): under a document of the library.
-        let child = !reading && !board_file && self.takes_children(&id);
+        let child = !reading && !board_file && !database && self.takes_children(&id);
         let child_id = id.clone();
-        let marker_setting = self.editor.as_ref().filter(|ed| ed.read(cx).comments_available() && !board);
+        let marker_setting = self.editor.as_ref().filter(|ed| ed.read(cx).comments_available() && !database && !board);
         let menu = Popover::new("doc-menu")
             .menu()
             .min_w(px(MENU_W))
@@ -514,12 +524,12 @@ impl Workspace {
                     w.close_doc_menu(cx);
                 }
             }))
-            .when(!board, |d| d.child(
+            .when(!database && !board, |d| d.child(
                 menu_item("dm-width", "page-width", crate::settings::text("页宽设置"), true, sub == Some(DocSub::Width))
                     .child(self.home.track("doc-menu-width"))
                     .on_hover(hover_sub(Some(DocSub::Width))),
             ))
-            .when(self.can_set_document_theme(cx), |d| d.child(
+            .when(allow_theme, |d| d.child(
                 menu_item("dm-theme", "type", crate::settings::tr("文档主题", "Document theme"), true, sub == Some(DocSub::Theme))
                     .child(self.home.track("doc-menu-theme")).on_hover(hover_sub(Some(DocSub::Theme)))
                     .on_click(cx.listener(|w, _, _, cx| { w.doc_sub = Some(DocSub::Theme); cx.notify(); })),
@@ -632,7 +642,7 @@ impl Workspace {
                 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
                 {
                     let note = id.clone();
-                    show_share.then(|| {
+                    (show_share && (!database || self.personal_row_can_share(&note, cx))).then(|| {
                         menu_item("dm-create-share", "share", if board_file { crate::settings::tr("共享画板", "Share board") } else { crate::settings::tr("共享文档", "Share document") }, false, false)
                             .on_hover(hover_sub(None))
                             .on_click(cx.listener(move |w, _, window, cx| {
@@ -676,14 +686,14 @@ impl Workspace {
                             if let Some(ed) = &w.editor { ed.update(cx, |e, cx| e.set_comment_markers_visible(!visible, window, cx)); }
                         }))
                 }))
-            .child(
+            .when(!database || export_database, |d| d.child(
                 menu_item("dm-download", "export",
-                    if crate::FEI_NOTES { export_title(board_file) } else { crate::settings::text("下载为") },
+                    if database { crate::settings::tr("导出数据表", "Export database") } else if crate::FEI_NOTES { export_title(board_file) } else { crate::settings::text("下载为") },
                     true, sub == Some(DocSub::Download))
                     .child(self.home.track("doc-menu-download"))
                     .on_hover(hover_sub(Some(DocSub::Download))),
-            )
-            .when(!board_file, |d| d.child(
+            ))
+            .when(!database && !board_file, |d| d.child(
                 menu_item("dm-copy-md", "doc-md", crate::settings::text("复制为 Markdown"), false, false)
                     .on_hover(hover_sub(None))
                     .on_click(cx.listener(|w, _, _, cx| {
@@ -762,7 +772,7 @@ impl Workspace {
                     .on_click(cx.listener(move |w, _, _, cx| { if !w.reading() { w.ask_delete(&del_id, cx); } })),
             ))
             // (a board has its own shortcut help, `?`)
-            .when(!board, |d| d.child(divider())
+            .when(!database && !board, |d| d.child(divider())
             .child(
                 menu_item("dm-shortcuts", "keyboard", crate::settings::text("快捷键"), false, false)
                     .on_hover(hover_sub(None))
@@ -792,6 +802,7 @@ impl Workspace {
         };
         // the items and dividers above a submenu's item that aren't shown
         let sub_el = match sub {
+            Some(DocSub::Theme) if !allow_theme => None,
             Some(DocSub::Theme) => self.home.anchor("doc-menu-theme").map(|row| (row.top() - px(PAD), self.document_theme_panel(cx).child(recorder()).into_any_element())),
             Some(DocSub::Width) => self.home.anchor("doc-menu-width").map(|row| (row.top() - px(PAD), self.width_panel(width, cx).child(recorder()).into_any_element())),
             Some(DocSub::Download) => self.home.anchor("doc-menu-download").map(|row| (
@@ -802,8 +813,15 @@ impl Workspace {
                         .menu()
                         .min_w(px(130.))
                         .child(recorder())
-                        .when(crate::printing::SUPPORTED, |d| d.child(sub_item("dm-pdf", if crate::FEI_NOTES { export_format_label(false) } else { "PDF" }).on_click(cx.listener(move |w, _, window, cx| w.export_pdf(&pdf, window, cx)))))
-                        .child(sub_item("dm-md", if crate::FEI_NOTES { export_format_label(true) } else { "Markdown" }).on_click(cx.listener(move |w, _, _, cx| w.open_export_md(&id, cx))))
+                        .when(export_database, |d| d.children([
+                            ("dm-csv", "csv", crate::settings::text("导出为 CSV")),
+                            ("dm-table-md", "md", export_format_label(true)),
+                        ].into_iter().map(|(item, command, title)| sub_item(item, title).on_click(cx.listener(move |w, _, window, cx| {
+                            w.close_doc_menu(cx);
+                            if let Some(ed) = &w.editor { ed.update(cx, |e, cx| e.database_navigation_tool(command, window, cx)); }
+                        })))))
+                        .when(!database && crate::printing::SUPPORTED, |d| d.child(sub_item("dm-pdf", if crate::FEI_NOTES { export_format_label(false) } else { "PDF" }).on_click(cx.listener(move |w, _, window, cx| w.export_pdf(&pdf, window, cx)))))
+                        .when(!database, |d| d.child(sub_item("dm-md", if crate::FEI_NOTES { export_format_label(true) } else { "Markdown" }).on_click(cx.listener(move |w, _, _, cx| w.open_export_md(&id, cx)))))
                         .into_any_element()
                 },
             )),

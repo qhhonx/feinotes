@@ -353,7 +353,7 @@ pub enum View {
 #[derive(Debug)]
 pub enum Confirm {
     /// 删除 (to the 回收站); `batch` for the 批量操作 selection.
-    Delete { ids: Vec<String>, batch: bool },
+    Delete { ids: Vec<String>, batch: bool, references: Vec<String> },
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     DeleteSharedFolder { room: crate::cloud_sync::shared::Room, id: String, title: String },
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -1386,6 +1386,9 @@ impl Workspace {
         let editor = cx.new(|cx| {
             let mut e = Editor::new(doc, modified, width, window, cx);
             e.set_library_root(self.store.document_root(id));
+            if crate::FEI_NOTES && !crate::WEB_LIBRARY && !self.is_shared() && meta.as_ref().is_some_and(|m| !m.local() && m.share_root.is_none()) {
+                e.embedded_store = Some(self.store.clone());
+            }
             e.cat_pinned = pinned && !crate::settings::prefs().hide_outline;
             e.markdown = meta.as_ref().is_some_and(|m| m.markdown);
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -1396,6 +1399,14 @@ impl Workspace {
             }
             e.board_file = meta.as_ref().is_some_and(|m| m.kind == crate::store::DocKind::Board);
             e.table_file = meta.as_ref().is_some_and(|m| m.kind == crate::store::DocKind::Table);
+            e.personal_database |= meta.as_ref().is_some_and(|m| m.database);
+            e.database_locked = crate::WEB_LIBRARY || self.is_shared() || meta.as_ref().is_none_or(|m| m.share_root.is_some());
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+            if self.is_shared() && e.personal_database && crate::cloud_sync::shared::scope(&self.store, cx)
+                .is_some_and(|scope| !scope.folder && scope.note == id) {
+                e.database_locked = false;
+                e.shared_database_room = true;
+            }
             if let Some(m) = &meta {
                 e.created = m.created;
                 e.info = m.info;
@@ -1619,6 +1630,9 @@ impl Workspace {
         let editor = cx.new(|cx| {
             let mut e = Editor::new(draft.seed.clone(), crate::time::now(), Default::default(), window, cx);
             e.set_library_root(self.store.root().to_owned());
+            if crate::FEI_NOTES && !crate::WEB_LIBRARY && !self.is_shared() && !draft.parent.as_ref().is_some_and(|id| self.entries.iter().any(|e| &e.id == id && e.meta.share_root.is_some())) {
+                e.embedded_store = Some(self.store.clone());
+            }
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             { e.cloud_history = !crate::cloud_restore::local_only(); }
             e
@@ -1710,7 +1724,7 @@ impl Workspace {
             }
             return;
         }
-        self.confirm = Some(Confirm::Delete { ids: vec![self.row_of(id)], batch: false });
+        self.prepare_delete(vec![self.row_of(id)], false);
         cx.notify();
     }
 
@@ -2419,7 +2433,12 @@ impl Workspace {
         crate::ipad_notifications::publish(self,cx);
         self.save_task = None;
         // 数据表 write their own files; a cell still being edited goes in first (leaving the page drops its view)
-        if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.commit_tables(cx)); }
+        if let Some(ed) = self.editor.clone() {
+            match ed.update(cx, |e, cx| e.commit_tables(cx)) {
+                Ok(changed) => self.unsaved |= changed,
+                Err(error) => { self.status = SaveStatus::Failed(error.to_string()); self.unsaved = true; cx.notify(); return false; }
+            }
+        }
         crate::table::flush_all(cx);
         // 版本历史 preview: the editor holds an older snapshot, so writing it
         // would overwrite the live document with history.
@@ -3375,6 +3394,7 @@ fn apply_cloud_notes(root: &std::path::Path, notes: &[crate::cloud_sync::NoteCha
                     ws.status = SaveStatus::Saved;
                 }
             }
+            ws.reconcile_database_mode(ws.reading(), cx);
             if let Some(name) = preview {
                 if ws.current.as_ref() == ws.history.as_ref().map(|h| &h.id) { ws.preview_version(&name, window, cx); }
                 else { ws.close_history(cx); }

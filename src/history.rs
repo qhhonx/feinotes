@@ -369,7 +369,13 @@ impl Workspace {
         // a 数据表 writes as it is edited: nothing of the present may be pending when its file is replaced
         let table = self.is_table(&id);
         // a build without 数据表 leaves its file as it is
-        if table { if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.commit_tables(cx)); } crate::table::flush_all(cx); }
+        if table {
+            if let Some(ed) = self.editor.clone() && let Err(error) = ed.update(cx, |e, cx| e.commit_tables(cx)) {
+                self.set_history_error(error.to_string(), cx);
+                return;
+            }
+            crate::table::flush_all(cx);
+        }
         let doc = match self.store.restore_version(&id, &name) {
             Ok(d) => d,
             Err(e) => return self.set_history_error(e.to_string(), cx),

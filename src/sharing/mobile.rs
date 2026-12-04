@@ -282,7 +282,7 @@ impl Workspace {
                     let tree = crate::tree::Tree::new(&w.entries);
                     let subtree = tree.subtree(&item);
                     if w.entries.iter().any(|row| subtree.contains(&row.id) && (row.meta.share_root.is_some()
-                        || row.meta.kind == crate::store::DocKind::Table || row.meta.local())) { return; }
+                        || row.meta.database || row.meta.kind == crate::store::DocKind::Table || row.meta.local())) { return; }
                 }
                 w.apply_mobile_menu_item(&item, folder, &verb, &value, None, window, cx);
             });

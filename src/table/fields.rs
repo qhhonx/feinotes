@@ -282,7 +282,7 @@ fn date_format(o: &FieldOpts, cx: &Context<TableView>) -> Div {
 }
 
 /// 字段类型: the current type; the grouped list opens under it.
-fn type_box(f: &FieldForm, cx: &Context<TableView>) -> Div {
+fn type_box(f: &FieldForm, product: bool, cx: &Context<TableView>) -> Div {
     let open = f.types_open;
     let head = crate::design::Field::new("tb-ff-type").focused(open).cursor_pointer()
         .child(icon(field_glyph(f.ty), 15., Theme::icon()))
@@ -297,7 +297,7 @@ fn type_box(f: &FieldForm, cx: &Context<TableView>) -> Div {
             list = list.child(menu_title(label(g.label())));
             // a file is one table: 关联 and 查找引用 (which reach into another) are not offered, only kept where a file has them
             let other_table = |ty: FieldType| matches!(ty, FieldType::Link | FieldType::Lookup) && ty != f.ty;
-            for (i, ty) in FieldType::ALL.iter().copied().enumerate().filter(|(_, ty)| ty.group() == g && !other_table(*ty)) {
+            for (i, ty) in FieldType::ALL.iter().copied().enumerate().filter(|(_, ty)| ty.group() == g && !other_table(*ty) && !(product && matches!(ty, FieldType::Attachment | FieldType::Note) && *ty != f.ty)) {
                 // 笔记 needs a table that is a file of the library: greyed, with why, in one kept inside a page
                 let no_notes = ty == FieldType::Note && !f.notes_ok && ty != f.ty;
                 let ok = (!f.primary || title_ok(ty)) && !no_notes;
@@ -448,12 +448,12 @@ fn legacy_note() -> Div {
     div().flex_none().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_placeholder()).child(label("这个字段来自有多张数据表的旧文件：它照常显示，设置不能再修改。"))
 }
 
-pub(crate) fn render(_v: &TableView, base: &Base, t: &Table, form: &FieldForm, cx: &Context<TableView>) -> AnyElement {
+pub(crate) fn render(v: &TableView, base: &Base, t: &Table, form: &FieldForm, cx: &Context<TableView>) -> AnyElement {
     let problem = form.problem(base, t, cx);
     let bounds = form.bounds.clone();
     let body = div().id("tb-ff-body").max_h(px(560.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-ff-body")).px(px(PAD)).pb(px(4.)).flex().flex_col().gap(px(crate::design::geo().popover_gap))
         .child(block("标题", text_input(&form.name)))
-        .child(type_box(form, cx))
+        .child(type_box(form, v.state.read(cx).path.as_os_str().is_empty(), cx))
         .children(settings(form, base, t, &problem, cx));
     let ok = problem.is_none();
     crate::design::Popover::new("tb-field-form").occlude().relative().w(px(W)).pt(px(PAD)).flex().flex_col().text_size(px(text_sm()))

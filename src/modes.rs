@@ -157,7 +157,18 @@ impl Workspace {
 
     #[cfg(target_os = "ios")]
     pub(crate) fn set_mode_from_navigation(&mut self, reading: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if reading && let Some(ed) = &self.editor { ed.update(cx, |e, cx| e.finish_mobile_board_edit(window, cx)); }
         self.set_mode_with_focus(reading, false, true, window, cx);
+    }
+
+    /// Metadata may arrive while the same personal table stays on screen.
+    pub(crate) fn reconcile_database_mode(&mut self, reading: bool, cx: &mut Context<Self>) {
+        if self.is_shared() || self.preview.is_some() { return; }
+        let Some(editor) = self.editor.clone() else { return };
+        if !editor.read(cx).personal_database || editor.read(cx).database_reading == reading { return; }
+        // A remote preference must not discard the cell being typed locally.
+        if reading && !self.flush(cx) { return; }
+        editor.update(cx, |e, cx| e.set_read_only(reading, cx));
     }
 
     fn set_mode_with_focus(&mut self, reading: bool, focus_input: bool, show_confirmation: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -172,6 +183,7 @@ impl Workspace {
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]
         if crate::web_shared_route(&id) && !self.web_can_switch_shared_mode(cx) { return; }
         if self.reading() == reading {
+            self.reconcile_database_mode(reading, cx);
             return;
         }
         if self.reading_document(&id) != reading {

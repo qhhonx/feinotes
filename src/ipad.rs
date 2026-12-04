@@ -85,6 +85,11 @@ fn open_editor(cx: &mut App) -> anyhow::Result<()> {
 
     let mut store = SharedStore::open()?;
     #[cfg(feature = "mobile-qa")]
+    if let Ok(title) = std::env::var("FEI_MOBILE_QA_READING_LIST")
+        && !store.list().iter().any(|entry| entry.title == title) {
+        store.create_table_in(&title, &crate::table::document::reading_list()?, None)?;
+    }
+    #[cfg(feature = "mobile-qa")]
     if let Ok(path) = std::env::var("FEI_MOBILE_QA_FIXTURES") {
         let path = std::path::Path::new(&path);
         let samples = path.join("samples");
@@ -109,6 +114,14 @@ fn open_editor(cx: &mut App) -> anyhow::Result<()> {
             let mut xml = std::fs::read_to_string(path)?;
             for &name in QA_ASSETS {
                 xml = xml.replace(&format!("@{name}@"),&crate::store::asset_source_in(store.root(),&assets.join(format!("qa45-{name}"))));
+            }
+            if xml.contains("@qa-linked-reading-list@") {
+                let title = "QA reference source · Reading list";
+                let source = match store.list().into_iter().find(|entry| entry.title == title) {
+                    Some(entry) => entry.id,
+                    None => store.create_table_in(title, &crate::table::document::reading_list()?, None)?,
+                };
+                xml = xml.replace("@qa-linked-reading-list@", &format!("{}{source}", crate::table::DOCUMENT_REF));
             }
             let doc = crate::docxml::parse(&xml)?;
             if !store.list().iter().any(|e| e.title == doc.title.text) { store.create_from(&doc)?; }
@@ -303,6 +316,7 @@ struct NativeHandoffNotice { message: &'static str, retry: Option<&'static str> 
 struct NavigationState {
     #[cfg(feature = "mobile-qa")]
     qa:Option<serde_json::Value>,
+    database:Option<serde_json::Value>,
     browser:Option<serde_json::Value>,
     settings:Option<serde_json::Value>,
     restore_shared_sync:bool,
@@ -323,7 +337,7 @@ struct NavigationState {
     comments_available:bool,
     inline_format:Option<serde_json::Value>,
     composing_text:bool,
-    editor_scope:String, reading:bool, write_allowed:bool, find_active:bool, board_open:bool, table_open:bool, standalone_board_open:bool,
+    editor_scope:String, reading:bool, write_allowed:bool, find_active:bool, embedded_table_source:Option<String>, embedded_table_open:bool, board_open:bool, standalone_board_open:bool,
     listing:Option<NativeListing>,
     information:Option<crate::docinfo::NativeInformation>,
     can_reorder:bool,
@@ -531,7 +545,7 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
         ("objects",tr("内容设置","Content settings")),("find",tr("文档内查找","Find in document")),("comments",tr("批注","Comments")),("export",crate::docmenu::export_format_label(true)),
         ("pdf",crate::docmenu::export_format_label(false)),
         ("delete",tr("删除文档","Delete document")),("delete-child-folder",tr("删除子文件夹","Delete subfolder")),("delete-folder",tr("删除文件夹","Delete folder")),("delete-shared-folder",tr("删除共享文件夹","Delete shared folder")),("import",tr("导入文档","Import documents")),
-        ("new-document",tr("新建文档","New document")),("new-board",tr("新建画板","New board")),("new-markdown",tr("新建 Markdown","New Markdown")),("batch",tr("选择文档","Select documents")),("sort",tr("排序规则","Sort by")),("manual",tr("手动排序","Manual order")),
+        ("new-database",tr("新建数据表","New database")),("new-document",tr("新建文档","New document")),("new-board",tr("新建画板","New board")),("new-markdown",tr("新建 Markdown","New Markdown")),("batch",tr("选择文档","Select documents")),("sort",tr("排序规则","Sort by")),("manual",tr("手动排序","Manual order")),
         ("visited",tr("最近访问时间","Recently opened")),("modified",tr("最近修改时间","Recently modified")),
         ("created",tr("创建时间（最新优先）","Recently created")),("title",tr("标题（升序）","Title ascending")),
         ("save",tr("保存","Save")),("format",tr("编辑和格式","Editing and formatting")),
@@ -544,7 +558,7 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
         ("all-content",tr("包含图片和附件","Include images and attachments")),
         ("trash",tr("回收站","Trash")),("backup",tr("导出整库文件","Export Library File")),
         ("restore-backup",tr("从备份恢复","Restore from backup")),
-        ("reading",tr("阅读模式","Reading mode")),("editing",tr("编辑模式","Editing mode")),
+        ("database-add",tr("添加记录","Add record")),("reading",tr("阅读模式","Reading mode")),("editing",tr("编辑模式","Editing mode")),
         ("bold",tr("粗体","Bold")),("italic",tr("斜体","Italic")),("underline",tr("下划线","Underline")),
         ("strike",tr("删除线","Strikethrough")),("inline-code",tr("行内代码","Inline code")),
         ("text",tr("正文","Text")),("heading1",tr("一级标题","Heading 1")),("heading2",tr("二级标题","Heading 2")),
@@ -581,7 +595,7 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
     let personal_ids: std::collections::HashSet<_> = navigation_entries.iter().map(|entry| entry.id.clone()).collect();
     let personal_by_id: std::collections::HashMap<_,_> = navigation_entries.iter().map(|entry| (entry.id.clone(),entry.meta.parent.clone())).collect();
     let mut restricted_folders = std::collections::HashSet::new();
-    for entry in navigation_entries.iter().filter(|entry| entry.meta.share_root.is_some() || entry.meta.kind == crate::store::DocKind::Table) {
+    for entry in navigation_entries.iter().filter(|entry| entry.meta.share_root.is_some() || entry.meta.database || entry.meta.kind == crate::store::DocKind::Table) {
         let mut parent=entry.meta.parent.as_ref();
         while let Some(id)=parent {
             if !restricted_folders.insert(id.clone()) { break; }
@@ -693,6 +707,8 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
     let block_target = workspace.editor.as_ref().and_then(|ed|ed.read(cx).mobile_block_toolbar_target());
     let document_needs_attention = workspace.has_conflict_banner(cx);
     let mut state = NavigationState {
+        database: workspace.editor.as_ref().map(|e| e.read(cx)).filter(|e| kind == "note" && e.personal_database)
+            .map(crate::ipad_database::projection),
         restore_shared_sync: workspace.sharing.sync_panel_open && matches!(workspace.view,View::Doc | View::Folder),
         shared_sync: matches!(workspace.view, View::Doc | View::Folder).then(||settings::sync_status::shared(workspace,cx)).flatten(),
         document_needs_attention,
@@ -711,7 +727,8 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
         composing_text:workspace.editor.as_ref().is_some_and(|ed|ed.read(cx).composing()),
         browser:crate::ipad_browser::project(workspace,cx),settings:workspace.native_settings(cx),local_history,sharing_title,folder_access:shared_folder,shared_opening,slash_available:workspace.editor.as_ref().is_some_and(|ed|ed.read(cx).mobile_slash_available()),editor_scope:editor_scope(workspace),reading:workspace.reading(),write_allowed:crate::cloud_sync::shared::can_edit_in(workspace.store.root(),cx),find_active:workspace.editor.as_ref().is_some_and(|ed|ed.read(cx).find.is_some()),listing, information:workspace.native_document_information(),can_reorder:workspace.mobile_can_reorder(cx),reorder:workspace.mobile_reorder_request(cx),cloud_history:crate::cloud_sync::history_available(workspace.store.root(),cx),routes,kind:kind.into(),title,labels,items,
         has_code: workspace.editor.as_ref().is_some_and(|ed| ed.read(cx).has_code_blocks()),
-        table_open: kind == "note" && workspace.editor.as_ref().is_some_and(|ed| ed.read(cx).table_block_open()),
+        embedded_table_source: workspace.editor.as_ref().and_then(|e| e.read(cx).open_table_source()).map(str::to_owned),
+        embedded_table_open: kind == "note" && workspace.editor.as_ref().is_some_and(|e| e.read(cx).table_block_open()),
         board_open: kind == "note" && workspace.editor.as_ref().is_some_and(|ed| ed.read(cx).board_open()),
         standalone_board_open: kind == "note" && workspace.editor.as_ref().is_some_and(|ed| {
             let editor = ed.read(cx);
@@ -950,6 +967,42 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                                 };
                                 crate::cloud_sync::fixture_status(workspace.store.root(),phase,cx);
                             }
+                        "database-tool" | "embedded-table-source" | "embedded-table-close" if command.id == workspace.current
+                            && command.scope.as_deref() == Some(editor_scope(workspace).as_str())
+                            && matches!(workspace.view, crate::app::View::Doc) && !workspace.library_switching
+                            && workspace.confirm.is_none() && !workspace.has_conflict_banner(cx) => {
+                            let can_write = !workspace.is_shared() || crate::cloud_sync::shared::can_edit_in(workspace.store.root(), cx);
+                            if let Some(ed) = &workspace.editor {
+                                ed.update(cx, |e, cx| {
+                                    if command.action == "embedded-table-close" { e.close_open_table(window, cx); }
+                                    else if command.action == "embedded-table-source" {
+                                        if let Some(doc) = e.open_table_source().filter(|doc| Some(*doc) == command.value.as_deref() && e.can_open_table_source(doc)) {
+                                            cx.emit(crate::editor::view::EditorEvent::OpenDoc(doc.to_owned()));
+                                        }
+                                    } else if let Some(tool) = &command.value && (can_write || matches!(tool.as_str(), "find" | "csv" | "md" | "copy-md")) { e.database_navigation_tool(tool, window, cx); }
+                                });
+                                cx.notify();
+                            }
+                        }
+                        "database-cell" | "database-row-add" | "database-grid-add" if command.id.is_some() && command.id == workspace.current
+                            && command.scope.as_deref() == Some(editor_scope(workspace).as_str())
+                            && matches!(workspace.view, crate::app::View::Doc)
+                            && (!workspace.is_shared() || crate::cloud_sync::shared::can_edit_in(workspace.store.root(), cx))
+                            && !workspace.reading() && !workspace.library_switching && workspace.confirm.is_none()
+                            && !workspace.has_conflict_banner(cx) => {
+                            let result = match (&workspace.editor, &command.value) {
+                                (Some(editor), Some(value)) => editor.update(cx, |e, cx| {
+                                    if command.action == "database-grid-add" { e.add_visible_database_record(value, window, cx) }
+                                    else if command.action == "database-row-add" { crate::ipad_database::add_record(e, value, window, cx) }
+                                    else { crate::ipad_database::change(e, value, window, cx) }
+                                }),
+                                _ => Err(anyhow::anyhow!("Missing database")),
+                            };
+                            crate::ipad_database::reply(command.value.as_ref(), result.is_ok());
+                            if let Err(error) = result { workspace.show_toast_kind(crate::ui::ToastKind::Error, &error.to_string(), cx); }
+                            cx.notify();
+                        }
+                        "database-cell" => crate::ipad_database::reply(command.value.as_ref(), false),
                         "history-open"=>{
                             if workspace.view == crate::app::View::Doc && id == workspace.current && workspace.history.is_none() && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) {
                                 if let Some(id) = &id {
@@ -1322,7 +1375,9 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                             };
                             if valid_scope && !workspace.library_switching && workspace.confirm.is_none() {
                                 let parent = if workspace.is_shared() || workspace.home.tab==crate::home::HomeTab::Recent { workspace.creation_parent() } else { None };
-                                if command.value.as_deref() == Some("board") {
+                                if command.value.as_deref() == Some("database") {
+                                    if !workspace.is_shared() && workspace.home.tab == crate::home::HomeTab::Recent { workspace.create_table(parent,window,cx); }
+                                } else if command.value.as_deref() == Some("board") {
                                     if workspace.is_shared() || workspace.home.tab == crate::home::HomeTab::Recent { workspace.create_board(parent,window,cx); }
                                 } else { workspace.create_doc(false,parent,window,cx); }
                             }

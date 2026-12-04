@@ -96,7 +96,7 @@ type Thumb = Rc<ThumbContent>;
 fn table_srcs(blocks: &[crate::model::Block], out: &mut Vec<String>) {
     for b in blocks {
         match &b.kind {
-            BlockKind::DataTable(t) => out.push(t.src.clone()),
+            BlockKind::DataTable(t) if !t.src.starts_with(crate::table::document::INLINE) => out.push(t.src.clone()),
             BlockKind::Table(t) => for cell in t.rows.iter().flatten() { table_srcs(&cell.blocks, out) },
             _ => {}
         }
@@ -118,6 +118,35 @@ fn has_subpage_list(blocks: &[crate::model::Block]) -> bool {
         BlockKind::SubPageList => true,
         BlockKind::Table(t) => t.rows.iter().any(|row| row.iter().any(|cell| has_subpage_list(&cell.blocks))),
         _ => has_subpage_list(&b.children),
+    })
+}
+
+const COVER_FIELDS: usize = 5;
+const COVER_RECORDS: usize = 8;
+
+fn cover_table(grid: &[Vec<String>]) -> BlockKind {
+    let cols = grid.first().map_or(0, |header| header.len().min(COVER_FIELDS));
+    let rows = grid.iter().take(COVER_RECORDS + 1).map(|row| (0..cols).map(|c| {
+        let text = row.get(c).map_or("", String::as_str);
+        crate::model::TableCell { blocks: vec![crate::model::Block::text(text)], ..crate::model::TableCell::empty() }
+    }).collect()).collect();
+    BlockKind::Table(crate::model::Table { col_widths: vec![crate::model::Table::DEFAULT_WIDTH * 1.4; cols],
+        header_rows: usize::from(cols > 0), header_col: false, rows, axes: Default::default() })
+}
+
+/// A product database stores schema, rows and cells as separate blocks. Decode
+/// the whole document before applying the thumbnail's ordinary block budget.
+fn database_cover(doc: &crate::model::Document) -> Option<crate::model::Block> {
+    use fdl_core::table;
+    if !table::document::is_database(doc) { return None; }
+    let grid = table::document::decode(doc).ok().and_then(|base| {
+        let (t, v) = table::shown(&base, &table::TableRef::new(""))?;
+        let rows = table::query::run(&base, t, v).records;
+        Some(table::csv::export(&base, t, v, &rows[..rows.len().min(COVER_RECORDS)]))
+    });
+    Some(match grid {
+        Some(grid) => crate::model::Block::new(cover_table(&grid), Default::default()),
+        None => crate::model::Block::text(crate::settings::tr("无法读取此版本的数据表", "Unsupported database version")),
     })
 }
 
@@ -155,13 +184,8 @@ fn thumb_blocks(blocks: &[crate::model::Block], budget: &mut usize, depth: usize
             BlockKind::Raw { tag, .. } => BlockKind::Raw { tag: tag.clone(), xml: String::new() },
             // a 数据表 (a table file's card, or one in a page): its first rows and columns as a table, header first
             BlockKind::DataTable(r) => {
-                let grid = if crate::DATATABLE { fdl_core::table::block_grid(&crate::store::Store::active_dir(), r) } else { vec![] };
-                let (nr, nc) = (grid.len().min(9), grid.first().map_or(0, |h| h.len().min(5)));
-                if nr == 0 || nc == 0 { BlockKind::Table(crate::model::Table { col_widths: vec![], header_rows: 0, header_col: false, rows: vec![], axes: Default::default() }) } else {
-                    let cell = |s: &str| crate::model::TableCell { blocks: vec![crate::model::Block::text(s)], ..crate::model::TableCell::empty() };
-                    let rows = grid.iter().take(nr).map(|row| (0..nc).map(|c| cell(row.get(c).map_or("", |s| s.as_str()))).collect()).collect();
-                    BlockKind::Table(crate::model::Table { col_widths: vec![crate::model::Table::DEFAULT_WIDTH * 1.4; nc], header_rows: 1, header_col: false, rows, axes: Default::default() })
-                }
+                let grid = if crate::DATATABLE || r.src.starts_with(crate::table::document::INLINE) { fdl_core::table::block_grid(&crate::store::Store::active_dir(), r) } else { vec![] };
+                cover_table(&grid)
             }
             kind => kind.clone(),
         };
@@ -1024,6 +1048,9 @@ impl Workspace {
         });
         let mut tables = vec![];
         let loaded = loaded.map(|mut doc| {
+            if crate::FEI_NOTES && let Some(cover) = database_cover(&doc) {
+                return vec![cover];
+            }
             if crate::DATATABLE { table_srcs(&doc.blocks, &mut tables); }
             fn scope(blocks: &mut [crate::model::Block], root: &std::path::Path) {
                 for block in blocks {
@@ -1612,6 +1639,28 @@ impl Workspace {
 }
 
 #[cfg(test)]
+mod cover_tests {
+    #[test]
+    fn database_cards_render_header_and_records_from_the_full_document() {
+        use fdl_core::table;
+        assert!(super::database_cover(&crate::model::Document::default()).is_none());
+        for count in [0, 35] {
+            let base = table::sample::large(count);
+            let doc = table::document::encode(&base, None, "封面").unwrap();
+            let cover = super::database_cover(&doc).unwrap();
+            let crate::model::BlockKind::Table(grid) = cover.kind else { panic!("expected a grid") };
+            assert_eq!((grid.rows.len(), grid.col_widths.len(), grid.header_rows), (1 + count.min(8), 5, 1));
+            assert_eq!(grid.rows[0][0].blocks[0].text.text, "名称");
+            if count > 0 {
+                let t = &base.tables[0];
+                assert_eq!(grid.rows[1][0].blocks[0].text.text,
+                    table::field::display_in(&base, &t.fields[0], t.records[0].get(t.fields[0].id)));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod sort_tests {
     // Not `use super::*`: it would bring in gpui's `test` attribute macro.
     use super::{Home, HomeTab, HomeSort, Order, SortDir, sort_entries};
@@ -1697,6 +1746,20 @@ mod sort_tests {
         assert_eq!(ids(&v), ["b", "a", "c"]);
         sort_entries(&mut v, Order { field: HomeSort::Title, dir: SortDir::Desc, folders_first: false });
         assert_eq!(ids(&v), ["c", "a", "b"]);
+    }
+
+    #[test]
+    fn title_sort_orders_numbers_naturally() {
+        let mut entries = vec![
+            page("ten", "第10章", 1, 1, 1, false),
+            page("two", "第２章", 1, 1, 2, false),
+            page("banana", "banana", 1, 1, 3, false),
+            page("apple", "Apple", 1, 1, 4, false),
+        ];
+        sort_entries(&mut entries, Order { field: HomeSort::Title, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&entries), ["apple", "banana", "two", "ten"]);
+        sort_entries(&mut entries, Order { field: HomeSort::Title, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&entries), ["ten", "two", "banana", "apple"]);
     }
 
     #[test]

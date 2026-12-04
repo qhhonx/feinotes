@@ -1304,7 +1304,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("复制字段/列", "Alanı çoğalt"),
     ("复制视图", "Görünümü çoğalt"),
     ("复选框", "Onay kutusu"),
-    ("多维表格", "Base"),
     ("多选", "Çoklu seçim"),
     ("大于", "Büyüktür"),
     ("大于或等于", "Büyük veya eşit"),

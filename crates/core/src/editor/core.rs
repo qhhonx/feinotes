@@ -771,6 +771,13 @@ impl Core {
                 before: self.undo.back().map(|s| s.sel) })).collect()
     }
 
+    /// Replace a verified standalone database projection as a single editor change.
+    pub fn replace_database(&mut self, doc: Document) {
+        self.checkpoint(EditKind::Other);
+        self.restore(doc);
+        self.dirty = true;
+    }
+
     /// Like the document icon, the theme is independent of typing undo.
     pub fn set_document_theme(&mut self, theme: Option<crate::model::DocumentTheme>) -> bool {
         if self.doc.theme == theme { return false; }
@@ -842,7 +849,7 @@ impl Core {
             doc.for_each_block(|b| {
                 match &b.kind {
                     BlockKind::Image { src, .. } | BlockKind::File(FileBlock { src, .. }) => out.push(src.clone()),
-                    BlockKind::DataTable(t) => out.push(t.src.clone()),
+                    BlockKind::DataTable(t) if !t.src.starts_with(crate::table::document::INLINE) => out.push(t.src.clone()),
                     _ => {}
                 }
                 out.extend(b.text.runs.iter().filter_map(|r| r.marks.inline.as_ref().and_then(Inline::file)).map(|f| f.src.clone()));
@@ -901,6 +908,7 @@ impl Core {
         self.cell_sel = s.cell_sel;
         self.last_edit = None;
         self.dirty = true;
+        self.unhide_selection();
         self.fix_selection();
         true
     }
@@ -918,11 +926,27 @@ impl Core {
         self.cell_sel = s.cell_sel;
         self.last_edit = None;
         self.dirty = true;
+        self.unhide_selection();
         self.fix_selection();
         true
     }
 
     /// Clamp the selection to existing blocks / valid char boundaries.
+    /// A selection put back by undo / redo was taken with the folds of its time, but folds stay
+    /// outside the history (`keep_outside_history`): an end a fold now hides goes, as a caret, to
+    /// the end of the shown block just before it (the fold's own block), as `fix_selection_after_fold`
+    /// does. Left alone, `fix_selection` would send it to the page's first block, out of its table.
+    fn unhide_selection(&mut self) {
+        let us = self.units();
+        let shown = |id: BlockId| us.iter().any(|u| u.id == id);
+        let Some(hidden) = [self.sel.head.block, self.sel.anchor.block].into_iter().find(|&id| !shown(id) && self.block(id).is_some()) else { return };
+        let order = self.block_order(false);
+        let Some(i) = order.iter().position(|&id| id == hidden) else { return };
+        if let Some(&to) = order[..i].iter().rev().find(|&&id| shown(id)) {
+            self.sel = Selection::caret(Pos::new(to, self.len_of(to)));
+        }
+    }
+
     pub fn fix_selection(&mut self) {
         let us = self.units();
         let fix = |core: &Core, p: Pos| -> Pos {
@@ -947,6 +971,11 @@ impl Core {
             }
             Some(scope)
         });
+        // A restored text selection may cross a table boundary when its blocks have moved.
+        let scope = |id: BlockId| us.iter().find(|u| u.id == id).map(|u| u.scope);
+        if self.cell_sel.is_none() && scope(self.sel.anchor.block) != scope(self.sel.head.block) {
+            self.sel = Selection::caret(self.sel.head);
+        }
     }
 
     // ---- primitive mutations (no checkpoint)
@@ -4446,6 +4475,31 @@ mod tests {
     }
 
     #[test]
+    fn undo_into_a_folded_block_puts_the_caret_on_the_fold() {
+        // fuzz seed 1470: a selection inside a cell taken before an edit; the block holding one end
+        // folded after it; undo put that end back in the hidden block (folds stay outside the
+        // history), out of the cell's units, so the selection crossed the table's edge
+        let mut c = doc("<title>T</title><p>top</p><table><tbody><tr><td><p>A<p>B</p></p><p>C</p></td></tr></tbody></table>");
+        let (a, b, cc) = (id(&c, 2), id(&c, 3), id(&c, 4));
+        c.sel = Selection { anchor: Pos::new(b, 0), head: Pos::new(cc, 1) };
+        c.insert_text("x");
+        c.toggle_fold(a);
+        assert!(c.undo());
+        assert_eq!(c.sel, Selection::caret(Pos::new(a, 1)), "the caret on the folded block, not in what it hides");
+        let us = c.units();
+        assert!(us.iter().any(|u| u.id == a && u.scope.is_some()), "still in the cell");
+        assert!(c.redo());
+        assert_eq!(c.sel, Selection::caret(Pos::new(a, 1)));
+        // with nothing hidden the selection comes back as it was
+        let mut c = doc("<title>T</title><p>top</p><table><tbody><tr><td><p>A<p>B</p></p><p>C</p></td></tr></tbody></table>");
+        let (b, cc) = (id(&c, 3), id(&c, 4));
+        c.sel = Selection { anchor: Pos::new(b, 0), head: Pos::new(cc, 1) };
+        c.insert_text("x");
+        assert!(c.undo());
+        assert_eq!(c.sel, Selection { anchor: Pos::new(b, 0), head: Pos::new(cc, 1) });
+    }
+
+    #[test]
     fn backspace_at_body_start_stays_in_body() {
         // Text, empty or not, never goes into the title, and no undo step is spent.
         for body in ["abc", ""] {
@@ -4515,6 +4569,24 @@ mod tests {
         assert_ne!(t, b);
         assert_eq!(c.trailing_line(), t);
         assert!(xml(&c).ends_with("</pre>\n<p></p>\n"), "{}", xml(&c));
+    }
+
+    #[test]
+    fn restored_text_selection_stays_in_its_table_scope() {
+        let mut c = doc("<title>T</title><p>ab</p><table><tr><td><p>xy</p></td><td><p>zw</p></td></tr></table>");
+        let units = c.units();
+        let (body, first) = (units[1].id, units[2].id);
+        assert_ne!(units[1].scope, units[2].scope);
+        for (anchor, head) in [(body, first), (first, body)] {
+            let head = Pos::new(head, 1);
+            c.sel = Selection { anchor: Pos::new(anchor, 1), head };
+            c.fix_selection();
+            assert_eq!(c.sel, Selection::caret(head));
+        }
+        let inside_cell = Selection { anchor: Pos::new(first, 0), head: Pos::new(first, 2) };
+        c.sel = inside_cell;
+        c.fix_selection();
+        assert_eq!(c.sel, inside_cell);
     }
 
     #[test]

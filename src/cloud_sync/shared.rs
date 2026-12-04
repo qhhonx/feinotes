@@ -1424,6 +1424,38 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Creates the isolated reading-list libraries for mobile sharing UI tests"]
+    fn prepare_mobile_database_sharing_fixture() -> Result<()> {
+        prepare_mobile_sharing_fixture()?;
+        let output = PathBuf::from(std::env::var("FEI_NOTES_SHARE_FIXTURE_ROOT")?);
+        let personal = output.join("personal");
+        let owner = output.join("owner");
+        let base = crate::table::document::reading_list()?;
+        let mut rooms = vec![];
+        for (title, access) in [("Reading list viewer", Access::ReadOnly), ("Reading list editor", Access::ReadWrite)] {
+            let mut sample = base.clone();
+            let mut second_view = sample.tables[0].views[0].clone();
+            second_view.id = sample.new_id();
+            second_view.name = "Second grid".into();
+            sample.tables[0].views.push(second_view);
+            let doc = crate::table::document::encode(&sample, None, title)?;
+            let scope = Scope { note: uuid::Uuid::new_v4().to_string(), owner: None, folder: false };
+            let room = Room { scope, title: title.into() };
+            let owner_root = stage(&owner, &room, Some((&doc, "")))?;
+            let source = Journal::open(&owner_root, None)?;
+            let guest = Room { scope: Scope { owner: Some("synthetic-owner".into()), ..room.scope }, title: room.title };
+            let root = stage(&personal, &guest, None)?;
+            let mut receiver = Journal::open(&root, None)?;
+            receiver.receive(Changes { retention: None, uploaded: vec![], edits: source.request()?.edits, token: Some(Bytes(vec![1])),
+                more: false, legacy: false, room_access: Some(access), #[cfg(feature = "devtools")] cursor_replayed: false, upload_quota_exceeded: false })?;
+            receiver.merge(&Default::default())?;
+            rooms.push(guest);
+        }
+        fs::write(output.join("database-rooms.json"), serde_json::to_vec(&rooms)?)?;
+        Ok(())
+    }
+
+    #[test]
     fn shared_library_claim_precedes_opening_its_database() -> Result<()> {
         let temp = Fixture(std::env::temp_dir().join(format!("quiet-share-lock-{}", uuid::Uuid::new_v4())));
         fs::create_dir_all(&temp.0)?;

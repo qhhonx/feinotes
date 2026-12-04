@@ -657,7 +657,7 @@ final class EditorHost: FeiRouteController {
         return .docked
     }
     private var shouldOverlapChrome: Bool {
-        toolbarState?.editorOverlapsChrome == true && !findImmersive
+        toolbarState?.editorOverlapsChrome == true && toolbarState?.database == nil && !findImmersive
     }
     private var shouldExtendTop: Bool {
         shouldOverlapChrome || (findImmersive && toolbarState?.document_needs_attention != true)
@@ -788,6 +788,10 @@ final class EditorHost: FeiRouteController {
         guard renderView.bounds.insetBy(dx: -2, dy: -2).contains(point) else { return nil }
         let target = renderView.convert(point, to: presenter)
         return CGRect(x: target.x - 2, y: target.y - 8, width: 4, height: 16)
+    }
+
+    func ownsHorizontalDrag(_ touch: UITouch) -> Bool {
+        editorView?.ownsHorizontalDrag(touch) == true
     }
 
     var inlineNavigationFormatMode: FeiNavigationState.InlineFormat.Mode? {
@@ -1129,6 +1133,13 @@ private final class EditorFrameView: UIView, UIGestureRecognizerDelegate {
     private weak var guardedNavigation: UINavigationController?
     private var horizontalScrollGuard: FeiHorizontalScrollGuard?
 
+    func ownsHorizontalDrag(_ touch: UITouch) -> Bool {
+        guard !isHidden, let canvas = controller.viewIfLoaded, let touched = touch.view,
+              touched === canvas || touched.isDescendant(of: canvas) else { return false }
+        let p = touch.location(in: canvas)
+        return fei_ios_horizontal_scroll_at(Float(p.x), Float(p.y))
+    }
+
     func bindHorizontalScrollGuard(to navigation: UINavigationController?) {
         guard guardedNavigation !== navigation else { return }
         if let previous = horizontalScrollGuard { previous.view?.removeGestureRecognizer(previous) }
@@ -1276,6 +1287,8 @@ private final class EditorFrameView: UIView, UIGestureRecognizerDelegate {
         switch ProcessInfo.processInfo.environment["FEI_QA_HORIZONTAL_SCROLL"] {
         case "table": return 0
         case "code": return 1
+        case "database": return 2
+        case "board": return 3
         default: return nil
         }
     }()
@@ -1353,11 +1366,7 @@ private final class FeiHorizontalScrollGuard: UIGestureRecognizer, UIGestureReco
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard let editor, !editor.isHidden,
-              let touched = touch.view, touched === editor.controller.view || touched.isDescendant(of: editor.controller.view)
-        else { return false }
-        let p = touch.location(in: editor.controller.view)
-        return fei_ios_horizontal_scroll_at(Float(p.x), Float(p.y))
+        editor?.ownsHorizontalDrag(touch) == true
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { state = .recognized }

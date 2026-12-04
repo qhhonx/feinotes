@@ -2,7 +2,7 @@
 //! no panel, border or shadow, straight on the window surface (only the note
 //! floats). 30pt rows 1pt apart (`ROW_GAP`), selection pill radius 9.
 
-use crate::app::{Confirm, RowMenu, View, Workspace};
+use crate::app::{RowMenu, View, Workspace};
 use crate::settings::display_title;
 use crate::store::Entry;
 use crate::theme::{self, Theme};
@@ -824,7 +824,7 @@ impl Workspace {
         let _ = window;
         let ids = self.checked();
         if !ids.is_empty() {
-            self.confirm = Some(Confirm::Delete { ids, batch: true });
+            self.prepare_delete(ids, true);
             self.row_menu = None;
             cx.notify();
         }

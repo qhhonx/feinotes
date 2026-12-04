@@ -285,7 +285,7 @@ impl Writer<'_> {
             BlockKind::DataTable(_table) => {
                 let grid: Vec<Vec<String>> = match self.images {
                     #[cfg(not(target_family = "wasm"))]
-                    Images::Library(root) if crate::DATATABLE => fdl_core::table::block_grid(root, _table),
+                    Images::Library(root) if crate::DATATABLE || _table.src.starts_with(crate::table::document::INLINE) => fdl_core::table::block_grid(root, _table),
                     _ => vec![],
                 };
                 if !grid.is_empty() {

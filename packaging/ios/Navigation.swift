@@ -72,11 +72,14 @@ struct FeiNavigationState: Decodable, Equatable, Sendable {
     struct BlockRange: Decodable, Equatable, Sendable { let count: Int; let up: Bool; let down: Bool }
     let block_range: BlockRange?
     let find_active:Bool
+    let database: FeiDatabase?
     let comments_available:Bool
+    let embedded_table_source:String?
+    var canShareOpenObject: Bool { database == nil || shared_session || items.first(where: { $0.id == current })?.menu_shareable == true }
+    var databaseActionsAvailable: Bool { kind == "note" && !document_needs_attention && !busy && !conflict_review && (embedded_table_open || database?.views.isEmpty == false) }
+    let embedded_table_open:Bool
     let board_open:Bool
-    let table_open:Bool?
-    var embeddedDatabaseOpen: Bool { table_open == true }
-    var objectWorkspaceOpen: Bool { board_open || embeddedDatabaseOpen }
+    var objectWorkspaceOpen: Bool { board_open || embedded_table_open || database != nil }
     let standalone_board_open:Bool
     struct Route: Decodable, Equatable, Sendable {
         let key: String
@@ -236,7 +239,6 @@ final class FeiDocumentNavigationBar: UINavigationBar {
     }
 }
 
-@MainActor
 class FeiRouteController: UIViewController {
     override var canBecomeFirstResponder: Bool { routeKey.hasPrefix("note:") }
     override var keyCommands: [UIKeyCommand]? {
@@ -268,9 +270,10 @@ class FeiRouteController: UIViewController {
     var isWorkspaceBrowser = false
     var routeKey = "notes"
     var frozenContent: UIView?
+    var databaseController: FeiDatabaseController?
     var notesList: FeiNotesListController?
     var settingsList: FeiSettingsController?
-    struct BarIdentity: Equatable { let kind:String; let scope:String; let shared:Bool; let editing:Bool; let reading:Bool; let writeAllowed:Bool; let typing:Bool; let blockSelected:Bool; let blockRange:FeiNavigationState.BlockRange?; let expanded:Bool; let compactTools:Bool; let topTools:Bool; let toolIDs:[String]; let inlineFormat:FeiNavigationState.InlineFormat.Mode?; let composing:Bool; let comments:Bool; let board:Bool; let database:Bool; let collaborators:[String]; let appearance:String; let theme:FeiMobileTheme?; let labels:[String:String] }
+    struct BarIdentity: Equatable { let kind:String; let scope:String; let shared:Bool; let editing:Bool; let reading:Bool; let writeAllowed:Bool; let typing:Bool; let blockSelected:Bool; let blockRange:FeiNavigationState.BlockRange?; let expanded:Bool; let compactTools:Bool; let topTools:Bool; let toolIDs:[String]; let inlineFormat:FeiNavigationState.InlineFormat.Mode?; let composing:Bool; let comments:Bool; let board:Bool; let embeddedTable:Bool; let embeddedSource:String?; let canShare:Bool; let databaseScope:String?; let databaseModeAllowed:Bool; let databaseActionsAvailable:Bool; let collaborators:[String]; let appearance:String; let theme:FeiMobileTheme?; let labels:[String:String] }
     var barIdentity: BarIdentity?
     var overlapsChrome = false
     var chromeTheme: FeiMobileTheme?
@@ -279,7 +282,7 @@ class FeiRouteController: UIViewController {
     private let openingMessage = UILabel()
     private let openingRetry = UIButton(type: .system)
     private let openingBack = UIButton(type: .system)
-    var hasNativeContent: Bool { settingsList?.view.isHidden == false || notesList?.view.isHidden == false || sharedOpening?.isHidden == false }
+    var hasNativeContent: Bool { databaseController != nil || settingsList?.view.isHidden == false || notesList?.view.isHidden == false || sharedOpening?.isHidden == false }
 
     @discardableResult
     func configureNavigationTitleMode() -> Bool {
@@ -795,22 +798,22 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         guard let state,!state.busy,state.confirmation == nil,pendingCreation == nil else { return false }
         return showsComposeShortcut(inBrowser: inBrowser)
     }
-    func composeNote(board: Bool = false,inBrowser: Bool? = nil) {
+    func composeNote(board: Bool = false,database: Bool = false,inBrowser: Bool? = nil) {
         let browser = inBrowser ?? hasPadWorkspace
         guard allowsCompose(inBrowser: browser),!applying,host?.navigationController?.transitionCoordinator == nil,let state else { return }
         requestComposition(browser ? "browse-compose" : "compose",state: state,
-            scope: browser ? state.browser?.listing.scope : state.listing?.scope,board: board)
+            scope: browser ? state.browser?.listing.scope : state.listing?.scope,board: board,database: database)
     }
     func composeFromEditor() {
         guard let state,state.kind == "note",state.current != nil,state.can_create,!state.busy,!state.conflict_review,
               state.confirmation == nil,pendingCreation == nil,!applying,host?.navigationController?.transitionCoordinator == nil else { return }
         requestComposition("editor-compose",state: state,scope: state.editor_scope)
     }
-    private func requestComposition(_ action: String,state: FeiNavigationState,scope: String?,board: Bool = false) {
+    private func requestComposition(_ action: String,state: FeiNavigationState,scope: String?,board: Bool = false,database: Bool = false) {
         guard let scope else { return }
         createSerial = max(createSerial,state.revision)+1
         pendingCreation = createSerial
-        send(action,value: board ? "board" : nil,id: state.current,serial: createSerial,scope: scope)
+        send(action,value: database ? "database" : board ? "board" : nil,id: state.current,serial: createSerial,scope: scope)
     }
     private weak var sharedSync: FeiSharedSyncController?
     private var sharedSyncScope: String?
@@ -956,6 +959,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             top.updateSettings(settings,busy: next.busy,coordinator: self)
             top.updateListing(listing,labels: next.labels,busy: next.busy,coordinator: self)
             top.updateSharedOpening(next, coordinator: self)
+            top.updateDatabase(next, coordinator: self)
             top.applyTheme(palette)
             host.attachEditor(to: top)
         }
@@ -1361,13 +1365,28 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
     }
 
     func refreshLayoutControls() {
-        guard let controller = host?.navigationController?.topViewController as? FeiRouteController else { return }
+        guard state?.database == nil, let controller = host?.navigationController?.topViewController as? FeiRouteController else { return }
         let expanded = usesExpandedListControls(in: controller)
         let topTools = host?.navigationEditorTools.isEmpty == false
         let compactTools = host?.editorToolsPresentation == .compact
         if expanded != buttonsExpanded || controller.barIdentity?.topTools != topTools || controller.barIdentity?.compactTools != compactTools {
             updateButtons()
         }
+    }
+
+    private func modeButton(_ state: FeiNavigationState,id: String) -> UIBarButtonItem {
+        let editIcon = UIImage(systemName: "highlighter") ?? UIImage(systemName: "pencil")
+        let readIcon = UIImage(systemName: "book")
+        let nextMode = state.reading ? "editing" : "reading"
+        let scope = state.editor_scope
+        let mode = UIBarButtonItem(image: state.reading ? readIcon : editIcon,primaryAction: UIAction { [weak self] _ in
+            self?.send(nextMode,id: id,scope: scope)
+        })
+        mode.accessibilityLabel = label(state.reading ? "reading" : "editing")
+        mode.accessibilityHint = localized("切换阅读和编辑模式", "Switch between reading and editing")
+        mode.accessibilityIdentifier = "fei.note-mode"
+        if #available(iOS 26.0,*) { mode.sharesBackground = false }
+        return mode
     }
 
     private func updateButtons() {
@@ -1397,11 +1416,15 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             }
             if state.kind == "note",state.current == nil { controller.navigationItem.rightBarButtonItems?.filter { ["fei.more","fei.share"].contains($0.accessibilityIdentifier ?? "") }.forEach { $0.isEnabled = false } }
             if state.kind == "trash" { controller.navigationItem.rightBarButtonItem?.isEnabled = !state.busy && state.items.contains(where: { $0.trashed }) }
-            let embeddedBoard = state.board_open && !state.standalone_board_open
-            let hidesBack = state.busy || state.embeddedDatabaseOpen || embeddedBoard || hasPadWorkspace && state.standalone_board_open || state.kind == "history-preview"
+            let embeddedContent = state.embedded_table_open || state.board_open && !state.standalone_board_open
+            let hidesBack = state.busy || embeddedContent || hasPadWorkspace && state.standalone_board_open || state.kind == "history-preview"
             if controller.navigationItem.hidesBackButton != hidesBack { controller.navigationItem.hidesBackButton = hidesBack }
-            host?.navigationController?.interactivePopGestureRecognizer?.isEnabled = !hidesBack && state.listing?.selection == nil
-            if embeddedBoard || state.embeddedDatabaseOpen { controller.navigationItem.leftBarButtonItems = nil }
+            let allowsBackGesture = !hidesBack && state.listing?.selection == nil
+            host?.navigationController?.interactivePopGestureRecognizer?.isEnabled = allowsBackGesture
+            if #available(iOS 26.0,*) {
+                host?.navigationController?.interactiveContentPopGestureRecognizer?.isEnabled = allowsBackGesture
+            }
+            if embeddedContent { controller.navigationItem.leftBarButtonItems = nil }
             else if let workspace = host?.padWorkspace { workspace.configureDetailButtons(controller,state: state) }
             else if state.standalone_board_open,controller.navigationController?.viewControllers.first === controller {
                 controller.navigationItem.leftBarButtonItems = [boardBackButton()]
@@ -1426,7 +1449,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             controller.navigationItem.scrollEdgeAppearance = appearance
             controller.navigationItem.compactAppearance = appearance
         }
-        let navigationTitle = state.kind == "note" || hasPadWorkspace && ["notes","folder"].contains(state.kind) ? "" : state.routes.last?.title ?? state.title
+        let navigationTitle = state.database != nil ? state.title : state.kind == "note" || hasPadWorkspace && ["notes","folder"].contains(state.kind) ? "" : state.routes.last?.title ?? state.title
         if controller.navigationItem.title != navigationTitle { controller.navigationItem.title = navigationTitle }
         host?.navigationController?.navigationBar.accessibilityIdentifier = state.kind == "note" ? state.title : state.routes.last?.title
         let expanded = usesExpandedListControls(in: controller)
@@ -1436,7 +1459,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         // Keep bar items stable when only note state changes.
         let typing = host?.editorHasKeyboardFocus == true
         let shared = state.kind == "note" ? state.document_shared : state.shared_session
-        let identity = FeiRouteController.BarIdentity(kind: state.kind,scope: state.editor_scope,shared: shared,editing: state.kind == "note" && state.can_edit,reading: state.reading,writeAllowed: state.write_allowed,typing: state.kind == "note" && typing,blockSelected: state.block_selected,blockRange: state.block_range,expanded: expanded,compactTools: host?.editorToolsPresentation == .compact,topTools: host?.navigationEditorTools.isEmpty == false,toolIDs: host?.navigationEditorTools.map { ($0.accessibilityIdentifier ?? "") + String(describing:ObjectIdentifier($0)) } ?? [],inlineFormat: host?.inlineNavigationFormatMode,composing: state.can_create,comments: state.comments_available,board: state.board_open,database: state.embeddedDatabaseOpen,collaborators: state.editing_collaborators,appearance: state.appearance,theme: state.theme,labels: state.labels)
+        let identity = FeiRouteController.BarIdentity(kind: state.kind,scope: state.editor_scope,shared: shared,editing: state.kind == "note" && state.can_edit,reading: state.reading,writeAllowed: state.write_allowed,typing: state.kind == "note" && typing,blockSelected: state.block_selected,blockRange: state.block_range,expanded: expanded,compactTools: host?.editorToolsPresentation == .compact,topTools: host?.navigationEditorTools.isEmpty == false,toolIDs: host?.navigationEditorTools.map { ($0.accessibilityIdentifier ?? "") + String(describing:ObjectIdentifier($0)) } ?? [],inlineFormat: host?.inlineNavigationFormatMode,composing: state.can_create,comments: state.comments_available,board: state.board_open,embeddedTable: state.embedded_table_open,embeddedSource: state.embedded_table_source,canShare: state.canShareOpenObject,databaseScope: state.database == nil ? nil : state.editor_scope,databaseModeAllowed: state.database?.modeAllowed == true,databaseActionsAvailable: state.databaseActionsAvailable,collaborators: state.editing_collaborators,appearance: state.appearance,theme: state.theme,labels: state.labels)
         if let overview = shareOverview {
             if shareOverviewScope == state.editor_scope && state.kind == "note" && (!state.board_open || state.standalone_board_open) {
                 overview.updateNames(state.editing_collaborators)
@@ -1474,19 +1497,28 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         buttonsExpanded = expanded
         buttonsLabels = state.labels
         controller.navigationItem.rightBarButtonItems = nil
-        if state.embeddedDatabaseOpen {
-            let done = UIBarButtonItem(title: state.labels["done"],style: .done,target: self,action: #selector(closeDatabase))
-            done.accessibilityIdentifier = "fei.database.done"
-            controller.navigationItem.rightBarButtonItems = [done]
-            return
-        }
         controller.navigationItem.titleView = nil
-        if state.board_open && !state.standalone_board_open {
-            let done = UIBarButtonItem(title: state.labels["done"],style: .done,target: self,action: #selector(closeBoard))
-            done.tintColor = (state.theme ?? .system).accentColor
-            done.accessibilityIdentifier = "fei.board.done"
-            let comments = state.comments_available ? commentsItem(id: "fei.board.comments",state: state) : nil
-            controller.navigationItem.rightBarButtonItems = [done] + (comments.map { [$0] } ?? [])
+        if state.embedded_table_open || state.board_open && !state.standalone_board_open {
+            let table = state.embedded_table_open
+            let done = UIBarButtonItem(title: label("done"),style: .done,target: nil,action: nil)
+            done.primaryAction = UIAction(title: label("done")) { [weak self] _ in
+                if table { self?.send("embedded-table-close",id: state.current,scope: state.editor_scope) }
+                else { self?.send("toolbar-command",value: "board-close",id: state.current,scope: state.editor_scope) }
+            }
+            done.tintColor = theme.accentColor
+            done.accessibilityIdentifier = table ? "fei.database.done" : "fei.board.done"
+            let comments = state.comments_available ? commentsItem(id: table ? "fei.database.comments" : "fei.board.comments",state: state) : nil
+            var items = [done] + (comments.map { [$0] } ?? [])
+            if table, state.databaseActionsAvailable, let source = state.embedded_table_source {
+                let title = localized("打开来源表","Open source database")
+                let open = UIBarButtonItem(image: UIImage(systemName: "arrow.up.right.square"),primaryAction: UIAction(title: title) { [weak self] _ in
+                    self?.send("embedded-table-source",value: source,id: state.current,scope: state.editor_scope)
+                })
+                open.accessibilityLabel = title
+                open.accessibilityIdentifier = "fei.database.source"
+                items.append(open)
+            }
+            controller.navigationItem.rightBarButtonItems = items
         } else if state.kind == "note" {
             let more = FeiMarkedBarItem(image: UIImage(systemName: "ellipsis"),primaryAction: nil,menu: deferredActions(note: true))
             more.accessibilityLabel = state.labels["note-more"]
@@ -1502,25 +1534,15 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
                 share.accessibilityValue = "\(state.editing_collaborators.count) \(label("online-collaborators"))"
             }
             shareOverview?.popoverPresentationController?.sourceItem = share
-            var items: [UIBarButtonItem] = [more,share]
+            var items: [UIBarButtonItem] = [more]
+            if state.canShareOpenObject { items.append(share) }
             if state.comments_available { items.append(commentsItem(id: "fei.note.comments",state: state)) }
             let documentActionCount = items.count
-            if !state.board_open { items += host?.navigationEditorTools.reversed() ?? [].reversed() }
-            if !state.board_open,state.write_allowed,let id = state.current {
-                let editIcon = UIImage(systemName: "highlighter") ?? UIImage(systemName: "pencil")
-                let readIcon = UIImage(systemName: "book")
-                let nextMode = state.reading ? "editing" : "reading"
-                let scope = state.editor_scope
-                let mode = UIBarButtonItem(image: state.reading ? readIcon : editIcon,primaryAction: UIAction { [weak self] _ in
-                    self?.send(nextMode,id: id,scope: scope)
-                })
-                mode.accessibilityLabel = label(state.reading ? "reading" : "editing")
-                mode.accessibilityHint = localized("切换阅读和编辑模式", "Switch between reading and editing")
-                mode.accessibilityIdentifier = "fei.note-mode"
-                if #available(iOS 26.0,*) { mode.sharesBackground = false }
-                items.insert(mode,at: documentActionCount)
+            if !state.board_open && state.database == nil { items += host?.navigationEditorTools.reversed() ?? [].reversed() }
+            if state.write_allowed, state.database == nil || state.database?.modeAllowed == true && !state.document_needs_attention, let id = state.current {
+                items.insert(modeButton(state,id: id),at: documentActionCount)
             }
-            if !state.board_open && state.can_edit && typing {
+            if state.database == nil && !state.board_open && state.can_edit && typing {
                 let theme = state.theme ?? .system
                 let check = UIImage(systemName: "checkmark")
                 let done: UIBarButtonItem
@@ -1535,7 +1557,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
                 done.accessibilityLabel = state.labels["end-typing"]
                 done.accessibilityIdentifier = "fei.edit.done"; items.insert(done,at: 0)
             }
-            if !state.board_open && state.can_edit && host?.editorToolsPresentation != .compact {
+            if !state.objectWorkspaceOpen && state.can_edit && host?.editorToolsPresentation != .compact {
                 let undo = UIBarButtonItem(image: UIImage(systemName: "arrow.uturn.backward"),style: .plain,target: self,action: #selector(undoNote))
                 undo.accessibilityIdentifier = "fei.edit.undo"; undo.accessibilityLabel = state.labels["undo"]
                 if #available(iOS 26.0,*) { undo.sharesBackground = false }
@@ -1665,7 +1687,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             }
         }
         if ["compose","browse-compose","editor-compose","new","new-document","new-markdown"].contains(action) {
-            focusAfterTransition = value != "board"
+            focusAfterTransition = value != "board" && value != "database"
         }
         var command: [String: Any] = ["action": action]
         if let scope { command["scope"] = scope }
@@ -1719,10 +1741,6 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         return standaloneBoardBackItem
     }
 
-    @objc private func closeDatabase() {
-        guard let state,state.embeddedDatabaseOpen else { return }
-        send("toolbar-command",value: "database-close",id: state.current,scope: state.editor_scope)
-    }
     @objc private func closeBoard() {
         guard let state,state.board_open else { return }
         send("toolbar-command",value: "board-close",id: state.current,scope: state.editor_scope)
@@ -1919,6 +1937,9 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             ]
             if browser ? state.browser?.can_create == true : state.can_create {
                 create.append(menuAction("new-board","scribble.variable") { [weak self] in self?.composeNote(board: true,inBrowser: browser) })
+                if !state.shared_session && !isInsideSharedFolder(browser: browser) {
+                    create.append(menuAction("new-database","tablecells") { [weak self] in self?.composeNote(database: true,inBrowser: browser) })
+                }
             }
             create.append(menuAction("new-folder","folder.badge.plus") { [weak self] in
                 if browser { self?.createSidebarFolder() } else { self?.newFolder() }
@@ -1973,13 +1994,14 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         guard let state,let id = state.current else { return UIMenu() }
         let standaloneShare = state.shared_session && !state.folder_access
         let item = state.items.first(where: { $0.id == id })
+        let canOrganize = state.database.map { $0.writable && !state.shared_session && !state.document_needs_attention } ?? state.can_edit
         var organization: [UIMenuElement] = []
-        if standaloneShare || state.write_allowed {
+        if standaloneShare || state.write_allowed && (state.database == nil || state.database?.modeAllowed == true && !state.shared_session) {
             organization.append(menuAction(standaloneShare ? "copy-shared-to-personal" : "duplicate","doc.on.doc") { [weak self] in
                 self?.send(standaloneShare ? "shared-copy" : "duplicate",id: id,scope: standaloneShare ? state.editor_scope : nil)
             })
         }
-        if !standaloneShare && state.can_edit {
+        if !standaloneShare && canOrganize {
             organization.append(menuAction("move","folder") { [weak self] in self?.showMove(id) })
         }
         if let item {
@@ -1989,17 +2011,19 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
                 menuAction(item.starred ? "unstar" : "star","star") { [weak self] in self?.send(standaloneShare ? "shared-star" : "star",id: id,scope: scope) }
             ]
         }
-        if state.can_edit {
+        if canOrganize {
             organization.append(menuAction("rename","pencil") { [weak self] in self?.rename(id: id,title: self?.state?.title ?? "") })
         }
-        let detailActions = [menuAction("doc-info","info.circle") { [weak self] in self?.send("doc-info",id: id) },menuAction("history","clock.arrow.circlepath") { [weak self] in self?.send("history-open",id: id,scope: state.editor_scope) }]
+        let information = menuAction("doc-info","info.circle") { [weak self] in self?.send("doc-info",id: id) }
+        information.accessibilityIdentifier = "fei.menu.document-info"
+        let detailActions = [information,menuAction("history","clock.arrow.circlepath") { [weak self] in self?.send("history-open",id: id,scope: state.editor_scope) }]
         let info = UIMenu(title: label("doc-info"),image: UIImage(systemName: "info.circle"),children: detailActions)
         let export: [UIMenuElement] = [markdownExportMenu { [weak self] mode in
             guard let self,self.state?.current == id,self.state?.editor_scope == state.editor_scope,self.state?.busy == false else { return }
             self.send("export",value: mode,id: id,scope: state.editor_scope)
         },menuAction("pdf","doc.richtext") { [weak self] in self?.send("pdf",id: id) }]
         var groups: [UIMenuElement] = []
-        if let current = state.document_theme {
+        if state.database == nil,let current = state.document_theme {
             let choices = state.document_theme_choices.compactMap { pair -> UIAction? in
                 guard pair.count == 2 else { return nil }
                 let value = pair[0]
@@ -2009,9 +2033,9 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             }
             groups.append(UIMenu(title: label("document-theme"),image: UIImage(systemName: "paintpalette"),children: choices))
         }
-        groups.append(UIMenu(title: label("options"),image: UIImage(systemName: "folder"),children: organization))
+        if !organization.isEmpty { groups.append(UIMenu(title: label("options"),image: UIImage(systemName: "folder"),children: organization)) }
         var collaboration: [UIMenuElement] = []
-        if !state.shared_session {
+        if !state.shared_session && state.canShareOpenObject {
             collaboration.append(menuAction(state.standalone_board_open ? "share-board" : "share-document","person.badge.plus") { [weak self] in
                 self?.send("share-note",id: id,scope: state.editor_scope)
             })
@@ -2021,24 +2045,34 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
                 self?.send("copy-object-link",id: id,scope: state.editor_scope)
             })
         }
-        if let visible = state.author_highlights {
+        if state.database == nil,let visible = state.author_highlights {
             collaboration.append(menuAction(visible ? "hide-author-highlights" : "author-highlights","person.text.rectangle") { [weak self] in
                 self?.send("author-highlights",id: id,scope: state.editor_scope)
             })
         }
-        if let visible = state.comment_markers {
+        if state.database == nil,let visible = state.comment_markers {
             collaboration.append(menuAction(visible ? "hide-comment-markers" : "show-comment-markers","text.bubble") { [weak self] in
                 self?.send("comment-markers",id: id,scope: state.editor_scope)
             })
         }
         if state.shared_session,state.shared_sync != nil { collaboration.append(sharedSyncAction(state)) }
         if !collaboration.isEmpty { groups.append(menuSection(collaboration)) }
-        groups += [info,UIMenu(title: label(state.standalone_board_open ? "export-board" : "export-document"),image: UIImage(systemName: "square.and.arrow.up"),children: export)]
+        groups.append(info)
+        if state.database != nil {
+            if state.databaseActionsAvailable {
+                let formats = [("csv",localized("导出为 CSV","Export as CSV")),
+                               ("md",localized("导出为 Markdown","Export as Markdown"))]
+                groups.append(UIMenu(title: localized("导出数据表","Export database"),image: UIImage(systemName: "square.and.arrow.up"),
+                    children: formats.map { key,title in UIAction(title: title) { [weak self] _ in
+                        self?.send("database-tool",value: key,id: id,scope: state.editor_scope)
+                    }}))
+            }
+        } else { groups.append(UIMenu(title: label(state.standalone_board_open ? "export-board" : "export-document"),image: UIImage(systemName: "square.and.arrow.up"),children: export)) }
         if standaloneShare {
             if let end = item?.share_end {
                 groups.append(menuSection([menuAction(end,"trash",destructive: true) { [weak self] in self?.send("shared-end",id: id,scope: state.editor_scope) }]))
             }
-        } else if state.can_edit {
+        } else if canOrganize {
             groups.append(menuSection([menuAction("delete","trash",destructive: true) { [weak self] in self?.send("delete",id: id) }]))
         }
         return UIMenu(children: groups)
@@ -2288,6 +2322,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         let sharedRoot = itemScope != nil ? sharedParent
             : !shortcuts && isInsideSharedFolder(browser: browser) ? rootRoute?.key.replacingOccurrences(of: "folder:",with: "") : nil
         let folders = state.items.filter { item in
+            guard state.database == nil || item.personal && item.menu_root == nil && !item.inherited_share && item.share_end == nil else { return false }
             guard item.folder,!item.trashed,item.id != sharedRoot,item.id.hasPrefix("collection-") == shortcuts, !personalBrowser || item.personal else { return false }
             var parent: String? = item.id
             var seen = Set<String>()

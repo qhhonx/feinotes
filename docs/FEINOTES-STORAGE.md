@@ -80,3 +80,13 @@ The cloud protocol treats one board scene as a block property, like other opaque
 ## Regression coverage
 
 `fdl_core` tests cover both file layouts, staged imports, attachment and document links, trash, optimistic revisions, history and transaction rollback. Cloud tests cover restoring local snapshots into CRDT/outbox state, rollback after an injected queue failure and shared-note read-only/revoked access. The native `tools/harness/sqlite_history.py` regression checks empty-library shortcuts, pending IME text, preview refusal and persisted restoration in an isolated local-only SQLite library. Table import and scroll-intent harnesses cover background metadata adoption, manual widths, undo/redo, selections and viewport preservation. Background listings update Store metadata without releasing open-editor conflict baselines. Run the two repository check scripts and 2000 random-edit seeds before advancing the product branch.
+
+### Standalone databases
+
+On Mac, iPhone and iPad, creating a database in the personal library opens the blank GPUI grid. The existing blank-table model supplies five text fields and five empty rows. The reading-list fixture is used for samples and verification. The product saves a standalone table to its library document and uses the normal SQLite and iCloud paths.
+
+### Embedded databases
+
+In the SQLite product library, a new database inserted into a note is part of that note. Its `datatable` block uses the `fei-inline-table-v1:` source scheme. The suffix is standard Base64 of a JSON array of pairs. Each pair contains a positive block identity and the Base64 payload of a `fei-database-v1` schema, field, view, row, or cell. The host transaction saves the block. Cloud sync keeps the ordered identities and individual values in separate Loro containers scoped to the host block. Copying the host block gives the copy its own synchronization scope.
+
+An existing `fei-database:<UUID>` source continues to follow the separate document. File-backed references continue to resolve the imported companion asset. Titles carry no ownership information.

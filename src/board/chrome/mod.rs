@@ -13,7 +13,7 @@
 pub(crate) mod color_picker;
 pub mod colors;
 mod context_menu;
-mod controls;
+pub(super) mod controls;
 mod help;
 mod hints;
 mod menu;

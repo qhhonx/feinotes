@@ -64,5 +64,5 @@ pub(crate) fn footer(me: &BoardView, cx: &mut Context<BoardView>) -> impl IntoEl
         return footer.flex_col().items_start().gap(px(style::SPACE)).child(zoom)
             .child(div().w_full().flex().justify_between().gap(px(style::SPACE)).child(undo).child(help));
     }
-    footer.items_center().child(zoom).child(undo.ml(px(9.6))).child(div().flex_1()).child(help)
+    footer.items_center().child(zoom).when(!me.view_only, |bar| bar.child(undo.ml(px(9.6))).child(div().flex_1()).child(help))
 }

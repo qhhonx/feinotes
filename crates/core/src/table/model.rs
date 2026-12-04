@@ -226,7 +226,7 @@ pub struct FieldOpts {
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool { *v == T::default() }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Field {
     pub id: FieldId,
     pub name: String,
@@ -249,7 +249,7 @@ pub struct Attachment {
 }
 
 /// One cell.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub enum Value {
     #[default]
     Empty,
@@ -289,7 +289,7 @@ impl Value {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct Record {
     pub id: RecId,
     pub cells: HashMap<FieldId, Value>,
@@ -462,7 +462,7 @@ pub struct ViewOpts {
     pub folded: HashSet<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct View {
     pub id: ViewId,
     pub name: String,

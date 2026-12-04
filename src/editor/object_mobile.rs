@@ -23,7 +23,7 @@ fn container_info(kind: &BlockKind) -> Option<(&'static str,&'static str)> {
         BlockKind::Quote => ("quote", tr("引用","Quote")),
         BlockKind::Divider => ("divider", tr("分隔线","Divider")),
         BlockKind::SubPageList => ("subpages", tr("子页面列表","Subpage list")),
-        BlockKind::DataTable(_) => ("database", tr("多维表格","Database")),
+        BlockKind::DataTable(_) => ("database", tr("数据表","Database")),
         _ => return None
     })
 }

@@ -51,14 +51,14 @@ impl CellBlock {
     }
 }
 
-fn axes(list: &LoroMovableList) -> Result<Vec<u64>> {
+pub(super) fn axes(list: &LoroMovableList) -> Result<Vec<u64>> {
     (0..list.len()).map(|index| {
         list.get(index).and_then(|value| value.into_value().ok()).and_then(|value| value.as_i64().copied())
             .and_then(|value| u64::try_from(value).ok()).context("Invalid iCloud table axis")
     }).collect()
 }
 
-fn order(list: &LoroMovableList, desired: &[u64]) -> Result<()> {
+pub(super) fn order(list: &LoroMovableList, desired: &[u64]) -> Result<()> {
     let mut current = axes(list)?;
     if current == desired { return Ok(()); }
     let wanted: HashSet<_> = desired.iter().copied().collect();

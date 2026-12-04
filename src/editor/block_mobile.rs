@@ -129,7 +129,7 @@ impl Editor {
     fn present_single_block_controls(&mut self, id: BlockId, table: bool, from_caret: bool, cx: &mut Context<Self>) {
         let Some(kind) = self.mobile_block_kind(id) else { return };
         let shape = MenuShape::of(kind);
-        let title=if table { tr("整表块操作","Table block actions") } else { match kind { BlockKind::DataTable(_)=>tr("多维表格","Database"),BlockKind::Divider=>tr("分隔线","Divider"),BlockKind::Quote=>tr("引用","Quote"),BlockKind::SubPageList=>tr("子页面列表","Subpage list"),_=>tr("块操作","Block actions") } };
+        let title=if table { tr("整表块操作","Table block actions") } else { match kind { BlockKind::DataTable(_)=>tr("数据表","Database"),BlockKind::Divider=>tr("分隔线","Divider"),BlockKind::Quote=>tr("引用","Quote"),BlockKind::SubPageList=>tr("子页面列表","Subpage list"),_=>tr("块操作","Block actions") } };
         self.menu = None;
         self.slash = None;
         self.table_menu = None;

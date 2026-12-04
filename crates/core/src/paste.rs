@@ -901,6 +901,7 @@ pub fn has_math(text: &str) -> bool {
 
 /// Runs of tabs become one space.
 fn tabs(s: &str) -> String {
+    if !s.contains('\t') { return s.to_string() }
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         if c != '\t' {
@@ -994,8 +995,15 @@ fn list_item(line: &str) -> Option<(Marker, usize, &str)> {
 }
 
 fn divider(line: &str) -> bool {
-    let t: String = line.trim().chars().filter(|c| *c != ' ').collect();
-    matches!(t.as_str(), "---" | "***" | "___") || (t.len() > 3 && t.len() < 6 && t.chars().all(|c| c == '-'))
+    let mut chars = line.trim().chars().filter(|c| *c != ' ');
+    let Some(first) = chars.next() else { return false };
+    if !matches!(first, '-' | '*' | '_') { return false }
+    let mut n = 1;
+    for c in chars {
+        if c != first || n == 5 { return false }
+        n += 1;
+    }
+    n == 3 || (first == '-' && n > 3)
 }
 
 fn fence(line: &str) -> Option<(char, usize, &str)> {
@@ -1248,7 +1256,7 @@ fn md_callout(lines: &[&str], off: Off) -> Option<Block> {
     } else {
         // Our export: `> 💡 body`, first line only. Colours aren't exported: a new callout's.
         let (e, body) = first.split_once(' ')?;
-        if !crate::emoji::TSV.lines().any(|l| l.split('\t').nth(2) == Some(e)) { return None; }
+        if !crate::emoji::is_emoji(e) { return None; }
         let mut rest = lines.to_vec();
         rest[0] = body;
         (e.to_string(), "orange", None, rest)
@@ -1772,6 +1780,18 @@ mod tests {
     use super::html_to_blocks;
     use crate::docxml;
     use crate::model::{BlockKind, Document, RichText};
+
+    #[test]
+    fn divider_and_callout_optimization_preserves_parsing() {
+        for line in ["---", "***", "___", "----", "-----", " - - - ", " * * * "] {
+            assert!(super::divider(line), "{line:?}");
+        }
+        for line in ["", "------", "-*-", "****", "—", "--- x", "-\t--", "__"] {
+            assert!(!super::divider(line), "{line:?}");
+        }
+        assert!(crate::emoji::is_emoji("💡"));
+        assert!(!crate::emoji::is_emoji("x"));
+    }
 
     fn xml(html: &str) -> String {
         docxml::serialize(&Document { blocks: html_to_blocks(html), ..Default::default() })

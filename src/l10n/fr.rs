@@ -1331,7 +1331,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("复制字段/列", "Dupliquer le champ"),
     ("复制视图", "Dupliquer la vue"),
     ("复选框", "Case à cocher"),
-    ("多维表格", "Base"),
     ("多选", "Sélection multiple"),
     ("大于", "Supérieur à"),
     ("大于或等于", "Supérieur ou égal à"),

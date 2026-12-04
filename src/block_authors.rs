@@ -204,7 +204,7 @@ impl crate::app::Workspace {
     pub(crate) fn can_view_block_authors(&self, cx: &gpui::App) -> bool {
         let _ = cx;
         if self.view != crate::app::View::Doc || self.preview.is_some()
-            || self.editor.is_none()
+            || self.editor.as_ref().is_none_or(|ed| ed.read(cx).personal_database || ed.read(cx).table_block_open())
         { return false; }
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if self.is_shared() { return self.sharing_access(cx).is_some_and(|access| access != crate::cloud_sync::shared::Access::Revoked); }

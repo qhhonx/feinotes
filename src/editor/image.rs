@@ -634,6 +634,11 @@ impl ImageCache for DocImages {
 }
 
 impl ImageUi {
+    #[cfg(target_os = "ios")]
+    pub(super) fn local(&self, src: &str) -> Option<PathBuf> {
+        match self.resolve(src) { Src::Local(path) => Some(path), _ => None }
+    }
+
     pub fn new(cx: &mut App) -> Self {
         ImageUi {
             root: Store::root_dir(),
@@ -2511,6 +2516,9 @@ fn adopt_file(root: &Path, cached: &Path) -> Option<PathBuf> {
     store_image(root, &bytes, ext).ok()
 }
 
+#[cfg(not(target_os = "ios"))]
+const IMAGE_BROWSER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
 fn download(url: &str, dest: &Path) -> bool {
     if let Some(d) = dest.parent() {
         let _ = fdl_core::vfs::create_dir_all(d);
@@ -2521,8 +2529,9 @@ fn download(url: &str, dest: &Path) -> bool {
     #[cfg(not(target_os = "ios"))]
     let fetched = {
     let mut curl = std::process::Command::new("curl");
-    curl.args(["-fsSL", "--max-time", "60", "-o"])
+    curl.args(["-q", "-fsSL", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "60", "-A", IMAGE_BROWSER_AGENT, "-o"])
         .arg(&tmp)
+        .arg("--")
         .arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -3009,6 +3018,40 @@ mod tests {
         let im = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x + y) % 239) as u8]));
         image::DynamicImage::ImageRgb8(im).save_with_format(&p, image::ImageFormat::Jpeg).unwrap();
         p
+    }
+
+    #[cfg(all(unix, not(target_os = "ios")))]
+    #[test]
+    fn remote_image_fetch_uses_a_browser_user_agent() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let dir = std::env::temp_dir().join(format!("fei-image-agent-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = std::fs::read(photo(&dir, 8, 8)).unwrap();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let headers: Vec<String> = BufReader::new(&stream).lines().map(|line| line.unwrap())
+                .take_while(|line| !line.is_empty()).collect();
+            let accepted = headers.iter().any(|line| line.to_ascii_lowercase().starts_with("user-agent: mozilla/5.0"));
+            if accepted {
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                stream.write_all(&body).unwrap();
+            } else {
+                write!(stream, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+            accepted
+        });
+        let destination = dir.join("cached");
+        let fetched = super::download(&format!("http://{address}/image"), &destination);
+        let downloaded = destination.is_file();
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(fetched && downloaded);
+        assert!(worker.join().unwrap());
     }
 
     #[test]

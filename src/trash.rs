@@ -597,7 +597,7 @@ impl Workspace {
             crate::gpui_compat::focus(window, &self.focus, cx);
         }
         match c {
-            Confirm::Delete { ids, batch } => {
+            Confirm::Delete { ids, batch, .. } => {
                 if batch {
                     self.batch = None;
                 }
@@ -684,6 +684,34 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Summarize references once, from the current library's visible entries.
+    /// Documents going to Trash together do not need a warning about each other.
+    pub(crate) fn prepare_delete(&mut self, ids: Vec<String>, batch: bool) {
+        use std::collections::HashSet;
+        let tree = crate::tree::Tree::new(&self.entries);
+        let targets: HashSet<_> = ids.iter().flat_map(|id| tree.subtree(id)).collect();
+        let parents: HashSet<String> = self.entries.iter().filter(|e| !targets.contains(e.id.as_str())
+            && e.links.iter().any(|l| targets.contains(l.target.as_str()))).map(|e| e.id.clone()).collect();
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        let parents = {
+            let mut parents = parents;
+            let mut by_root = std::collections::HashMap::<&str, HashSet<String>>::new();
+            for e in self.entries.iter().filter(|e| e.meta.database && targets.contains(e.id.as_str())) {
+                by_root.entry(&e.top).or_default().insert(e.id.clone());
+            }
+            for databases in by_root.values() {
+                if let Ok(found) = self.store.with(databases.iter().next().map(String::as_str), |s| s.linked_database_parents(databases)) {
+                    parents.extend(found);
+                }
+            }
+            parents
+        };
+        let mut references: Vec<_> = self.entries.iter().filter(|e| parents.contains(&e.id) && !targets.contains(e.id.as_str()))
+            .map(|e| display_title(&e.title)).collect();
+        references.sort();
+        self.confirm = Some(Confirm::Delete { ids, batch, references });
+    }
+
     pub(crate) fn confirmation_text(&self, cx: &App) -> Option<(String,String,&'static str,bool)> {
         let _ = cx;
         let c = self.confirm.as_ref()?;
@@ -729,12 +757,24 @@ impl Workspace {
                 crate::settings::text("删除"),
                 true,
             ),
-            Confirm::Delete { ids, batch } => (
+            Confirm::Delete { ids, batch, references } => (
                 if *batch || ids.len() > 1 { crate::localized_count!(ids.len(), "是否删除所选的 {} 项？", "Delete the {} selected item?", "Delete the {} selected items?", ids.len()) } else { crate::localized_format!("是否删除： {}？", "Delete {}?", title_of(&ids[0])) },
-                if ids.iter().any(|id| crate::web_shared_route(id)) { crate::settings::tr(
+                {
+                    let mut message = if ids.iter().any(|id| crate::web_shared_route(id)) { crate::settings::tr(
                     "所选内容将移入回收站，所有共享成员都将看不到这些内容。", "The selected items will be moved to Trash and removed from view for every member.") }
                 else if crate::WEB_LIBRARY { crate::settings::tr("所选内容将移入回收站，可以恢复。", "The selected items will be moved to Trash, where you can restore them.") }
-                else { crate::settings::text("删除的内容将进入回收站，30 天后自动彻底删除") }.to_string(),
+                else { crate::settings::text("删除的内容将进入回收站，30 天后自动彻底删除") }.to_string();
+                    if let Some(first) = references.first() {
+                        let warning = if references.len() == 1 {
+                            crate::localized_format!("《{}》引用了所选内容。删除后，其中的链接或内嵌表将暂时无法打开。", "“{}” references this content. Its link or embedded table will be unavailable after deletion.", first)
+                        } else {
+                            crate::localized_format!("《{}》等 {} 篇文档引用了所选内容。删除后，其中的链接或内嵌表将暂时无法打开。", "“{}” and other documents ({} in total) reference this content. Their links or embedded tables will be unavailable after deletion.", first, references.len())
+                        };
+                        message.push('\n');
+                        message.push_str(&warning);
+                    }
+                    message
+                },
                 crate::settings::text("删除"),
                 true,
             ),
