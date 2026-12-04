@@ -316,6 +316,20 @@ final class InlineParagraphUITests: XCTestCase {
     }
     #endif
 
+    private func assertFormatPanelMargins() {
+        let pane = app.descendants(matching: .any)["fei.editor.panel"].firstMatch
+        let close = button("fei.format.done")
+        let heading = pane.staticTexts["格式"].firstMatch
+        wait("Format controls are visible") { pane.isHittable && close.isHittable && heading.exists }
+        let contentWidth = min(CGFloat(548), pane.frame.width)
+        let inset = (pane.frame.width - contentWidth) / 2 + 16
+        let leading = heading.frame.minX - pane.frame.minX
+        let trailing = pane.frame.maxX - close.frame.maxX
+        XCTAssertEqual(leading, inset, accuracy: 2)
+        XCTAssertEqual(trailing, inset, accuracy: 2)
+        print("FORMAT_MARGINS", pane.frame, leading, trailing)
+    }
+
     func testV7Text() throws {
         try reviewOpen()
         try focusFirstRiver()
@@ -330,6 +344,7 @@ final class InlineParagraphUITests: XCTestCase {
         wait("Original paragraph restored"){self.firstRow?.kind=="Text"}
         button("fei.edit.full-format").tap()
         wait("Native format panel"){self.button("fei.format.keyboard").isHittable}
+        assertFormatPanelMargins()
         scene("format-panel")
         button("fei.format.quick.text-colors").tap()
         scene("color-palette")
@@ -360,13 +375,7 @@ final class InlineParagraphUITests: XCTestCase {
         let selected = try XCTUnwrap(probe?.selection)
         button("fei.edit.styles").tap()
         button("fei.edit.full-format").tap()
-        let pane = app.descendants(matching: .any)["fei.editor.panel"].firstMatch
-        let close = button("fei.format.done")
-        wait("Selected text opens the format panel") { close.isHittable && pane.isHittable }
-        let width = min(CGFloat(402), pane.frame.width)
-        let left = pane.frame.midX - width / 2
-        XCTAssertEqual(close.frame.maxX, left + width - 16, accuracy: 2)
-        print("FORMAT_REVIEW", left, pane.frame.minY, width, close.frame.minY, app.frame)
+        assertFormatPanelMargins()
         XCTAssertEqual(probe?.selection, selected)
         scene("selected-format-panel")
         button("fei.format.undo").tap()

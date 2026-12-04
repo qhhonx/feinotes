@@ -181,8 +181,7 @@ struct ApprovedPanel: View {
 
   var body: some View {
     GeometryReader { proxy in
-      // Keep the three format rows on the same 402-point measure as the approved composition.
-      let panelWidth: CGFloat = route == .paragraph || route == .selection ? 402 : 548
+      let panelWidth: CGFloat = 548
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 6) {
           if connection.previousPage { round("返回", "chevron.backward") { connection.back() } }
