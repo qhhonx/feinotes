@@ -370,7 +370,7 @@ thread_local! { static NAVIGATION: RefCell<PublishedNavigation> = RefCell::new(P
 
 fn confirmation_key(workspace: &crate::app::Workspace, cx: &App) -> Option<String> {
     workspace.confirm.as_ref().map(|confirm| {
-        let trash = matches!(confirm,crate::app::Confirm::EmptyTrash).then(||workspace.trash.iter().map(|entry|&entry.id).collect::<Vec<_>>());
+        let trash = matches!(confirm,crate::app::Confirm::EmptyTrash(_)).then(||workspace.trash.iter().map(|entry|&entry.id).collect::<Vec<_>>());
         format!("{:?}|{:?}|{:?}|{:?}|{:?}",crate::store::Store::root_dir(),workspace.current,confirm,workspace.confirmation_text(cx),trash)
     })
 }
@@ -1436,7 +1436,7 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                             workspace.confirm = match command.action.as_str() {
                                 "restore" => id.map(crate::app::Confirm::Restore),
                                 "purge" => id.map(crate::app::Confirm::Purge),
-                                _ => Some(crate::app::Confirm::EmptyTrash),
+                                _ => Some(crate::app::Confirm::EmptyTrash(workspace.trash.iter().map(|entry| entry.id.clone()).collect())),
                             };
                             cx.notify();
                         }

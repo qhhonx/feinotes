@@ -1184,6 +1184,11 @@ impl Editor {
         self.active_image(focused) == Some(id)
     }
 
+    #[cfg(target_os = "ios")]
+    pub(super) fn mobile_image_path(&self, src: &str) -> Option<PathBuf> {
+        match self.image_source(src) { Src::Local(path) => Some(path), _ => None }
+    }
+
     fn image_source(&self, src: &str) -> Src {
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]
         {
@@ -1751,7 +1756,7 @@ impl Editor {
 
     #[cfg(target_os = "ios")]
     pub(super) fn preview_mobile_image(&mut self, id: BlockId, _cx: &mut Context<Self>) {
-        if let Some(BlockKind::Image { src,caption,.. }) = self.core.kind_of(id) && let Some(path) = self.img.local(src)
+        if let Some(BlockKind::Image { src,caption,.. }) = self.core.kind_of(id) && let Some(path) = self.mobile_image_path(src)
             && let (Ok(path),Ok(title)) = (std::ffi::CString::new(path.to_string_lossy().as_bytes()),std::ffi::CString::new(caption.as_deref().unwrap_or(crate::settings::tr("图片","Image")))) {
             unsafe extern "C" { fn fei_ios_preview_named_file(path: *const std::ffi::c_char,title: *const std::ffi::c_char); }
             unsafe { fei_ios_preview_named_file(path.as_ptr(),title.as_ptr()); }
@@ -2811,7 +2816,7 @@ impl Editor {
         let focused = self.focus.is_focused(window) || self.menu.is_some();
         let (id, b) = if let Some(id) = self.active_image(focused) {
             let BlockKind::Image { src, .. } = self.core.kind_of(id)? else { return None };
-            self.img.local(src)?;
+            self.mobile_image_path(src)?;
             (id, self.img.boxes.borrow().get(&id).copied()?)
         } else {
             let id = self.active_file(focused)?;
@@ -2841,7 +2846,7 @@ impl Editor {
     pub(crate) fn can_crop_mobile_image(&self) -> bool {
         let Some(id) = self.mobile_image_target() else { return false };
         let Some(BlockKind::Image { src,.. }) = self.core.kind_of(id) else { return false };
-        self.img.local(src).is_some_and(|path| self.img.dims(&path).is_some())
+        self.mobile_image_path(src).is_some_and(|path| self.img.dims(&path).is_some())
             && self.image_geo(id).is_some_and(|(g,_)|g.w >= MIN && g.h >= MIN)
     }
     pub(crate) fn open_mobile_crop(&mut self, id: BlockId,window: &mut Window,cx: &mut Context<Self>) {
@@ -2866,7 +2871,7 @@ impl Editor {
         let BlockKind::Image { src,caption,crop,.. } = self.core.kind_of(block)? else { return None };
         let (geo,container) = self.image_geo(block)?;
         if let Some(c) = self.img.crop.as_ref().filter(|c|c.id == block) {
-            let path = self.img.local(src)?;
+            let path = self.mobile_image_path(src)?;
             let mut preview = field("crop",tr("拖动边角或移动裁剪框","Drag an edge or move the crop box"),"image-crop","");
             preview["path"] = json!(path.to_string_lossy());
             preview["rect"] = json!(c.rect);
@@ -2877,7 +2882,7 @@ impl Editor {
         size["minimum"] = json!(MIN);
         size["maximum"] = json!(container.max(MIN));
         let mut fields = vec![field("caption",tr("图片描述","Image description"),"text",caption.as_deref().unwrap_or("")),alignment,size];
-        let local = self.img.local(src);
+        let local = self.mobile_image_path(src);
         let measured = local.as_ref().and_then(|p|self.img.dims(p)).is_some();
         if src.starts_with("http://") || src.starts_with("https://") {
             let pending = matches!(self.img.remote.borrow().get(src),Some(Remote::Queued | Remote::Pending));

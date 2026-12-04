@@ -1420,7 +1420,7 @@ impl Editor {
                 self.menu = Some(Menu::NativeFilePreview { block: new_pos.block, offset: new_pos.offset });
                 self.changed_preserving_viewport(window, cx);
             }
-            ("object-action", Some(("open", _))) => { self.end_resize(window,cx); self.menu = None; self.open_file(&f,cx); }
+            ("object-action", Some(("open", _))) => { self.end_resize(window,cx); self.menu = None; self.open_attachment(&f,cx); }
             ("object-action", Some(("export", _))) => { self.end_resize(window,cx); self.menu = None; self.download_file(&f,cx); }
             ("object-edit", Some((axis @ ("width" | "height"), value))) => {
                 let Some(value) = value.parse::<f32>().ok().filter(|v| v.is_finite()) else { return };

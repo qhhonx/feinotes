@@ -233,7 +233,7 @@ impl Editor {
             ("open-preview" | "export-file",_) => {
                 if let Some(offset) = key.split(':').nth(2).and_then(|v|v.parse().ok())
                     && let Some((f,_)) = self.mobile_file_at(Pos::new(block,offset)) {
-                    if action == "export-file" { self.download_file(&f,cx); } else { self.open_file(&f,cx); }
+                    if action == "export-file" { self.download_file(&f,cx); } else { self.open_attachment(&f,cx); }
                 }
             }
             ("block-actions",Some(BlockKind::Board(_))) if !self.composing() => self.present_block_controls(block,cx),

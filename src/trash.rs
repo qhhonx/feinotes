@@ -287,7 +287,7 @@ impl Workspace {
     }
 
     #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
-    fn resolve_offline_recovery(&mut self, id: &str, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn resolve_offline_recovery(&mut self, id: &str, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         let result = crate::cloud_sync::resolve_offline_recovery(self.store.root(), id, keep, cx);
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]

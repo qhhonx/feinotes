@@ -175,6 +175,12 @@ fn in_scope<R>(rows: Shared, f: impl FnOnce() -> R) -> R {
 fn scope() -> Option<Shared> { SCOPE.with(|s| s.borrow().clone()) }
 
 struct MenuScope { id: ElementId, child: AnyElement }
+#[cfg(target_os = "ios")]
+impl IntoElement for MenuScope {
+    type Element = Self;
+    fn into_element(self) -> Self { self }
+}
+
 impl Element for MenuScope {
     type RequestLayoutState = ();
     type PrepaintState = bool;

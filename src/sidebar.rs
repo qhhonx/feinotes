@@ -61,7 +61,7 @@ pub(crate) fn shared_document_badge() -> Stateful<Div> {
 
 pub(crate) fn shared_unread_dot() -> Div { div().size(px(6.)).flex_none().rounded_full().bg(Theme::primary()) }
 
-#[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+#[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
 pub(crate) fn row_action_slot() -> Div {
     div().relative().size(px(22.)).mr(px(4.)).flex_none().flex().items_center().justify_center()
 }

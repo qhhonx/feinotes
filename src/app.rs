@@ -3460,7 +3460,7 @@ impl Render for Workspace {
             (f32::from(insets.safe_area.top), f32::from(insets.safe_area.bottom), f32::from(insets.ime.bottom))
         };
         #[cfg(target_os = "ios")]
-        let (inset_top, inset_bottom, keyboard) = (0., 0., 0.);
+        let (inset_top, inset_bottom, keyboard) = (0., 0., 0_f32);
         let keyboard = if self.focused_web_editor(window, cx) {
             let visible = window.visual_viewport_bounds();
             let layout = window.viewport_size();

@@ -883,6 +883,11 @@ impl Workspace {
 
     pub(crate) fn manual_home_sort(&self) -> bool { self.home.order() == HomeSort::Manual && self.home.tab == HomeTab::Recent }
 
+    #[cfg(target_os = "ios")]
+    pub(crate) fn sorted_entries_with_rule(&self, entries: Vec<Entry>, rule: &str) -> Vec<Entry> {
+        self.sorted_entries_by(entries, HomeSort::of(rule))
+    }
+
     /// Mix folders and documents unless the user explicitly groups folders first.
     pub(crate) fn sorted_entries(&self, v: Vec<Entry>) -> Vec<Entry> {
         self.sorted_entries_by(v, self.home.order())

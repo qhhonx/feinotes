@@ -13,7 +13,7 @@ impl Editor {
                 BlockKind::File(file)=>items.push((block.id,file.name.clone(),super::file::local_path(&self.library_root,file))),
                 BlockKind::Image { src,caption,.. }=>{
                     let title = caption.clone().filter(|s|!s.is_empty()).unwrap_or_else(||format!("{} {}",tr("图片","Image"),items.len()+1));
-                    items.push((block.id,title,self.img.local(src)));
+                    items.push((block.id,title,self.mobile_image_path(src)));
                 }
                 _=>{}
             }

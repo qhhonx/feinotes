@@ -257,7 +257,7 @@ mod shell {
                 }
                 _ => div().into_any_element(),
             };
-            let export = self.render_export_md(cx);
+            let export = self.render_export_md(window,cx);
             let search = self.render_search(window, cx);
             let busy = (self.library_switching || self.store.file_task_busy() || self.file_history.busy).then(|| deferred(div().absolute().inset_0().occlude()
                 .bg(Theme::bg_body()).flex().items_center().justify_center().text_size(px(17.))
