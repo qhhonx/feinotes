@@ -25,6 +25,15 @@ impl Editor {
         let stamp = SelectionStamp::capture(self,"attachments");
         let mut actions: Vec<_> = self.mobile_attachments().into_iter().map(|(id,title,path)| {
             let mut action = control(&id.0.to_string(),&title,false);
+            let extension = path.as_deref().and_then(|p|p.extension()).and_then(|s|s.to_str()).unwrap_or("").to_ascii_lowercase();
+            action["panel_kind"] = json!(match self.core.kind_of(id) {
+                Some(BlockKind::Image{..})=>"image",
+                _=>match extension.as_str() {
+                    "mov"|"mp4"|"m4v"|"webm"=>"video",
+                    "m4a"|"mp3"|"wav"|"aac"|"aiff"|"flac"=>"audio",
+                    "pdf"=>"pdf", _=>"file"
+                }
+            });
             let available = path.is_some_and(|p|p.is_file());
             action["enabled"] = json!(available);
             if !available { action["detail"] = json!(tr("文件暂不可用","File is unavailable")); }
@@ -126,6 +135,13 @@ impl Editor {
                 _ => crate::settings::text(item.label),
             };
             let mut action = control(&insert_key(index,item.kind),title,false);
+            action["panel_kind"] = json!(match item.kind {
+                SlashKind::Quote=>"quote", SlashKind::Callout=>"callout", SlashKind::Code=>"code",
+                SlashKind::Formula=>"equation", SlashKind::Reminder=>"reminder", SlashKind::Countdown=>"countdown",
+                SlashKind::Button=>"button", SlashKind::Grid=>"columns", SlashKind::Board=>"board",
+                SlashKind::DataTable=>"database", SlashKind::Bullet=>"bullet", SlashKind::Ordered=>"ordered",
+                SlashKind::Todo=>"todo", SlashKind::Heading(1)=>"heading1", _=>""
+            });
             action["dismiss"] = json!(true);
             if item.kind == SlashKind::Link { action["enabled"] = json!(below || self.core.sel.head.block != super::core::TITLE && !self.core.is_code(self.core.sel.head.block)); }
             action

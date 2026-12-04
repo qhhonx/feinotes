@@ -2797,6 +2797,25 @@ impl Editor {
                 Some(("retry",_))=>if let Some(BlockKind::Image { src,.. }) = self.core.kind_of(block) && (src.starts_with("http://") || src.starts_with("https://")) { let src = src.clone(); self.retry_image(&src,cx); },
                 Some(("crop",_))=>self.start_crop(block,window,cx),
                 Some(("reset",_))=>self.reset_crop(block,cx),
+                Some(("crop-rect", value)) => {
+                    if let Ok(rect) = serde_json::from_str::<[f32; 4]>(value)
+                        && (rect == FULL || valid_crop(Some(rect)).is_some())
+                        && let Some(crop) = self.img.crop.as_mut().filter(|crop|crop.id == block)
+                    {
+                        crop.rect = rect;
+                        cx.notify();
+                    }
+                }
+                Some(("reset-size", _)) => {
+                    if matches!(self.core.kind_of(block), Some(BlockKind::Image { width, height, .. }) if width.is_some() || height.is_some()) {
+                        self.core.checkpoint(EditKind::Other);
+                        if let Some(BlockKind::Image { width, height, .. }) = self.core.block_mut(block).map(|b| &mut b.kind) {
+                            *width = None;
+                            *height = None;
+                        }
+                        self.changed_preserving_viewport(window, cx);
+                    }
+                }
                 Some(("crop-start",value))=>{
                     #[derive(serde::Deserialize)] struct Start { hx:i8,hy:i8,x:f32,y:f32 }
                     if let Some(p) = serde_json::from_str::<Start>(value).ok().filter(|p|(-1..=1).contains(&p.hx) && (-1..=1).contains(&p.hy) && p.x.is_finite() && p.y.is_finite()) && let Some((g,container)) = self.image_geo(block) {

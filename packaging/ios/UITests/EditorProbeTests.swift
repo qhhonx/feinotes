@@ -584,7 +584,7 @@ final class EditorProbeTests: XCTestCase {
         app.launchEnvironment["FEI_QA_SHARED_HANDOFF_EDITING"] = "1"
         app.launchEnvironment["FEI_LIVE_CLOUD_PROBE"] = "1"
         app.launch()
-        let shared = app.segmentedControls["fei.notes.tabs"].buttons["Shared documents"]
+        let shared = app.cells["fei.library.scope.2"].firstMatch
         XCTAssertTrue(shared.waitForExistence(timeout: 12))
         shared.tap()
         let note = app.tables["fei.notes.list"].staticTexts["FEI_SHARED_WRITABLE"].firstMatch

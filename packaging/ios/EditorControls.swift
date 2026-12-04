@@ -7,6 +7,7 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
         struct Section: Decodable {
             struct Action: Decodable {
                 let key: String; let title: String; let enabled: Bool; let checked: Bool; let destructive: Bool
+                let panel_kind: String?
                 let mixed: Bool?
                 let submenu: String?
                 let swatch: [CGFloat]?
@@ -109,40 +110,68 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
 
     private var alignedHost: UIHostingController<AnyView>?
 
+    private let connection=PanelConnection()
+    func updateUndoAvailability() {
+        let value = EditorHost.active?.panelCanUndo == true
+        if connection.canUndo != value { connection.canUndo = value }
+    }
     private func renderReviewPanel() {
-        let content: AnyView
-        let serial = request.serial
-        let cellFormat = namespace == "table" && section == "styles"
-        if (section == nil && ["format","insert"].contains(namespace)) || cellFormat {
-            let panel = AlignedReviewPanel(request: request, back:cellFormat ? { [weak self] in self?.setPage(nil) } : nil, perform: { [weak self] in self?.perform($0, serial: serial) },
-                undo: {
-                    if cellFormat { EditorHost.active?.navigationCoordinator?.undoPanelEdit() }
-                    else { EditorHost.active?.navigationCoordinator?.undoFromFormatPanel() }
-                },
-                resume: { [weak self] in
-                    guard let self else { return }
-                    if cellFormat,let action = request.rootSections.flatMap(\.actions).first(where:{ $0.key == "edit-cell" }) {
-                        self.perform(action,serial:serial)
-                    } else { self.resumeTyping() }
-                }, close: { [weak self] in self?.done() },
-                paletteChanged: { [weak self] in self?.palettePage = $0 }, measured:{ [weak self] in self?.recordHeight($0) })
-            content = AnyView(panel)
-        } else {
-            content = AnyView(StructuralEditingPanel(request: request, page: section,
-                perform: { [weak self] in self?.perform($0, serial: serial) }, back: { [weak self] in
-                    guard let self else { return }
-                    setPage(section.flatMap(request.parentPage))
-                }, close: { [weak self] in self?.done() }, paletteChanged: { [weak self] in self?.palettePage = $0 }, measured:{ [weak self] in self?.recordHeight($0) },
-                widthChanged: { [weak self] value,commit in
-                    guard let self,self.request.serial == serial,!waiting,
-                          self.request.column_width != nil else { return }
+        let serial=request.serial
+        let route:PanelRoute
+        switch namespace {
+        case "format": route = .paragraph
+        case "insert": route = .insert
+        case "objects": route = .index
+        case "attachments": route = .attachments
+        case "layout": route = request.rootSections.flatMap(\.actions).contains(where:{$0.key=="column-first"}) ? .columns:.callout
+        case "block": route = section=="types" ? .paragraph : request.rootSections.contains(where:{$0.key=="range"}) ? .range:.blocks
+        default: route = section=="structure" ? .structure : section=="cell-style" ? .cellStyle : section=="styles" ? .paragraph:.table
+        }
+        connection.perform={ [weak self] in self?.perform($0,serial:serial) }
+        connection.widthChanged={ [weak self] value,commit in
+            guard let self,self.request.serial==serial,!waiting else{return}
                     let command: [String:Any] = ["action":"table-action","selection_serial":serial,
                         "value":(commit ? "width-set:" : "width-live:")+String(value)]
                     if let data = try? JSONSerialization.data(withJSONObject:command),let json = String(data:data,encoding:.utf8) {
                         json.withCString { fei_ios_command($0) }
                     }
-                }, showPage: { [weak self] in self?.setPage($0) }))
         }
+        let restoredPalette=section.flatMap {PanelConnection.paletteTitles[$0]}
+        let resolvedRoute:PanelRoute = namespace=="table" && restoredPalette != nil ? (section=="text-highlights" ? .paragraph:.cellStyle) : route
+        connection.refreshMenu(request,route:resolvedRoute)
+        if let restoredPalette {
+            palettePage=section
+            section=namespace=="table" ? (resolvedRoute == .paragraph ? "styles":"cell-style"):nil
+            connection.palette=restoredPalette
+        }
+        connection.canUndo=EditorHost.active?.panelCanUndo==true
+        connection.previousPage=section != nil
+        connection.height={ [weak self] h in self?.recordHeight(h) }
+        connection.back={ [weak self] in self?.setPage(nil) }
+        connection.close={ [weak self] in self?.done() }
+        connection.resume={ [weak self] in
+            guard let self else{return}
+            if namespace=="table" {connection.run("edit-cell")} else {resumeTyping()}
+        }
+        connection.undo={ [weak self] in
+            if self?.namespace=="format" {EditorHost.active?.navigationCoordinator?.undoFromFormatPanel()}
+            else {EditorHost.active?.navigationCoordinator?.undoPanelEdit()}
+        }
+        connection.paletteChanged={ [weak self] in self?.palettePage=$0 }
+        connection.go={ [weak self] page in
+            guard let self else{return}
+            switch page {
+            case .link:connection.run("link")
+            case .cellStyle:setPage("cell-style")
+            case .structure:setPage("structure")
+            case .paragraph:setPage(namespace=="block" ? "types":"styles")
+            case .range:connection.run("range")
+            case .insert:connection.run("add-below")
+            default:break
+            }
+        }
+        connection.viewportHeight=navigationController?.parent?.view.bounds.height ?? view.window?.bounds.height ?? 600
+        let content=AnyView(ApprovedPanel(connection:connection))
         if let host = alignedHost {
             host.rootView = content
         } else {
@@ -177,6 +206,7 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
     private func setPage(_ next: String?) {
         section = next
         palettePage = nil
+        connection.palette=nil
         renderReviewPanel()
         tableView.setContentOffset(.zero, animated: false)
     }

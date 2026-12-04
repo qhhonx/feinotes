@@ -435,7 +435,7 @@ final class InlineParagraphUITests: XCTestCase {
         button("fei.object.duration.15").tap()
         wait("A matching preset alone is selected"){ self.button("fei.object.duration.15").isSelected }
         scene("countdown-duration")
-        button("fei.object.option.date").tap()
+        app.segmentedControls.buttons["日期"].firstMatch.tap()
         let date=app.datePickers["fei.object.end"]
         wait("Deadline uses the native date picker"){date.isHittable}
         scene("countdown-date")
@@ -478,7 +478,7 @@ final class InlineParagraphUITests: XCTestCase {
         button("fei.object.save").tap()
         wait("Back to same image"){self.button("fei.edit.image-crop").isHittable}
         button("fei.edit.image-crop").tap()
-        wait("Real crop handles"){self.app.otherElements["fei.image.crop.1.0"].firstMatch.isHittable}
+        wait("Real crop handles"){self.app.descendants(matching:.any)["crop.edge.5"].firstMatch.isHittable}
         scene("image-crop")
     }
 

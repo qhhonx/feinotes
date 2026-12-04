@@ -47,6 +47,11 @@ pub fn palette(name: &str) -> Palette {
             _ => [craft::B100, craft::B200, craft::B300, craft::B400, craft::B500, craft::B600, craft::B700],
         }
     };
+    if let Some(color) = crate::palette::literal(name) {
+        let fill = crate::theme::rgbaf(color.r, color.g, color.b, 1.);
+        let text = if crate::theme::luminance(fill) > 0.179 { black() } else { white() };
+        return Palette { text, bg:fill, hover_text:text, hover_bg:fill, active_text:text, active_bg:fill, disabled_bg:fill.opacity(0.45) };
+    }
     let name = normalize_color(name);
     let (deep, h) = name.split_once('-').map(|(a, b)| (a == "deep", b)).unwrap_or((false, "blue"));
     let v = hue(h);
@@ -706,6 +711,8 @@ impl Editor {
             let swatch: Rgba = palette(name).bg.into();
             json!({"value":name,"title":title,"swatch":[swatch.r,swatch.g,swatch.b,swatch.a]})
         }).collect::<Vec<_>>());
+        let fill: Rgba = palette(&p.preview.color).bg.into();
+        color["swatch"] = json!([fill.r, fill.g, fill.b, fill.a]);
         let mut fields = vec![field("text",tr("按钮文字","Button text"),"text",&self.btn.text.read(cx).text),action,color];
         if p.preview.action == ButtonAction::OpenLink { fields.push(field("url",tr("超链接地址","URL"),"url",&self.btn.url.read(cx).text)); }
         let error = p.text_err.or_else(||p.link_err.then(||crate::settings::text("超链接不合法，请重新输入")));
@@ -720,7 +727,7 @@ impl Editor {
                 Some(("text",value))=>{ self.btn.text.update(cx,|f,cx|f.set_text(value,cx)); self.on_button_field(&TextFieldEvent::Changed,true,window,cx); },
                 Some(("url",value))=>{ self.btn.url.update(cx,|f,cx|f.set_text(value,cx)); self.on_button_field(&TextFieldEvent::Changed,false,window,cx); },
                 Some(("action",value))=>if let Some(action) = ACTIONS.iter().copied().find(|a|a.name() == value) { self.set_button_action(action,window,cx); },
-                Some(("color",value)) if COLORS.iter().flatten().any(|name|*name == value)=>{ if let Some(p) = &mut self.btn.panel { p.preview.color = value.into(); } cx.notify(); },
+                Some(("color",value)) if COLORS.iter().flatten().any(|name|*name == value) || value.len()==7 && crate::palette::literal(value).is_some()=>{ if let Some(p) = &mut self.btn.panel { p.preview.color = value.into(); } cx.notify(); },
                 _=>{},
             },
             _=>{},

@@ -1941,11 +1941,17 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             editing.append(UIAction(title:localized("查找文内对象","Find objects in document"),image:UIImage(systemName:"scope")) { [weak self] _ in self?.send("objects-menu") })
         }
         if !state.board_open && state.can_edit && state.write_allowed {
-            let writing=UIAction(title:localized("剪贴板与文字整理","Clipboard and text cleanup"),image:UIImage(systemName:"doc.on.clipboard")) { [weak self] _ in
-                self?.send("format-menu",value:"writing",id:id,scope:state.editor_scope)
+            let commands = [
+                ("copy-markdown",localized("复制为 Markdown","Copy as Markdown")),
+                ("paste-plain",localized("粘贴为纯文本","Paste as plain text")),
+                ("space-document",localized("整理本文中西文空格","Space CJK and Latin text in this document"))
+            ]
+            let writing = commands.map { key,title in
+                UIAction(title:title) { [weak self] _ in
+                    self?.send("text-cleanup",value:key,id:id,scope:state.editor_scope)
+                }
             }
-            writing.accessibilityIdentifier="fei.menu.writing"
-            editing.append(writing)
+            editing.append(UIMenu(title:localized("剪贴板与文字整理","Clipboard and text cleanup"),image:UIImage(systemName:"doc.on.clipboard"),children:writing))
         }
         let standaloneShare = state.shared_session && !state.folder_access
         let item = state.items.first(where: { $0.id == id })

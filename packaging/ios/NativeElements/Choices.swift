@@ -13,7 +13,7 @@ public struct SegmentedChoice: View {
     if size.isAccessibilitySize {
       ChoiceMenu(title, options: items, selection: $value)
     } else {
-      Picker(title, selection: $value) { ForEach(items, id: \.self) { Text($0).tag($0) } }
+      Picker(title, selection: $value) { ForEach(items, id: \.self) { Text(PanelStrings.text($0)).tag($0) } }
         .pickerStyle(.segmented).frame(minHeight: 44)
     }
   }
@@ -22,7 +22,9 @@ public struct SegmentedChoice: View {
 public struct StyleRail: View {
   let items: [String]
   @Binding var selected: String
-  public init(_ items: [String], selection: Binding<String>) {
+  let allowed: (String) -> Bool
+  public init(_ items: [String], selection: Binding<String>, allowed: @escaping (String) -> Bool = { _ in true }) {
+    self.allowed = allowed
     self.items = items
     _selected = selection
   }
@@ -31,9 +33,9 @@ public struct StyleRail: View {
       OverflowRail {
         HStack(spacing: 4) {
           ForEach(items, id: \.self) { name in
-            PresetButton(name, selected: selected == name, font: paragraphStyleFont(name)) {
+            PresetButton(PanelStrings.text(name), selected: selected == name, font: paragraphStyleFont(name)) {
               selected = name
-            }.id(name)
+            }.disabled(!allowed(name)).id(name)
           }
         }.scrollTargetLayout()
       }.scrollTargetBehavior(.viewAligned).onAppear { reader.scrollTo(selected, anchor: .center) }

@@ -232,7 +232,8 @@ final class EditorHost: FeiRouteController {
     private final class EditingBarContainer: UIView {
         weak var bar: FeiEditorToolbar?
         override func point(inside point:CGPoint,with event:UIEvent?) -> Bool {
-            super.point(inside:point,with:event) && (bar?.acceptsDockTouch(point,from:self) ?? true)
+            if let bar, bar.showsCommandDock { return bar.acceptsDockTouch(point,from:self) }
+            return super.point(inside:point,with:event)
         }
     }
     private let editorToolbarContainer = EditingBarContainer()
@@ -674,6 +675,7 @@ final class EditorHost: FeiRouteController {
         }
         toolbarState = state
         (editingPanel?.viewControllers.first as? FeiObjectForm)?.updateUndoAvailability()
+        (editingPanel?.viewControllers.first as? FeiEditorControls)?.updateUndoAvailability()
         editorToolbarContainer.isUserInteractionEnabled = !state.conflict_review
         refreshEditorLayout()
         #if FEI_MOBILE_QA

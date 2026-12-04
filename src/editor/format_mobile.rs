@@ -184,7 +184,7 @@ impl Editor {
         let stamp = SelectionStamp::capture(self,"format");
         let target = if self.core.sel.anchor == self.core.sel.head {
             tr("当前插入点","Insertion point").to_string()
-        } else { self.core.selected_text().lines().next().unwrap_or("").chars().take(40).collect() };
+        } else { tr("已选文字","Selected text").to_string() };
         let request = json!({"serial":stamp.serial,"namespace":"format","command":"format-action","title":tr("文字与段落","Text and paragraph"),
             "done":tr("完成","Done"),"context":target,"resume":tr("继续输入","Continue typing"),"initial":initial.filter(|s|matches!(*s,"blocks"|"writing") || !self.markdown && matches!(*s,"text-colors"|"text-highlights")),"sections":self.native_format_sections("",false)});
         self.format_menu = Some(stamp);
@@ -192,14 +192,22 @@ impl Editor {
         show_format_request(&request);
     }
 
+    pub(crate) fn mobile_text_cleanup(&mut self, name:&str, window:&mut Window, cx:&mut Context<Self>) {
+        if self.read_only || self.marked.is_some() || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) {return}
+        match name {
+            "copy-markdown" => self.copy_markdown(cx),
+            "paste-plain" => { crate::gpui_compat::focus(window,&self.focus,cx); self.paste(true,window,cx); }
+            "space-document" => self.space_document_text(window,cx),
+            _=>{}
+        }
+    }
+
     pub(crate) fn mobile_format_action(&mut self, serial: u64, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(stamp) = self.format_menu.take() else { return };
         if !stamp.matches(self,serial,"format") || self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { self.invalidate_table_controls(); return; }
         if name == "link" { self.link_from_selection(window,cx); return; }
         match name {
-            "copy-markdown" => self.copy_markdown(cx),
-            "paste-plain" => { crate::gpui_compat::focus(window,&self.focus,cx); self.paste(true,window,cx); }
-            "space-document" => self.space_document_text(window,cx),
+            "copy-markdown"|"paste-plain"|"space-document" => self.mobile_text_cleanup(name,window,cx),
             "last-color" if !self.markdown => {
                 let (text,background) = self.last_color.clone();
                 self.apply_color(Some(text),Some(background),window,cx);

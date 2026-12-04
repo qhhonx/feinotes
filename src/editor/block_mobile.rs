@@ -279,6 +279,7 @@ impl Editor {
             ]),group("position","",false,vec![
                 row("up",tr("上移","Move up"),self.core.adjacent_move_target(&ids,false).is_some()),
                 row("down",tr("下移","Move down"),self.core.adjacent_move_target(&ids,true).is_some()),
+                row("collapse",tr("收回到单块","Select one block"),ids.len() > 1),
                 clear,
             ])]});
         self.format_menu = Some(stamp);
@@ -320,6 +321,9 @@ impl Editor {
                 }
                 "up" | "down" => {
                     self.move_adjacent_blocks(&self.core.block_sel_ids(),name == "down",window,cx);
+                }
+                "collapse" => {
+                    if let Some(range)=self.core.block_sel { self.core.select_block(range.anchor); }
                 }
                 "deselect" => {
                     self.core.clear_block_sel();

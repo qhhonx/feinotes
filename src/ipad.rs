@@ -1076,6 +1076,13 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                                 editor.update(cx,|ed,cx| ed.apply_inline_format(name,window,cx));
                             }
                         }
+                        "text-cleanup" if workspace.view == crate::app::View::Doc && workspace.history.is_none()
+                            && !workspace.library_switching && workspace.confirm.is_none() && id == workspace.current
+                            && command.scope.as_deref() == Some(editor_scope(workspace).as_str()) => {
+                            if let (Some(name),Some(editor)) = (command.value.as_deref(),workspace.editor.as_ref()) {
+                                editor.update(cx,|ed,cx| ed.mobile_text_cleanup(name,window,cx));
+                            }
+                        }
                         "format-menu" => {
                             if let Some(editor) = &workspace.editor { editor.update(cx,|ed,cx| ed.present_format_controls(command.value.as_deref(),cx)); }
                         }
