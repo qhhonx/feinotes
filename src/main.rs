@@ -43,7 +43,7 @@ mod ipad;
 mod ipad_browser;
 #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
 mod ipad_database;
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync")))]
 mod ipad_notifications;
 #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
 mod ipad_session;

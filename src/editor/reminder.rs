@@ -259,6 +259,7 @@ pub(crate) fn reminder_label(r: &InlineReminder, sep: &str) -> String {
 }
 
 /// The system notification's body.
+#[cfg(not(any(target_os = "ios", all(target_os = "macos", feature = "cloudkit-sync"))))]
 pub fn notification(r: &InlineReminder) -> String {
     crate::localized_format!("日期提醒：{}", "Reminder: {}", reminder_label(r, " "))
 }
@@ -354,6 +355,8 @@ impl Editor {
         // A Markdown file can't keep a reminder (⌘⌥W included).
         if self.markdown { return; }
         if let Some(p) = self.core.insert_reminder(&default_reminder(now())) {
+            #[cfg(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync")))]
+            crate::ipad_notifications::request_permission();
             self.changed(window, cx);
             self.open_reminder(p, cx);
         }
@@ -382,6 +385,8 @@ impl Editor {
             return self.close_reminder(window, cx);
         };
         let r = f(&old);
+        #[cfg(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync")))]
+        if !old.should_notify && r.should_notify { crate::ipad_notifications::request_permission(); }
         if r != old {
             self.core.set_reminder(at_, &r);
             self.changed_preserving_viewport(window, cx);
@@ -905,7 +910,9 @@ impl Editor {
             "object-close" | "object-submit"=>self.close_reminder(window,cx),
             "object-edit"=>match edit {
                 Some(("whole",value)) if value == "true" || value == "false"=>self.apply_reminder(|r|toggle(r,value == "true",r.should_notify,now()),window,cx),
-                Some(("notify",value)) if value == "true" || value == "false"=>self.apply_reminder(|r|toggle(r,r.whole_day,value == "true",now()),window,cx),
+                Some(("notify",value)) if value == "true" || value == "false" => {
+                    self.apply_reminder(|r|toggle(r,r.whole_day,value == "true",now()),window,cx);
+                },
                 Some(("when",value))=>if let Some(value) = super::object_mobile::date_millis(value) {
                     self.apply_reminder(|r| { let moved = on_day(r,day_of(value)); if r.whole_day { moved } else { at_time(&moved,value-day_start(value)) } },window,cx);
                 },

@@ -149,6 +149,15 @@ impl Editor {
         self.open_comments(window, cx);
     }
 
+    #[cfg(target_os = "ios")]
+    pub(crate) fn open_reply_notification(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.comments_available() || !self.threads_in_view().iter().any(|t| t.id == id) { return false; }
+        self.comments.context = None;
+        self.select_comment(id.to_string(),cx);
+        self.open_comments(window,cx);
+        true
+    }
+
     fn open_comments(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.comments.open = true;
         #[cfg(target_os = "ios")]
@@ -316,6 +325,14 @@ impl Editor {
         if !self.can_comment(cx) { return false; }
         let Some(author) = author(true) else { return false; };
         let id = uuid::Uuid::new_v4().to_string();
+        #[cfg(target_os = "ios")]
+        if thread.is_none() && self.comments.shared_note.is_some() {
+            crate::ipad_notifications::request_permission();
+            #[cfg(feature = "cloudkit-sync")]
+            if let Some(room) = crate::cloud_sync::scope(&self.library_root,cx) {
+                crate::ipad_notifications::watch_room(&crate::store::Store::root_dir(), &room.note);
+            }
+        }
         let thread = thread.unwrap_or_else(|| id.clone());
         let order = self.core.doc.comments.values().map(|event| event.order).max().unwrap_or_default().saturating_add(1);
         let event = CommentEvent { thread: thread.clone(), order, time: crate::time::now(), author, change };

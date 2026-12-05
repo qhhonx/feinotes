@@ -44,9 +44,7 @@ extension ApprovedPanel {
               v.lead, options: options("advance").map(\.title),
               selection: bind(\.lead))
           }
-          ElementAction(PanelStrings.text("通知设置"), .label("arrow.up.right")) {
-            formAction("permission")
-          }
+          FeiDatePermissionAction { formAction("permission") }
         }
       }
     case .link:
@@ -206,4 +204,15 @@ extension ApprovedPanel {
     }
   }
 
+}
+
+private struct FeiDatePermissionAction: View {
+  @ObservedObject private var service = FeiReminderNotifications.shared
+  let action: () -> Void
+  var body: some View {
+    let title = service.snapshot.authorization == .denied
+      ? service.text("系统通知已关闭", "Notifications off")
+      : PanelStrings.text("通知设置")
+    ElementAction(title, .label("arrow.up.right")) { action() }
+  }
 }

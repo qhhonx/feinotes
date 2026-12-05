@@ -37,12 +37,14 @@ work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/fei-ios-testflight.XXXXXX")
 chmod 700 "$work"
 keychain=
 profile_added=
+widget_profile_added=
 changed_keychains=
 previous_keychains=()
 cleanup() {
     if [[ -n "$changed_keychains" ]]; then security list-keychains -d user -s "${previous_keychains[@]}"; fi
     if [[ -n "$keychain" ]]; then security delete-keychain "$keychain" >/dev/null 2>&1 || true; fi
     if [[ -n "$profile_added" ]]; then rm -f "$profile_added"; fi
+    if [[ -n "$widget_profile_added" ]]; then rm -f "$widget_profile_added"; fi
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -56,7 +58,8 @@ if [[ "$existing" == new ]]; then
     : "${FEI_IOS_APP_CERT_SHA1:?}" "${FEI_IOS_PROFILE_UUID:?}" "${FEI_IOS_CERT_PASSWORD:?}"
     printf '%s' "${FEI_IOS_APP_CERT_B64:?}" | base64 -D > "$work/certificate.p12"
     printf '%s' "${FEI_IOS_STORE_PROFILE_B64:?}" | base64 -D > "$work/store.mobileprovision"
-    unset FEI_IOS_APP_CERT_B64 FEI_IOS_STORE_PROFILE_B64
+    printf '%s' "${FEI_WIDGET_PROFILE_B64:?Missing countdown extension distribution profile}" | base64 -D > "$work/widget.mobileprovision"
+    unset FEI_IOS_APP_CERT_B64 FEI_IOS_STORE_PROFILE_B64 FEI_WIDGET_PROFILE_B64
     python3 -B packaging/ios/release.py profile "$work/store.mobileprovision" "$FEI_IOS_APP_CERT_SHA1" "$FEI_IOS_PROFILE_UUID"
     while IFS= read -r path; do previous_keychains+=("$path"); done < <(
         security list-keychains -d user | sed -E 's/^[[:space:]]*"//; s/"$//')
@@ -79,6 +82,13 @@ if [[ "$existing" == new ]]; then
     [[ ! -e "$profile_path" ]] || { echo 'Refusing to overwrite an existing profile.'; exit 1; }
     cp "$work/store.mobileprovision" "$profile_path"
     profile_added="$profile_path"
+    FEI_WIDGET_PROFILE_UUID=$(security cms -D -i "$work/widget.mobileprovision" | plutil -extract UUID raw -)
+    export FEI_WIDGET_PROFILE_UUID
+    widget_path="$profile_dir/$FEI_WIDGET_PROFILE_UUID.mobileprovision"
+    if [[ ! -e "$widget_path" ]]; then
+        cp "$work/widget.mobileprovision" "$widget_path"
+        widget_profile_added="$widget_path"
+    fi
     export FEI_TESTFLIGHT_BETA=1 FEI_IOS_PRODUCT_CLOUD=1 FEI_MOBILE_QA=0
     unset FEI_STOREKIT_ANNUAL_PRODUCT FEI_STOREKIT_MONTHLY_PRODUCT
     bash packaging/ios/prepare-gpui.sh
@@ -88,7 +98,7 @@ if [[ "$existing" == new ]]; then
         -configuration TestFlight -destination 'generic/platform=iOS'
         -derivedDataPath "$work/derived" MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build"
         DEVELOPMENT_TEAM="$signing_team" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$FEI_IOS_APP_CERT_SHA1"
-        PROVISIONING_PROFILE="$FEI_IOS_PROFILE_UUID" "OTHER_CODE_SIGN_FLAGS=--keychain $keychain")
+        FEI_IOS_PROFILE_UUID="$FEI_IOS_PROFILE_UUID" FEI_WIDGET_PROFILE_UUID="$FEI_WIDGET_PROFILE_UUID" "OTHER_CODE_SIGN_FLAGS=--keychain $keychain")
     xcodebuild "${xcode_args[@]}" -showBuildSettings -json > "$work/settings.json"
     python3 -B packaging/ios/release.py settings "$work/settings.json"
     umask 022
@@ -97,7 +107,7 @@ if [[ "$existing" == new ]]; then
     python3 -B packaging/ios/release.py verify "$app" "$version" "$build" "$FEI_IOS_APP_CERT_SHA1" "$FEI_IOS_PROFILE_UUID"
     python3 -B packaging/ios/privacy-audit.py "$app"
     for destination in export upload; do
-        python3 -B packaging/ios/release.py export-options "$work/store.mobileprovision" "$FEI_IOS_APP_CERT_SHA1" \
+        python3 -B packaging/ios/release.py export-options --widget-profile "$work/widget.mobileprovision" "$work/store.mobileprovision" "$FEI_IOS_APP_CERT_SHA1" \
             "$FEI_IOS_PROFILE_UUID" "$destination" "$work/ExportOptions.plist"
         xcodebuild -quiet -exportArchive -archivePath "$work/FeiNotes.xcarchive" \
             -exportOptionsPlist "$work/ExportOptions.plist" -exportPath "$work/$destination" \

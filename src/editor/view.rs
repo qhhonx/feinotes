@@ -192,6 +192,10 @@ pub struct Editor {
     #[cfg(all(target_family = "wasm", feature = "web-sync"))]
     pub(crate) web_document_id: Option<String>,
     pub(crate) embedded_store: Option<crate::shared_store::SharedStore>,
+    #[cfg(target_os = "ios")]
+    pub(crate) notification_document: Option<(String,String)>,
+    #[cfg(target_os = "ios")]
+    pub(super) draft_timers: Vec<u64>,
     pub core: Core,
     pub focus: FocusHandle,
     pub cache: LayoutCache,
@@ -520,6 +524,10 @@ impl Editor {
         subs.extend(rm_subs);
         let mut e = Editor {
             embedded_store: None,
+            #[cfg(target_os = "ios")]
+            notification_document: None,
+            #[cfg(target_os = "ios")]
+            draft_timers: Vec::new(),
             library_root: crate::store::Store::root_dir(),
             #[cfg(all(target_family = "wasm", feature = "web-sync"))]
             web_shared_route: None,

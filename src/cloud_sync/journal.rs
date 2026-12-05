@@ -561,11 +561,30 @@ fn apply_document(db: &Connection, root: &Path, id: &str, room: Option<&shared::
             let (current, _, front) = Store::read_sync_body(db, id, trashed)?;
             if let Some(room) = room && current.comments != doc.comments {
                 let local = super::author_evidence::identity(&room.note, account);
-                let peers: HashSet<_> = crate::block_authors::compact(super::author_evidence::read(db, id)?)
-                    .iter().filter_map(|span| span.collaborator_peer(&local)).collect();
+                let evidence = crate::block_authors::compact(super::author_evidence::read(db, id)?);
+                let peers: HashSet<_> = evidence.iter().filter_map(|span| span.collaborator_peer(&local)).collect();
                 let events = loro.get_map("fei-comments");
                 activity::reconcile_replies(db, id, &doc.comments, |key| !current.comments.contains_key(key)
                     && events.get_last_editor(key).is_some_and(|peer| peers.contains(&peer)))?;
+                #[cfg(any(test,target_os = "ios"))]
+                let own_author = crate::settings::prefs().comment_author;
+                #[cfg(any(test,target_os = "ios"))]
+                for thread in fdl_core::comments::threads(&doc.comments).into_iter().filter(|t| !t.resolved) {
+                    let identity = |key: &str| events.get_last_editor(key)
+                        .and_then(|peer| evidence.iter().find_map(|span| span.author_for_peer(peer)));
+                    let mine = identity(thread.id).map(|who| who.id == local).unwrap_or_else(|| {
+                        // An existing personal annotation can predate its first CloudKit edit.
+                        !own_author.is_empty() && current.comments.get(thread.id).is_some_and(|root| root.author == own_author)
+                    });
+                    if !mine { continue; }
+                    for reply in thread.messages.iter().skip(1).filter(|m| !current.comments.contains_key(m.id)) {
+                        if let Some(who) = identity(reply.id).filter(|who| who.id != local) {
+                            let preview: String = reply.text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
+                            db.execute("INSERT OR IGNORE INTO shared_reply_alerts VALUES (?1,?2,?3,?4,?5,?6)",
+                                rusqlite::params![id,reply.id,thread.id,who.name,preview,doc.title.text])?;
+                        }
+                    }
+                }
             }
             if current != doc || front != merged_front { archive(db, id, &current, &front, protect_versions)?; }
         }
@@ -1274,6 +1293,25 @@ impl Journal {
             OR EXISTS(SELECT 1 FROM shared_unread_replies r JOIN library_entries e ON e.id = r.note)", [], |r| r.get(0))?)
     }
 
+    #[cfg(target_os = "ios")]
+    pub(super) fn finish_reply_alert(&self,note:&str,message:&str) -> Result<()> {
+        self.db.execute("DELETE FROM shared_reply_alerts WHERE note=?1 AND message=?2",[note,message])?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(super) fn pending_reply_alerts(&self) -> Result<Vec<serde_json::Value>> {
+        self.db.execute("DELETE FROM shared_reply_alerts AS a WHERE NOT EXISTS
+            (SELECT 1 FROM shared_unread_replies r WHERE r.note=a.note AND r.message=a.message)",[])?;
+        let Some(room) = self.room() else { return Ok(vec![]); };
+        let mut query = self.db.prepare_cached("SELECT note,message,thread,author,preview,title FROM shared_reply_alerts ORDER BY rowid")?;
+        Ok(query.query_map([], |row| Ok(serde_json::json!({
+            "document":row.get::<_,String>(0)?,"message":row.get::<_,String>(1)?,"thread":row.get::<_,String>(2)?,
+            "author":row.get::<_,Option<String>>(3)?,"preview":row.get::<_,String>(4)?,"title":row.get::<_,String>(5)?,
+            "room":room.note,"library":crate::ipad_notifications::namespace(),"english":crate::settings::english()
+        })))?.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub(super) fn unread_replies(&self, note: &str) -> Result<HashSet<String>> {
         if self.room.is_none() || self.access == Some(Access::Revoked) { return Ok(HashSet::new()); }
         activity::unread_replies(&self.db, note)
@@ -1354,6 +1392,7 @@ impl Journal {
                 tx.execute("DELETE FROM library_entries", [])?;
                 tx.execute("DELETE FROM shared_author_evidence", [])?;
                 tx.execute("DELETE FROM shared_unread_replies", [])?;
+                tx.execute("DELETE FROM shared_reply_alerts", [])?;
             }
         }
         if let Some(receipt) = &page.retention {
@@ -2269,6 +2308,46 @@ fn shared_reply_receipts_follow_visible_replies_and_survive_replay() -> Result<(
     add(&mut body, "archive", Change::Resolve { resolved: true }, "remote-device");
     deliver(&mut receiver, make_edit(&body, 82, remote, true)?)?;
     assert!(receiver.unread_replies(&id)?.is_empty());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn reply_notification_is_directed_by_account_and_deduplicated() -> Result<()> {
+    use fdl_core::comments::{Change, CommentEvent};
+    let fixture = HistoryFixture::new()?;
+    let note = uuid::Uuid::new_v4().to_string();
+    let room = shared::Room { scope: shared::Scope { note:note.clone(),owner:None,folder:false },title:"Review".into() };
+    std::fs::write(fixture.0.join(".cloud-restore-ready"), format!("{}\nshared\n","a".repeat(64)))?;
+    std::fs::write(fixture.0.join(shared::MARKER),serde_json::to_vec(&room)?)?;
+    let mut receiver = Journal::open(&fixture.0,None)?;
+    let mut doc = crate::docxml::parse("<title>Meeting</title><p>Draft</p>")?;
+    receiver.seed_shared(&doc,"",DocKind::Doc)?;
+    let me = super::author_evidence::identity(&note,&receiver.account);
+    let remote = "b".repeat(32);
+    let mut add = |key:&str,thread:&str,change,peer:u64,identity:&str| -> Result<()> {
+        let source = receiver.text_state(&note)?.unwrap();
+        let events = std::sync::Arc::make_mut(&mut doc.comments);
+        events.insert(key.into(),CommentEvent {thread:thread.into(),order:events.len() as u64,time:1,author:format!("device-{peer}"),change});
+        let edit = Edit {id:uuid::Uuid::new_v4().to_string(),note:note.clone(),collaborator:identity != me,
+            author:Some(crate::block_authors::Identity {id:identity.into(),name:Some("Reviewer".into()),owner:false}),
+            data:super::Bytes(content::edit(&source,peer,&doc)?.unwrap())};
+        for _ in 0..2 {
+            receiver.receive(Changes {retention:None,uploaded:vec![],edits:vec![edit.clone()],token:Some(super::Bytes(vec![1])),
+                more:false,legacy:false,room_access:Some(Access::Owner),upload_quota_exceeded:false,
+                #[cfg(feature="devtools")] cursor_replayed:false})?;
+            receiver.merge(&Default::default())?;
+        }
+        Ok(())
+    };
+    add("mine","mine",Change::Start {anchor:vec![],text:"My thread".into()},70,&me)?;
+    add("theirs","theirs",Change::Start {anchor:vec![],text:"Other thread".into()},82,&remote)?;
+    add("directed","mine",Change::Reply {text:"Remote reply".into()},82,&remote)?;
+    add("unrelated","theirs",Change::Reply {text:"Another reply".into()},82,&remote)?;
+    add("own","mine",Change::Reply {text:"My other device".into()},78,&me)?;
+    let mut query = receiver.db.prepare("SELECT message,preview FROM shared_reply_alerts")?;
+    let rows = query.query_map([],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(rows,vec![("directed".into(),"Remote reply".into())]);
     Ok(())
 }
 

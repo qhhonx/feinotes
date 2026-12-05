@@ -1,16 +1,35 @@
+#if os(iOS)
 import UIKit
-import UserNotifications
+#else
+import AppKit
+#endif
+import Combine
+@preconcurrency import UserNotifications
 
 @MainActor
-final class FeiReminderNotifications: NSObject, UNUserNotificationCenterDelegate {
-    struct Plan: Decodable {
-        struct Item: Decodable { let identifier: String; let document: String; let title: String; let body: String; let at: Int64 }
-        let namespace: String; let english: Bool; let total: Int; let requests: [Item]
+final class FeiReminderNotifications: NSObject, UNUserNotificationCenterDelegate, ObservableObject {
+    struct Plan: Codable {
+        struct Item: Codable, Equatable { let identifier: String; let document: String; let title: String; let body: String; let at: Int64; let anchor: String? }
+        let namespace: String; let english: Bool; let total: Int; let requests: [Item]; let current: String?; let timers: [UInt64]?; let documents: [String]?; let cloud: Bool?; let trackedTimers: [String:[UInt64]]?
+    }
+    struct Row: Equatable {
+        let title: String
+        let detail: String
+        let at: Date
+        let document: String
+        let library: String
+        let anchor: String?
+        init(_ request: UNNotificationRequest, at: Date) {
+            let info = request.content.userInfo
+            self.at = at; title = request.content.title; detail = request.content.body
+            document = info["document"] as? String ?? ""; library = info["library"] as? String ?? ""
+            anchor = info["anchor"] as? String
+        }
     }
     struct Snapshot: Equatable {
         var authorization = UNAuthorizationStatus.notDetermined
-        var pending: [String] = []
-        var delivered: [String] = []
+        var pending: [Row] = []
+        var delivered: [Row] = []
         var error: String?
         var total = 0
     }
@@ -19,16 +38,64 @@ final class FeiReminderNotifications: NSObject, UNUserNotificationCenterDelegate
     private var plan: Plan?
     private var revision: UInt64 = 0
     private var running = false
+
+#if os(iOS)
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+#endif
+
     private var permissionError: String?
-    private var openResponse: (String,String)?
-    private(set) var snapshot = Snapshot()
+    private var openResponse: (String,String,String?)?
+    private var switchingForResponse = false
+    private let modesKey = "fei.reminders.libraryModes.v1"
+    private let planKey = "fei.reminders.byLibrary.v2"
+    private lazy var libraries: [String:[Plan.Item]] = {
+        guard let data = UserDefaults.standard.data(forKey:planKey) else { return [:] }
+        return (try? JSONDecoder().decode([String:[Plan.Item]].self,from:data)) ?? [:]
+    }()
+    func open(_ document: String, library: String, anchor: String?) {
+        switchingForResponse = false
+        openResponse = (document,library,anchor)
+        openPendingResponse()
+    }
+    @Published private(set) var snapshot = Snapshot()
     var english = false
+
+#if os(iOS)
     weak var screen: FeiReminderSettings?
+#endif
+
     func text(_ zh: String,_ en: String) -> String { english ? en : zh }
-    func start() { center.delegate = self; refresh() }
+    func start() {
+        center.delegate = self
+        #if os(iOS)
+        FeiCountdownTracker.shared.publishRoutes()
+        #endif
+        refresh()
+    }
+    #if os(iOS)
+    func becameActive() {
+        if let plan { FeiCountdownTracker.shared.reconcile(plan); FeiReplyDelivery.shared.recover(library:plan.namespace,force:true) }
+        refresh()
+    }
+    #endif
     func receive(_ plan: Plan) {
         self.plan = plan; english = plan.english
+        if let cloud = plan.cloud {
+            var modes = UserDefaults.standard.dictionary(forKey:modesKey) as? [String:Bool] ?? [:]
+            if modes[plan.namespace] != cloud { modes[plan.namespace] = cloud; UserDefaults.standard.set(modes,forKey:modesKey) }
+        }
+        if libraries[plan.namespace] != plan.requests {
+            libraries[plan.namespace] = plan.requests
+            if let data = try? JSONEncoder().encode(libraries) { UserDefaults.standard.set(data,forKey:planKey) }
+        }
+
+#if os(iOS)
+        FeiCountdownTracker.shared.reconcile(plan)
+        FeiReplyDelivery.shared.recover(library:plan.namespace)
+#else
+        center.delegate = self
+#endif
+
         refresh()
         openPendingResponse()
     }
@@ -37,10 +104,16 @@ final class FeiReminderNotifications: NSObject, UNUserNotificationCenterDelegate
         guard !running else { return }
         running = true
         Task {
+
+#if os(iOS)
             backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Reminder schedule") {
                 Task { @MainActor in self.finishBackgroundTask() }
             }
             defer { running = false; finishBackgroundTask() }
+#else
+            defer { running = false }
+#endif
+
             repeat {
                 let current = revision
                 await reconcile(current)
@@ -48,30 +121,49 @@ final class FeiReminderNotifications: NSObject, UNUserNotificationCenterDelegate
             } while true
         }
     }
+
+#if os(iOS)
     private func finishBackgroundTask() {
         guard backgroundTask != .invalid else { return }
         UIApplication.shared.endBackgroundTask(backgroundTask)
         backgroundTask = .invalid
     }
+
+#endif
+    static func futureRequests(_ libraries:[String:[Plan.Item]],after now:Double) -> [(String,Plan.Item)] {
+        var future: [(String,Plan.Item)] = []
+        for (library,items) in libraries {
+            for item in items where Double(item.at) > now { future.append((library,item)) }
+        }
+        future.sort { left,right in
+            if left.1.at != right.1.at { return left.1.at < right.1.at }
+            return left.1.identifier < right.1.identifier
+        }
+        return future
+    }
     private func reconcile(_ current: UInt64) async {
         let settings = await center.notificationSettings()
         let existing = await center.pendingNotificationRequests()
-        let allowed = [.authorized,.provisional,.ephemeral].contains(settings.authorizationStatus)
+        let allowed = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
         if allowed { permissionError = nil }
         let now = Date().timeIntervalSince1970*1000
-        let desired = allowed ? (plan?.requests ?? []).filter { Double($0.at) > now } : []
-        let wanted = Set(desired.map(\.identifier))
+        let future = Self.futureRequests(libraries,after:now)
+        let otherCount = existing.filter { !$0.identifier.hasPrefix("fei.reminder.") }.count
+        let available = min(60,max(0,64-otherCount))
+        let desired = allowed ? Array(future.prefix(available)) : []
+        let wanted = Set(desired.map { $0.1.identifier })
         let obsolete = existing.filter { $0.identifier.hasPrefix("fei.reminder.") && !wanted.contains($0.identifier) }.map(\.identifier)
         guard current == revision else { return }
         if plan != nil { center.removePendingNotificationRequests(withIdentifiers: obsolete) }
         let known = Dictionary(existing.map { ($0.identifier,$0) },uniquingKeysWith: { a,_ in a })
         var error: String?
-        for item in desired {
+        for (library,item) in desired {
             guard current == revision else { return }
-            if let old = known[item.identifier],old.trigger is UNCalendarNotificationTrigger,old.content.title == item.title,old.content.body == item.body,old.content.userInfo["at"] as? String == String(item.at) { continue }
+            if let old = known[item.identifier],old.trigger is UNCalendarNotificationTrigger,old.content.title == item.title,old.content.body == item.body,old.content.userInfo["anchor"] as? String == item.anchor,old.content.userInfo["at"] as? String == String(item.at) { continue }
             let content = UNMutableNotificationContent()
             content.title = item.title; content.body = item.body; content.sound = .default
-            content.userInfo = ["document":item.document,"library":plan?.namespace ?? "","at":String(item.at)]
+            content.userInfo = ["document":item.document,"library":library,"at":String(item.at)]
+            if let anchor = item.anchor { content.userInfo["anchor"] = anchor }
             guard Double(item.at)/1000 > Date().timeIntervalSince1970 else { continue }
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = TimeZone(secondsFromGMT: 0)!
@@ -84,8 +176,17 @@ final class FeiReminderNotifications: NSObject, UNUserNotificationCenterDelegate
         let pending = await center.pendingNotificationRequests()
         let delivered = await center.deliveredNotifications()
         guard current == revision else { return }
-        snapshot = Snapshot(authorization: settings.authorizationStatus,pending: pending.filter { $0.identifier.hasPrefix("fei.reminder.") }.map { $0.content.title }.sorted(),delivered: delivered.filter { $0.request.identifier.hasPrefix("fei.reminder.") }.sorted { $0.date > $1.date }.map { $0.request.content.title },error: error ?? permissionError,total: plan?.total ?? 0)
+        let scheduled = pending.filter { $0.identifier.hasPrefix("fei.reminder.") }.map { req in
+            Row(req,at:(req.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate() ?? .distantFuture)
+        }.sorted { $0.at < $1.at }
+        let history = delivered.filter { $0.request.identifier.hasPrefix("fei.reminder.") }
+            .map { Row($0.request,at:$0.date) }.sorted { $0.at > $1.at }
+        snapshot = Snapshot(authorization:settings.authorizationStatus,pending:scheduled,delivered:history,error:error ?? permissionError,total:future.count)
+
+#if os(iOS)
         screen?.update()
+#endif
+
     }
     func requestPermission() {
         Task {
@@ -94,28 +195,81 @@ final class FeiReminderNotifications: NSObject, UNUserNotificationCenterDelegate
             refresh()
         }
     }
+
+#if os(iOS)
     func openSystemSettings() {
         if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
     }
+
+#endif
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,willPresent notification: UNNotification,withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler(notification.request.identifier.hasPrefix("fei.reminder.") ? [.banner,.sound,.list] : [])
+        let id = notification.request.identifier
+
+#if os(iOS)
+        if id.hasPrefix("fei.reply.") {
+            let info = notification.request.content.userInfo
+            Task { @MainActor in
+                let visible = FeiReplyDelivery.shared.isVisible(info)
+                completionHandler(visible ? [] : [.banner,.sound,.list])
+            }
+        } else {
+            completionHandler(id.hasPrefix("fei.reminder.") || id.hasPrefix("fei.timer.") ? [.banner,.sound,.list] : [])
+        }
+
+#else
+        completionHandler(id.hasPrefix("fei.reminder.") ? [.banner,.sound,.list] : [])
+#endif
         Task { @MainActor in self.refresh() }
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,didReceive response: UNNotificationResponse,withCompletionHandler completionHandler: @escaping () -> Void) {
-        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,response.notification.request.identifier.hasPrefix("fei.reminder."),let document = response.notification.request.content.userInfo["document"] as? String,let library = response.notification.request.content.userInfo["library"] as? String {
-            Task { @MainActor in self.openResponse = (document,library); self.openPendingResponse(); self.refresh() }
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,["fei.reminder.","fei.timer.","fei.reply."].contains(where: response.notification.request.identifier.hasPrefix),let document = response.notification.request.content.userInfo["document"] as? String,let library = response.notification.request.content.userInfo["library"] as? String {
+            let anchor = response.notification.request.content.userInfo["anchor"] as? String
+            #if os(iOS)
+            let message = response.notification.request.content.userInfo["message"] as? String
+            #endif
+            Task { @MainActor in
+                #if os(iOS)
+                FeiCommentsController.requestedMessage = message
+                #endif
+                self.open(document,library:library,anchor:anchor); self.refresh()
+            }
         }
         completionHandler()
     }
     private func openPendingResponse() {
-        guard plan != nil,let (document,library) = openResponse else { return }
+        guard let plan,let (document,library,anchor) = openResponse else { return }
+
+#if os(iOS)
+        if library != plan.namespace, let modes = UserDefaults.standard.dictionary(forKey:modesKey) as? [String:Bool],
+           let cloud = modes[library],cloud != plan.cloud {
+            if !switchingForResponse {
+                switchingForResponse = true
+                let action = cloud ? "library-cloud" : "library-local"
+                DispatchQueue.main.async { "{\"action\":\"\(action)\"}".withCString { fei_ios_command($0) } }
+            }
+            return
+        }
+
+#endif
         openResponse = nil
-        if let data = try? JSONSerialization.data(withJSONObject: ["action":"reminder-open","id":document,"value":library]),let json = String(data: data,encoding: .utf8) {
+        var command = ["action":"reminder-open","id":document,"value":library]
+        command["scope"] = anchor
+
+#if os(iOS)
+        if let data = try? JSONSerialization.data(withJSONObject: command),let json = String(data: data,encoding: .utf8) {
             DispatchQueue.main.async { json.withCString { fei_ios_command($0) } }
         }
+#else
+        if let data = try? JSONSerialization.data(withJSONObject:command) {
+            FeiMacDateResponse.shared.put(library,data)
+        }
+#endif
+
     }
 }
 
+
+#if os(iOS)
 @MainActor
 final class FeiReminderSettings: UITableViewController {
     private let service = FeiReminderNotifications.shared
@@ -165,9 +319,16 @@ final class FeiReminderSettings: UITableViewController {
             cell.accessibilityIdentifier = "fei.reminder.notifications.permission"
         } else {
             let titles = indexPath.section == 1 ? service.snapshot.pending : service.snapshot.delivered
-            content.text = titles.isEmpty ? service.text("暂无提醒","No reminders") : titles[indexPath.row]
+            if titles.isEmpty { content.text = service.text("暂无提醒","No reminders") }
+            else {
+                let row = titles[indexPath.row]
+                content = UIListContentConfiguration.subtitleCell()
+                content.text = row.title
+                content.secondaryText = row.at.formatted(date:.abbreviated,time:.shortened) + " · " + row.detail
+                cell.accessoryType = .disclosureIndicator
+            }
             cell.accessibilityIdentifier = indexPath.section == 1 ? "fei.reminder.notifications.pending.\(indexPath.row)" : "fei.reminder.notifications.delivered.\(indexPath.row)"
-            cell.selectionStyle = .none
+            cell.selectionStyle = titles.isEmpty ? .none : .default
         }
         content.textProperties.numberOfLines = 0
         cell.contentConfiguration = content
@@ -175,7 +336,14 @@ final class FeiReminderSettings: UITableViewController {
     }
     override func tableView(_ tableView: UITableView,didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath,animated: true)
-        guard indexPath.section == 0,indexPath.row == 1 else { return }
+        if indexPath.section > 0 {
+            let rows = indexPath.section == 1 ? service.snapshot.pending : service.snapshot.delivered
+            guard rows.indices.contains(indexPath.row) else { return }
+            let row = rows[indexPath.row]
+            dismiss(animated:true) { self.service.open(row.document,library:row.library,anchor:row.anchor) }
+            return
+        }
+        guard indexPath.row == 1 else { return }
         if service.snapshot.authorization == .notDetermined { service.requestPermission() } else { service.openSystemSettings() }
     }
     static func present(english: Bool) {
@@ -194,12 +362,49 @@ final class FeiReminderSettings: UITableViewController {
     }
 }
 
+
+#endif
 @_cdecl("fei_ios_reminders_changed")
 @MainActor
 func feiIOSRemindersChanged(_ json: UnsafePointer<CChar>) {
+    #if os(macOS)
+    guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+    #endif
     guard let plan = try? JSONDecoder().decode(FeiReminderNotifications.Plan.self,from: Data(String(cString: json).utf8)) else { return }
     DispatchQueue.main.async { FeiReminderNotifications.shared.receive(plan) }
 }
+
+#if os(iOS)
 @_cdecl("fei_ios_present_reminder_settings")
 @MainActor
 func feiIOSPresentReminderSettings(_ english: Bool) { DispatchQueue.main.async { FeiReminderSettings.present(english: english) } }
+
+
+#endif
+@_cdecl("fei_ios_request_notification_permission")
+func feiRequestNotificationPermission() {
+    #if os(macOS)
+    guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+    #endif
+    Task { @MainActor in
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        if settings.authorizationStatus == .notDetermined { FeiReminderNotifications.shared.requestPermission() }
+    }
+}
+
+#if os(macOS)
+private final class FeiMacDateResponse: @unchecked Sendable {
+    static let shared = FeiMacDateResponse()
+    private let lock = NSLock()
+    private var pending: [String:Data] = [:]
+    func put(_ library:String,_ data:Data) { lock.withLock { pending[library] = data } }
+    func take(_ library:String) -> Data? { lock.withLock { pending.removeValue(forKey:library) } }
+}
+@_cdecl("fei_mac_take_date_response")
+func feiMacTakeDateResponse(_ raw:UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
+    guard let data = FeiMacDateResponse.shared.take(String(cString:raw)), let text = String(data:data,encoding:.utf8) else { return nil }
+    return strdup(text)
+}
+@_cdecl("fei_mac_free_date_response")
+func feiMacFreeDateResponse(_ raw:UnsafeMutablePointer<CChar>) { free(raw) }
+#endif

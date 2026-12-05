@@ -119,6 +119,19 @@ class IOSReleaseTest(TestCase):
                 settings = self.settings(); settings[0]['buildSettings'][key] = value
                 with self.assertRaises(ValueError): release.validate_settings(settings)
 
+    def test_countdown_extension_has_its_own_distribution_identity(self):
+        child = profile()
+        child['Entitlements']['application-identifier'] += '.countdown'
+        signer = hashlib.sha1(b'distribution certificate').hexdigest()
+        release.validate_widget_profile(child, signer)
+        with self.assertRaises(ValueError):
+            release.validate_widget_profile(profile(), signer)
+        child['ProvisionsAllDevices'] = True
+        with self.assertRaises(ValueError):
+            release.validate_widget_profile(child, signer)
+        mapping = release.export_options(profile(), signer, 'export', 'widget-uuid')['provisioningProfiles']
+        self.assertEqual(mapping, {release.BUNDLE: 'expected', release.BUNDLE + '.countdown': 'widget-uuid'})
+
     def test_export_never_renumbers_or_restricts_to_internal_testers(self):
         options = release.export_options(profile(), 'fingerprint', 'upload')
         self.assertFalse(options['manageAppVersionAndBuildNumber'])

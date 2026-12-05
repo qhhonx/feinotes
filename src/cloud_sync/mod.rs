@@ -401,6 +401,10 @@ pub(crate) fn check_account_revision(revision: u64) -> Result<()> {
         step: None, message: "The iCloud account status changed during this request.".into() }.into())
 }
 
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn fei_ios_wake_collaboration() { sync_resumed(1); }
+
 extern "C" fn sync_resumed(kind: i32) {
     if let Some(watch) = ACCOUNT_WATCH.get() {
         for (marker, sender, account) in watch.lock().unwrap().values() {
@@ -442,6 +446,19 @@ pub(crate) fn retry(root: &Path, cx: &mut App) {
     let Some(session) = cx.global_mut::<Sync>().0.get_mut(root) else { return };
     session.retry_attachments = true;
     let _ = session.sender.try_send(());
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) fn finish_reply_alert(room:&str,note:&str,message:&str,cx:&App) {
+    if let Ok(root) = shared::room_root(&Store::root_dir(),room) && let Some(sync) = session(&root,cx)
+        && sync.journal.room().is_some_and(|r|r.note == room && r.permits(note)) {
+        if let Err(error) = sync.journal.finish_reply_alert(note,message) { crate::logging::write(&format!("Reply notification receipt: {error}")); }
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) fn wake_reply_room(root:&Path,cx:&App) {
+    if let Some(sync) = session(root,cx) { let _ = sync.sender.try_send(()); }
 }
 
 pub(crate) fn retry_shared(root: &Path,cx: &mut App) {
@@ -982,6 +999,11 @@ fn merge(root: &Path, round: &mut progress::Round, cx: &mut App) -> Result<()> {
     let (library_changed, changed, attachments_ready) = journal.merge(&positions).inspect_err(|_| {
         journal.apply_wait.local_error = true;
     })?;
+    #[cfg(target_os = "ios")]
+    if journal.room().is_some() {
+        let alerts = journal.pending_reply_alerts()?;
+        if !alerts.is_empty() { crate::ipad_notifications::send_reply_alerts(&alerts); }
+    }
     round.applied |= journal.inbox_count()? < before;
     if library_changed || !changed.is_empty() {
         if let Some(scope) = scope(root, cx) { shared::original::refresh_owner(root, scope, None)?; }

@@ -100,6 +100,7 @@ jobs:
           ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
           FEI_IOS_APP_CERT_B64: ${{ secrets.FEI_IOS_APP_CERT_B64 }}
           FEI_IOS_CERT_PASSWORD: ${{ secrets.FEI_IOS_CERT_PASSWORD }}
+          FEI_WIDGET_PROFILE_B64: ${{ secrets.FEI_WIDGET_PROFILE_B64 }}
           FEI_IOS_STORE_PROFILE_B64: ${{ secrets.FEI_IOS_STORE_PROFILE_B64 }}
           FEI_IOS_APP_CERT_SHA1: ${{ secrets.FEI_IOS_APP_CERT_SHA1 }}
           FEI_IOS_PROFILE_UUID: ${{ secrets.FEI_IOS_PROFILE_UUID }}

@@ -8,6 +8,10 @@ import os
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication,didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool { FeiReminderNotifications.shared.start(); return true }
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable:Any],
+                     fetchCompletionHandler completion: @escaping (UIBackgroundFetchResult)->Void) {
+        FeiReplyDelivery.shared.receivedPush(userInfo,completion:completion)
+    }
     override func buildMenu(with builder: UIMenuBuilder) {
         super.buildMenu(with: builder)
         guard builder.system == .main else { return }
@@ -260,7 +264,7 @@ final class EditorScene: UIResponder, UIWindowSceneDelegate {
         FeiDocumentHandoff.setSceneWindow(window)
         gpui_ios_did_become_active(nil)
         fei_ios_presence_scene_active(true)
-        FeiReminderNotifications.shared.refresh()
+        FeiReminderNotifications.shared.becameActive()
     }
 
     func sceneWillResignActive(_ scene: UIScene) {
@@ -339,6 +343,7 @@ final class EditorHost: FeiRouteController {
     static weak var active: EditorHost?
     private static var pendingInvitation: URL?
     static func receiveInvitation(_ url: URL) {
+        if FeiCountdownTracker.shared.open(url) { return }
         // Rust validates the full invitation. Do not accept a share from a URL callback.
         guard url.scheme == "feinotes" || (url.scheme == "https" && ["feinotes.app","www.icloud.com","icloud.com","www.icloud.com.cn","icloud.com.cn"].contains(url.host ?? "")) else { return }
         pendingInvitation = url; active?.deliverPendingInvitation()

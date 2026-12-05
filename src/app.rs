@@ -663,7 +663,7 @@ pub struct Workspace {
 
 
 /// A macOS notification (only logged when scripted).
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", all(target_os = "macos", feature = "cloudkit-sync"))))]
 fn notify_system(title: &str, body: &str) {
     if crate::devtools::scripted() || cfg!(target_family = "wasm") {
         return eprintln!("notification: {title} / {body}");
@@ -898,22 +898,29 @@ impl Workspace {
             }
         })
         .detach();
+        #[cfg(all(target_os = "macos",feature = "cloudkit-sync"))]
+        cx.spawn_in(window,async move |this,cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(650)).await;
+                if this.update_in(cx,crate::ipad_notifications::open_mac_response).is_err() { break; }
+            }
+        }).detach();
         // 日期提醒: post what fell due since the last look (not what was
         // missed while the app was closed).
         cx.spawn(async |this, cx| {
-            #[cfg(not(target_os = "ios"))]
+            #[cfg(not(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync"))))]
             let mut last = crate::time::now_ms() as i64;
             loop {
                 cx.background_executor().timer(Duration::from_secs(15)).await;
-                #[cfg(not(target_os = "ios"))]
+                #[cfg(not(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync"))))]
                 let now = crate::time::now_ms() as i64;
                 if this.update(cx, |w, cx| {
-                    #[cfg(target_os = "ios")]
+                    #[cfg(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync")))]
                     crate::ipad_notifications::publish(w,cx);
-                    #[cfg(not(target_os = "ios"))]
+                    #[cfg(not(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync"))))]
                     w.check_reminders(last,now,cx);
                 }).is_err() { break; }
-                #[cfg(not(target_os = "ios"))]
+                #[cfg(not(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync"))))]
                 { last = now; }
             }
         })
@@ -1119,7 +1126,7 @@ impl Workspace {
             None => { ws.view = View::Home; crate::gpui_compat::focus(window,&ws.focus,cx); }
         }
         ws.show_warnings(cx);
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync")))]
         crate::ipad_notifications::publish(&ws,cx);
         ws
     }
@@ -1386,6 +1393,8 @@ impl Workspace {
         let editor = cx.new(|cx| {
             let mut e = Editor::new(doc, modified, width, window, cx);
             e.set_library_root(self.store.document_root(id));
+            #[cfg(target_os = "ios")]
+            { e.attach_notification_document(crate::ipad_notifications::namespace_for(self.store.root()),id.to_owned()); }
             if crate::FEI_NOTES && !crate::WEB_LIBRARY && !self.is_shared() && meta.as_ref().is_some_and(|m| !m.local() && m.share_root.is_none()) {
                 e.embedded_store = Some(self.store.clone());
             }
@@ -1669,6 +1678,11 @@ impl Workspace {
             Ok(id) => {
                 self.draft = None;
                 self.current = Some(id.clone());
+                #[cfg(target_os = "ios")]
+                if let Some(ed) = self.editor.clone() {
+                    let library = crate::ipad_notifications::namespace_for(self.store.root());
+                    ed.update(cx,|e,_|e.attach_notification_document(library,id.clone()));
+                }
                 self.entries.set(self.store.list()); self.sort();
                 self.remember_files(changes, crate::settings::tr("新建文档", "New document"));
                 self.file_history.prefer_files = false;
@@ -1874,7 +1888,7 @@ impl Workspace {
                         None => w.view = View::Home,
                     }
                 }
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync")))]
                 crate::ipad_notifications::publish(w,cx);
                 w.remember_file_changes(done.changes, crate::settings::tr("删除", "Delete"));
                 w.sync_sub_pages(cx);
@@ -2324,6 +2338,7 @@ impl Workspace {
         cx.notify();
     }
 
+    #[cfg(not(any(target_os = "ios", all(target_os = "macos", feature = "cloudkit-sync"))))]
     pub(crate) fn visit_reminders(&self, cx: &App, mut visit: impl FnMut(&Entry,usize,&crate::model::InlineReminder)) {
         let open = self.editor.as_ref().map(|e| e.read(cx).core.doc.reminders());
         for entry in &self.entries {
@@ -2332,7 +2347,7 @@ impl Workspace {
         }
     }
 
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", all(target_os = "macos", feature = "cloudkit-sync"))))]
     fn check_reminders(&mut self, from: i64, to: i64, cx: &mut Context<Self>) {
         self.visit_reminders(cx,|entry,_,reminder| {
             if reminder.should_notify && from < reminder.notify && reminder.notify <= to {
@@ -2430,7 +2445,7 @@ impl Workspace {
     /// that failed: the changes stay pending (a later save retries them) and
     /// the top bar shows the error.
     pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync")))]
         crate::ipad_notifications::publish(self,cx);
         self.save_task = None;
         // 数据表 write their own files; a cell still being edited goes in first (leaving the page drops its view)
@@ -2550,7 +2565,7 @@ impl Workspace {
         }
         // A failed save tries again SAVE_MAX_DELAY after this attempt, not on every keystroke.
         self.dirty_since = self.unsaved.then(Instant::now);
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync")))]
         crate::ipad_notifications::publish(self,cx);
         cx.notify();
         !self.unsaved

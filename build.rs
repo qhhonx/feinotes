@@ -70,6 +70,8 @@ fn cloudkit_restore() {
     let subscription_sheet = "packaging/macos/CloudSubscriptionSheet.swift";
     let trial = "packaging/macos/CloudTrial.swift";
     let testflight_install = "packaging/macos/TestFlightInstall.swift";
+    let dates = "packaging/ios/Reminders.swift";
+    println!("cargo:rerun-if-changed={dates}");
     let handoff = "packaging/macos/DocumentHandoff.swift";
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
@@ -131,7 +133,7 @@ fn cloudkit_restore() {
         "swiftc", "-swift-version", "6", "-O", "-emit-library", "-module-name", "QuietCloudRestore",
         "-target", &format!("{arch}-apple-macos14.0"), "-module-cache-path", &out.join("swift-cache").to_string_lossy(),
         "-Xlinker", "-install_name", "-Xlinker", "@rpath/libQuietCloudRestore.dylib",
-        source, sync, share, subscription, subscription_sheet, trial, testflight_install, handoff,
+        source, sync, share, subscription, subscription_sheet, trial, testflight_install, handoff, dates,
     ]).arg(config);
     if qa { command.arg("-DFEI_CLOUD_QA"); }
     if testflight { command.arg("-DFEI_TESTFLIGHT_BETA"); }

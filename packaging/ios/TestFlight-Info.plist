@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSSupportsLiveActivities</key><true/>
+    <key>UIBackgroundModes</key><array><string>remote-notification</string></array>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>
@@ -27,6 +29,7 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleURLTypes</key>
 	<array>
+<dict><key>CFBundleURLName</key><string>app.feinotes.countdown</string><key>CFBundleURLSchemes</key><array><string>fei-countdown-$(PRODUCT_BUNDLE_IDENTIFIER)</string></array><key>CFBundleTypeRole</key><string>Viewer</string></dict>
 		<dict>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>

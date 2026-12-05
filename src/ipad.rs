@@ -1031,9 +1031,59 @@ pub unsafe extern "C" fn fei_ios_command(json: *const c_char) {
                                 if versions.iter().any(|(id,_,_)|*id == sequence) { *selected = Some(sequence); cx.notify(); }
                             }
                         }
+                        #[cfg(feature = "cloudkit-sync")]
+                        "reply-alert-complete" => {
+                            if let (Some(room),Some(note),Some(message)) = (command.scope.as_deref(),id.as_deref(),command.value.as_deref()) {
+                                crate::cloud_sync::finish_reply_alert(room,note,message,cx);
+                            }
+                        }
+                        #[cfg(feature = "cloudkit-sync")]
+                        "reply-wake" => {
+                            if command.scope.as_deref() == Some(crate::ipad_notifications::namespace().as_str())
+                                && let Some(watched) = command.value.as_deref().and_then(|s| serde_json::from_str::<std::collections::HashSet<String>>(s).ok()) {
+                                let personal = crate::store::Store::root_dir();
+                                for room in crate::cloud_sync::shared::rooms(&personal).unwrap_or_default()
+                                    .into_iter().filter(|r|watched.contains(&r.scope.note)) {
+                                    let _ = crate::cloud_sync::shared::load_sidebar_store(room,cx,Box::new(|result,cx| {
+                                        if let Ok(store) = result { crate::cloud_sync::wake_reply_room(store.root(),cx); }
+                                    }));
+                                }
+                            }
+                        }
                         "reminder-open"=>{
-                            if command.value.as_deref() == Some(crate::ipad_notifications::namespace().as_str()) && id.as_ref().is_some_and(|id| workspace.entries.iter().any(|entry|&entry.id == id)) {
-                                workspace.open(id.as_deref().unwrap(),window,cx);
+                            #[cfg(feature = "cloudkit-sync")]
+                            if let Some((room_id,thread)) = command.scope.as_deref().and_then(|s|s.strip_prefix("reply:")).and_then(|s|s.split_once(':')) {
+                                let personal = crate::store::Store::root_dir();
+                                if command.value.as_deref() == Some(crate::ipad_notifications::namespace().as_str())
+                                    && let Some(note) = id.as_ref()
+                                    && let Some(room) = crate::cloud_sync::shared::rooms(&personal).unwrap_or_default().into_iter().find(|r|r.scope.note == room_id && r.scope.permits(note)) {
+                                    workspace.open_notification_target(room,note.clone(),format!("reply:{thread}"),window,cx);
+                                } else { workspace.show_toast(crate::settings::tr("无法访问这条共享讨论。","This shared discussion is unavailable."),cx); }
+                                return;
+                            }
+                            #[cfg(feature = "cloudkit-sync")]
+                            if let (Some(library),Some(note),Some(anchor)) = (command.value.as_deref(),id.as_ref(),command.scope.as_deref())
+                                && library != crate::ipad_notifications::namespace_for(workspace.store.root()) {
+                                let personal = crate::store::Store::root_dir();
+                                if let Some(room) = crate::cloud_sync::shared::rooms(&personal).unwrap_or_default().into_iter()
+                                    .find(|r| r.scope.permits(note) && crate::cloud_sync::shared::room_root(&personal,&r.scope.note)
+                                        .is_ok_and(|p|crate::ipad_notifications::namespace_for(&p) == library)) {
+                                    workspace.open_notification_target(room,note.clone(),anchor.to_owned(),window,cx);
+                                    return;
+                                }
+                            }
+                            if command.value.as_deref() == Some(crate::ipad_notifications::namespace_for(workspace.store.root()).as_str()) && id.as_ref().is_some_and(|id| workspace.entries.iter().any(|entry|&entry.id == id)) {
+                                let note = id.as_deref().unwrap();
+                                workspace.open(note,window,cx);
+                                if workspace.current.as_deref() == Some(note) && let Some(anchor) = command.scope.as_deref()
+                                    && let Some(editor) = workspace.editor.clone() {
+                                    let found = editor.update(cx, |e,cx| {
+                                        if let Some(thread) = anchor.strip_prefix("reply:") { return e.open_reply_notification(thread,window,cx); }
+                                        let Some(block) = crate::ipad_notifications::target(&e.core.doc,anchor) else { return false; };
+                                        e.scroll_to_block(block,cx); true
+                                    });
+                                    if !found { workspace.show_toast(crate::settings::tr("原文位置已变更。","The original item has changed."),cx); }
+                                }
                             } else { workspace.show_toast(crate::settings::tr("请先打开该提醒所属的文档库。","Open the library that owns this reminder first."),cx); }
                         }
                         "reminder-settings"=>{ crate::ipad_notifications::publish(workspace,cx); crate::ipad_notifications::present_settings(); },
