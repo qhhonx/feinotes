@@ -24,7 +24,7 @@ embed-xiaolai = []
 datatable = []
 web-sync = ["fdl_core/sync-model", "dep:loro", "dep:sha2"]
 cloudkit-restore = []
-cloudkit-sync = ["cloudkit-restore", "dep:async-channel", "dep:flate2", "dep:loro", "dep:rusqlite", "fdl_core/sqlite-store"]
+cloudkit-sync = ["cloudkit-restore", "dep:async-channel", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:flate2", "dep:loro", "dep:rusqlite", "fdl_core/sqlite-store"]
 
 # `fdl_core` is the GPUI-free document engine; plain `cargo test` covers both.
 [workspace]
@@ -95,6 +95,8 @@ core-foundation = "=0.10.0"
 objc = "0.2"
 block2 = "0.6"
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSOpenPanel", "NSRunningApplication", "block2", "libc"], optional = true }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSString", "NSURL"], optional = true }
 async-channel = { version = "2", optional = true }
 flate2 = { version = "1.1", optional = true }
 loro = { version = "1.18.0", default-features = false, optional = true }
