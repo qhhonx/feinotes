@@ -352,6 +352,7 @@ impl RenderOnce for MenuItem {
                 .when_some(checked, |d, on| d.child(div().flex_none().w(px(16.)).flex().justify_center().when(on, |d| d.child(icon("check", 16., fg)))))
                 .when(submenu, |d| d.child(icon("chevron-right", 16., fg)))
                 .when_some(switch, |d, on| d.child(match key { Some(k) => super::Switch::new(on).keyed(k), None => super::Switch::new(on) }))
+                .when(off, |d| d.child(div().absolute().inset_0().occlude()))
         })
     }
 }

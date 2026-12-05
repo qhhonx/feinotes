@@ -320,6 +320,7 @@ pub struct TableView {
     /// point when it hangs from one (`hang_popup`); a popup opened at the pointer has none.
     pub(crate) anchors: Rc<std::cell::RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     pub(crate) popup_corner: Option<Anchor>,
+    popup_from: Option<SharedString>,
     /// The grid's scroll thumbs' fades, down and across (`design::scroll::Fade`).
     pub(crate) bar_fades: Rc<[crate::design::scroll::Fade; 2]>,
     _refresh: Task<()>,
@@ -384,7 +385,7 @@ impl TableView {
             sel: None, rows_sel: HashSet::new(), col_sel: vec![], editing: None, input, aux, scroll: point(0., 0.),
             body: Rc::new(Cell::new(Bounds::default())), lanes: Cell::new((0., 0.)), drag: None, popup: None, dropdown: None, rename: None,
             expanded: None, record: Default::default(), notes: Default::default(), find: None, find_input,
-            grip_hover: None, slide: Default::default(), fit_lines: HashMap::new(), anchors: Default::default(), popup_corner: None, bar_fades: Default::default(), _refresh: refresh, _subs: subs,
+            grip_hover: None, slide: Default::default(), fit_lines: HashMap::new(), anchors: Default::default(), popup_corner: None, popup_from: None, bar_fades: Default::default(), _refresh: refresh, _subs: subs,
         }
     }
 
@@ -468,6 +469,7 @@ impl TableView {
         self.dropdown = None;
         self.popup = Some((pos, popup));
         self.popup_corner = None;
+        self.popup_from = None;
         cx.notify();
     }
 
@@ -477,7 +479,15 @@ impl TableView {
         let Some(b) = self.anchors.borrow().get(key).copied() else { return };
         let (pos, corner) = crate::design::hang(b, align, None);
         open(self, pos);
-        self.popup_corner = Some(corner);
+        if self.popup.is_some() {
+            self.popup_corner = Some(corner);
+            self.popup_from = Some(key.to_owned().into());
+        }
+    }
+
+    /// Captured before the outside mouse-down handler closes the panel.
+    fn popup_open_from(&self, key: &str) -> bool {
+        self.popup.is_some() && self.popup_from.as_deref() == Some(key)
     }
 
     /// The open popup's room to the window's edge, for its `Popover::fit` (`design::room`).
@@ -493,6 +503,7 @@ impl TableView {
 
     pub(crate) fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         panels::closing(self, cx);
+        self.popup_from = None;
         if self.popup.take().is_some() || self.dropdown.take().is_some() {
             if !self.input.read(cx).is_focused(window) { window.focus(&self.focus, cx); }
             cx.notify();

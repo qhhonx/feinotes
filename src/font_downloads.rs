@@ -167,6 +167,11 @@ pub fn fonts(id: &str) -> Option<Vec<&'static [u8]>> {
     Some(vec![f])
 }
 
+/// Check availability without inflating the embedded font before a board uses it.
+pub fn available(id: &str) -> bool {
+    with(id, |s| s.fonts.is_some()) || (id == XIAOLAI && embedded_xiaolai().is_some())
+}
+
 /// A one-file font's bytes (Xiaolai).
 pub fn font(id: &str) -> Option<&'static [u8]> { fonts(id).and_then(|f| f.first().copied()) }
 

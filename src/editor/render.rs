@@ -1667,10 +1667,13 @@ impl Editor {
                 .id("below")
                 .w_full()
                 .children(self.refs_list(window, cx))
-                .child(div().h(px(200. + editor_chrome_insets().1)).w_full())
+                .child(div().h(px(self.typewriter_spacer + editor_chrome_insets().1)).w_full())
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_click_below))
                 .into_any_element(),
         };
+        let content = if self.paragraph_focus_dims(ix) {
+            div().opacity(0.3).child(content).into_any_element()
+        } else { content };
         #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
         let content = match self.cursor_margin(margin_owner, r.cursor_texts.into_inner(), cx) {
             Some(margin) => div().relative().child(content).child(margin).into_any_element(),
@@ -1689,6 +1692,15 @@ impl Editor {
             }
         }
     }
+
+    fn paragraph_focus_dims(&self, ix: usize) -> bool {
+        if !crate::settings::paragraph_focus() || self.read_only { return false }
+        let (a, b) = self.core.block_sel.map_or(
+            (self.core.sel.anchor.block, self.core.sel.head.block), |s| (s.anchor, s.head));
+        self.item_of(a).zip(self.item_of(b)).is_some_and(|(a, b)| !(a.min(b)..=a.max(b)).contains(&ix))
+    }
+
+    pub(crate) fn reveal_caret_viewport(&mut self) { self.reveal = Some((Reveal::Caret, 0)); }
 
     pub(super) fn usable_viewport(&self) -> Bounds<Pixels> {
         let raw = self.list.viewport_bounds();
@@ -1842,7 +1854,11 @@ impl Editor {
             return;
         };
         let margin = px(40.).min(((view.size.height - t.size.height) / 2.).max(px(0.)));
+        let typewriter = crate::settings::typewriter() && !self.read_only && self.marked.is_none();
         let d = match req {
+            Reveal::Caret if typewriter && !self.dragging && self.core.block_sel.is_none() && self.core.cell_sel.is_none() && self.core.sel.is_collapsed() =>
+                t.center().y - view.center().y,
+            Reveal::Find(_) if typewriter => t.center().y - view.center().y,
             Reveal::Caret if t.top() < view.top() + margin => t.top() - (view.top() + margin),
             Reveal::Caret if t.bottom() > view.bottom() - margin => {
                 (t.bottom() - (view.bottom() - margin)).min(t.top() - view.top() - margin)
@@ -1892,6 +1908,14 @@ impl Editor {
     }
 
     fn render_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let spacer = if crate::settings::typewriter() && !self.read_only {
+            (f32::from(window.viewport_size().height) / 2.).max(200.)
+        } else { 200. };
+        if self.typewriter_spacer != spacer {
+            self.typewriter_spacer = spacer;
+            let count = self.list.item_count();
+            if count > 0 { self.list.splice(count - 1..count, 1); }
+        }
         self.sync_crop(window, cx);
         self.tick_image_ui(window, cx);
         // Overlays are positioned from last frame's layout, so build them

@@ -203,6 +203,7 @@ pub struct Editor {
     /// screen is laid out and painted.
     pub list: ListState,
     pub(super) items: Vec<super::render::Item>,
+    pub(super) typewriter_spacer: f32,
     /// Per-item change keys of the last frame, diffed to re-measure only the
     /// items that changed.
     pub(super) item_keys: Vec<u64>,
@@ -538,7 +539,7 @@ impl Editor {
             block_bounds: Default::default(),
             lang_btns: Default::default(),
             list: ListState::new(0, ListAlignment::Top, px(super::scrollbar::OVERDRAW)),
-            items: vec![],
+            items: vec![], typewriter_spacer: 200.,
             item_keys: vec![],
             items_key: None,
             reveal: None,

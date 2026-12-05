@@ -1453,7 +1453,12 @@ pub fn markdown_equation_source(src: &str) -> String {
     out
 }
 
-pub fn is_numeric_math(src: &str) -> bool {
+/// A number starting a phrase that runs up to the next dollar sign, as in `$5 and $10`.
+pub(crate) fn is_money(inner: &str) -> bool {
+    inner.starts_with(|c: char| c.is_ascii_digit()) && !is_numeric_math(inner) && inner.ends_with(char::is_whitespace)
+}
+
+fn is_numeric_math(src: &str) -> bool {
     src.contains('\\') || src.contains('=') || src.contains('+') || src.contains('/') || src.contains("×") || src.contains("÷")
 }
 
@@ -1534,9 +1539,8 @@ pub fn md_inline(s: &str) -> RichText {
                 let Some(end) = body.find(delim) else { continue };
                 let inner = &body[..end];
                 let after = body[end + delim.len()..].chars().next();
-                // A lone number after `$` is money; operators make it math.
-                let digit = delim == "$" && inner.starts_with(|c: char| c.is_ascii_digit()) && !is_numeric_math(inner);
-                if digit || inner.trim().is_empty() || inner.starts_with(' ') || !math_boundary(after) || after == Some('$') {
+                let money = delim == "$" && is_money(inner);
+                if money || inner.trim().is_empty() || inner.starts_with(' ') || !math_boundary(after) || after == Some('$') {
                     continue;
                 }
                 flush(&mut plain, &mut out);
@@ -2008,9 +2012,20 @@ mod tests {
 
     #[test]
     fn math_delimiters_and_latex_line_breaks() {
-        let t = super::md_inline("Total: $x / 2$; tax($7$) not math, matrix $a \\\\ b$ is.");
+        let t = super::md_inline("Total: $x / 2$; costs $5 and $10 not math, matrix $a \\\\ b$ is.");
         let equations: Vec<_> = t.spans().filter_map(|(_, m)| m.inline.as_ref().and_then(|i| i.equation().map(str::to_string))).collect();
         assert_eq!(equations, vec!["x / 2", "a \\\\ b"]);
+    }
+
+    #[test]
+    fn numbers_between_dollars_are_math() {
+        let sources = |s: &str| super::md_inline(s).spans()
+            .filter_map(|(_, m)| m.inline.as_ref().and_then(|i| i.equation().map(str::to_string)))
+            .collect::<Vec<_>>();
+        assert_eq!(sources("收敛半径为 $2$。在 $x = 2$ 处"), ["2", "x = 2"]);
+        assert_eq!(sources("取交集得 $0 < p < 2$。当 $p = 0$ 时"), ["0 < p < 2", "p = 0"]);
+        assert!(sources("costs $5 and $10").is_empty());
+        assert!(sources("from $5 to $10, or $20/$30").is_empty());
     }
 
     #[test]

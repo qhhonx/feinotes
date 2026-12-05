@@ -87,6 +87,17 @@ impl Workspace {
     }
 
 
+    fn writing_mode_items(&self, cx: &Context<Self>) -> [MenuItem; 2] {
+        [
+            MenuItem::new("dm-typewriter").editor_icon("valign-middle").label(crate::settings::tr("打字机模式", "Typewriter Mode"))
+                .switch(crate::settings::typewriter())
+                .on_click(cx.listener(|w, _, _, cx| { w.close_doc_menu(cx); w.toggle_typewriter(cx); })),
+            MenuItem::new("dm-paragraph-focus").icon("text-search").label(crate::settings::tr("段落聚焦", "Paragraph Focus"))
+                .switch(crate::settings::paragraph_focus())
+                .on_click(cx.listener(|w, _, _, cx| { w.close_doc_menu(cx); w.toggle_paragraph_focus(cx); })),
+        ]
+    }
+
     pub(crate) fn close_doc_menu(&mut self, cx: &mut Context<Self>) {
         self.doc_menu = false;
         self.doc_sub = None;
@@ -322,6 +333,9 @@ impl Workspace {
                     .on_click(cx.listener(|w, _, _, cx| { w.doc_sub = Some(DocSub::Width); cx.notify(); }))),
                 Item::Read if reading_toggle => group.push(action("dm-shared-reading", "eye-open", tr("阅读模式", "Reading mode"))
                     .switch(self.reading()).on_click(cx.listener(|w, _, window, cx| w.set_mode(!w.reading(), window, cx)))),
+                Item::WritingModes if self.writing_modes_available(cx) => {
+                    group.extend(self.writing_mode_items(cx));
+                }
                 Item::Refs if refs_editable => {
                     let shown = !entry.meta.refs_hidden;
                     group.push(action("dm-refs", "list", text("显示引用列表")).switch(shown)
@@ -534,6 +548,7 @@ impl Workspace {
                     .child(self.home.track("doc-menu-theme")).on_hover(hover_sub(Some(DocSub::Theme)))
                     .on_click(cx.listener(|w, _, _, cx| { w.doc_sub = Some(DocSub::Theme); cx.notify(); })),
             ))
+            .when(self.writing_modes_available(cx), |d| d.children(self.writing_mode_items(cx)))
             // (a board file has no reading mode or references)
             .when(!crate::FEI_NOTES && !board_file && editable, |d| d.child(
                 menu_item("dm-read", "eye-open", crate::settings::text("阅读模式"), false, false)

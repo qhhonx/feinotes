@@ -182,6 +182,7 @@ impl RenderOnce for Button {
             d.when_some(icon_l, |d, n| d.child(if editor { crate::editor_ui::icon(&n, icon_size, fg) } else { icon(&n, icon_size, fg) }))
                 .when_some(label_s, |d, s| d.child(label(s)))
                 .when_some(icon_r, |d, n| d.child(icon(&n, icon_size, fg)))
+                .when(disabled, |d| d.when(!placed, |d| d.relative()).child(div().absolute().inset_0().occlude()))
         })
     }
 }

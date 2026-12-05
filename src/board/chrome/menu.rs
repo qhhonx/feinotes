@@ -35,7 +35,12 @@ pub(crate) fn main_menu(me: &BoardView, window: &mut Window, cx: &mut Context<Bo
     let trigger = if dock.is_some() { tool_icon("board-main-menu", 44., open) } else { filled_button("board-main-menu", open).w(px(style::LG_BUTTON)) };
     let trigger = trigger.relative().children(probe(me, "menu"))
         .child(icon("hamburger", style::ICON, if dock.is_some() { tool_icon_color(open) } else { style::text() }))
-        .on_click(cx.listener(|me, _, _, cx| { me.close_context_menu(cx); me.touch_panel = None; let open = matches!(pop(cx), Some(Pop::MainMenu | Pop::CanvasBackground)); set_pop(if open { None } else { Some(Pop::MainMenu) }, cx) }));
+        .on_click(cx.listener(move |me, _, _, cx| {
+            // The outside press can clear the popup before this click arrives.
+            me.close_context_menu(cx);
+            me.touch_panel = None;
+            set_pop(if open { None } else { Some(Pop::MainMenu) }, cx);
+        }));
     // the board sits in the note pane, under the app's header (which names it)
     let mut col = div().when(dock.is_some(), |d| d.relative().flex_none().size(px(44.)))
         .when(dock.is_none(), |d| d.absolute().top(px(style::TOP_PADDING)).left(px(style::PADDING))).child(trigger);
