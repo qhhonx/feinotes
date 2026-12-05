@@ -53,11 +53,10 @@ pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f3
         .when(!compact && !ws.sidebar_open && cfg!(target_os = "windows"), |d| d.child(div().mr(px(12.)).child(ws.header_navigation(cx))))
         .when(!compact && !ws.sidebar_open && !cfg!(target_os = "windows"), |d| {
             d.child(
-                Button::ghost("open-sidebar")
+                crate::ui::navigation_button("open-sidebar", "panel-left-open", 28.)
                     .no_drag()
                     .ml(px(4.))
                     .mr(px(12.))
-                    .icon("panel-left-open")
                     .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
                     .on_click(cx.listener(|w, _, _, cx| {
                         w.set_sidebar(true,cx);

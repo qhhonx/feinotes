@@ -1119,7 +1119,7 @@ impl Workspace {
 
     pub(crate) fn view_switch(&self, cx: &mut Context<Self>) -> crate::design::Segmented {
         let toggle = |id: &'static str, ic: &'static str, on: bool, tip: &'static str, grid: bool| {
-            crate::design::Segment::new(id, "").icon(ic).selected(on)
+            crate::ui::navigation_segment(id, "").icon(ic).selected(on)
                 .when(!on, |d| d.tip(tip, None))
                 .on_click(cx.listener(move |w, _, _, cx| {
                     w.home.grid = grid;
@@ -1128,7 +1128,7 @@ impl Workspace {
                     cx.notify();
                 }))
         };
-        crate::design::Segmented::new()
+        crate::design::Segmented::new().h(px(crate::ui::navigation_segments_height()))
             .child(toggle("home-grid", "view-grid", self.home.grid, crate::settings::text("切换为宫格视图"), true))
             .child(toggle("home-list", "view-list", !self.home.grid, crate::settings::text("切换为列表视图"), false))
     }
@@ -1308,8 +1308,8 @@ impl Workspace {
             self.render_home_list(&entries, false, cx)
         };
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]
-        let shared_toolbar = (desktop_shared && self.batch.is_none()).then(|| div().mt(px(12.)).h(px(28.))
-            .px(px(24.)).flex_none().flex().items_center().child(self.shared_source_tabs(cx))
+        let shared_toolbar = (desktop_shared && self.batch.is_none()).then(|| div().mt(px(12.)).min_h(px(crate::ui::navigation_segments_height()))
+            .px(px(24.)).flex_none().flex().flex_wrap().gap_y(px(6.)).items_center().child(self.shared_source_tabs(cx))
             .child(div().flex_1()).child(self.library_actions(can_batch, false, true, window, cx)));
         #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
         let shared_toolbar = None::<Div>;
@@ -1337,9 +1337,9 @@ impl Workspace {
 
     #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
     fn shared_source_tabs(&self, cx: &Context<Self>) -> crate::design::Segmented {
-        let mut tabs = crate::design::Segmented::new().flex_none();
+        let mut tabs = crate::design::Segmented::new().flex_none().h(px(crate::ui::navigation_segments_height()));
         for (index, label) in [crate::settings::tr("全部", "All"), crate::settings::tr("我发起的", "Shared by me"), crate::settings::tr("我收到的", "Shared with me")].into_iter().enumerate() {
-            tabs = tabs.child(crate::design::Segment::new(("shared-origin", index), label)
+            tabs = tabs.child(crate::ui::navigation_segment(("shared-origin", index), label)
                 .selected(index == self.home.shared_origin)
                 .on_click(cx.listener(move |workspace, _, _, cx| {
                     workspace.home.shared_origin = index;

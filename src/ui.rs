@@ -960,9 +960,20 @@ pub(crate) fn navigation_height(compact: bool) -> f32 {
     if compact { 52. + offset.max(0.) } else { crate::app::HEADER_H + offset }
 }
 
+pub(crate) fn navigation_icon_size(base: f32) -> f32 { base + theme::navigation_offset() }
+
+pub(crate) fn navigation_segments_height() -> f32 { crate::design::geo().seg_h + theme::navigation_offset() }
+
+pub(crate) fn navigation_segment(id: impl Into<ElementId>, label: impl Into<SharedString>) -> crate::design::Segment {
+    let g = crate::design::geo();
+    crate::design::Segment::new(id, label)
+        .h(px(navigation_segments_height() - 2. * g.seg_pad - 1.))
+        .text_size(px(g.text + theme::navigation_offset())).icon_size(navigation_icon_size(16.))
+}
+
 pub(crate) fn navigation_button(id: &'static str, name: &'static str, base: f32) -> crate::design::Button {
     let offset = theme::navigation_offset();
-    crate::design::Button::ghost(id).icon(name).icon_size(16. + offset * 0.5).size(px(base + offset))
+    crate::design::Button::ghost(id).icon(name).icon_size(navigation_icon_size(16.)).size(px(base + offset))
 }
 
 /// shadcn's Breadcrumb (the user's call, 2026-11-25): the crumbs before the page, their separators

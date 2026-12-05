@@ -260,7 +260,7 @@ impl Workspace {
             .pr(px(12.))
             .title_bar()
             .when(crate::WEB_LIBRARY, |d| d.child(div().flex_1().min_w_0().flex().items_center().gap(px(7.))
-                .child(img(crate::settings::about_icon()).size(px(25. + theme::navigation_offset() * 0.5)).flex_none())
+                .child(img(crate::settings::about_icon()).size(px(crate::ui::navigation_icon_size(25.))).flex_none())
                 .child(div().truncate().text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).font_weight(FontWeight::SEMIBOLD)
                     .text_color(Theme::text()).child(crate::app_name()))))
             .child(
