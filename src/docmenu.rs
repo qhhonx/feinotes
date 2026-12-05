@@ -422,7 +422,7 @@ impl Workspace {
             .children(rows);
         let anchor = self.more_btn_bounds.get();
         let right = anchor.map_or(window.viewport_size().width - px(8.), |b| b.right());
-        let top = anchor.map_or(px(crate::app::HEADER_H), |b| b.bottom() + px(MENU_GAP));
+        let top = anchor.map_or(px(crate::ui::navigation_height(crate::ui::web_compact())), |b| b.bottom() + px(MENU_GAP));
         let pos = point(right, top);
         let mut out = vec![deferred(anchored().anchor(Anchor::TopRight).position(pos)
             .snap_to_window_with_margin(px(menu::EDGE))

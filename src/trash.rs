@@ -32,7 +32,7 @@ pub(crate) fn retention_note() -> String {
 /// the same place: a 17pt semibold view title, and the open-sidebar
 /// button when the sidebar is hidden.
 pub(crate) fn page_header(ws: &Workspace, title: &'static str, left: f32, cx: &mut Context<Workspace>) -> Stateful<Div> {
-    page_header_with(ws, div().text_size(px(17.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(crate::settings::label(title)), left, cx)
+    page_header_with(ws, div().text_size(px(17. + theme::navigation_offset())).line_height(px(24. + theme::navigation_offset())).font_weight(FontWeight::SEMIBOLD).child(crate::settings::label(title)), left, cx)
 }
 
 /// `page_header` with any title element (a folder page puts its breadcrumbs there).
@@ -40,7 +40,7 @@ pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f3
     let compact = crate::ui::web_compact();
     div()
         .id("page-header")
-        .h(px(if compact { 52. } else { crate::app::HEADER_H }))
+        .h(px(crate::ui::navigation_height(compact)))
         .flex_none()
         .flex()
         .items_center()

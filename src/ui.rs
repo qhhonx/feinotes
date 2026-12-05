@@ -950,7 +950,20 @@ pub(crate) fn tilde(p: &std::path::Path) -> String {
 
 /// The breadcrumbs' size in every page header (a document's, a folder's, 主页's): shadcn's
 /// Breadcrumb, text-sm.
-pub const CRUMB_SIZE: f32 = 14.;
+const CRUMB_SIZE: f32 = 14.;
+
+pub(crate) fn navigation_font_size() -> f32 { CRUMB_SIZE + theme::navigation_offset() }
+pub(crate) fn navigation_line_height() -> f32 { 20. + theme::navigation_offset() }
+
+pub(crate) fn navigation_height(compact: bool) -> f32 {
+    let offset = theme::navigation_offset();
+    if compact { 52. + offset.max(0.) } else { crate::app::HEADER_H + offset }
+}
+
+pub(crate) fn navigation_button(id: &'static str, name: &'static str, base: f32) -> crate::design::Button {
+    let offset = theme::navigation_offset();
+    crate::design::Button::ghost(id).icon(name).icon_size(16. + offset * 0.5).size(px(base + offset))
+}
 
 /// shadcn's Breadcrumb (the user's call, 2026-11-25): the crumbs before the page, their separators
 /// and the "…" in `muted-foreground` (BreadcrumbLink), `foreground` under the pointer; the current
@@ -960,7 +973,7 @@ pub fn crumb_page() -> Hsla { crate::design::color::foreground() }
 
 /// A page header's icon button (search, new, more): `Button::ghost`, header-tall.
 pub fn header_icon(id: &'static str, name: &'static str) -> crate::design::Button {
-    crate::design::Button::ghost(id).icon(name).size(px(crate::app::HEADER_ACTIONS_H)).no_drag()
+    navigation_button(id, name, crate::app::HEADER_ACTIONS_H).no_drag()
 }
 
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]

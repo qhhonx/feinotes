@@ -508,6 +508,12 @@ pub fn prefs() -> Preferences {
     PREFS.read().unwrap().clone().unwrap_or_default()
 }
 
+pub(crate) fn interface_font_size() -> f32 {
+    if PREFS.read().unwrap().is_none() { load(); }
+    let prefs = PREFS.read().unwrap();
+    theme::ui_font_size(prefs.as_ref().map_or("", |p| p.ui_font.as_str()))
+}
+
 pub(crate) fn save(p: &Preferences) -> anyhow::Result<()> {
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     if crate::store::Store::sqlite_session() {
@@ -561,7 +567,11 @@ pub(crate) fn refresh_all(this: &mut Workspace, cx: &mut Context<Workspace>) {
     if crate::FEI_NOTES {
         cx.defer(|cx| {
             for handle in cx.windows().into_iter().filter_map(|window| window.downcast::<Workspace>()) {
-                let _ = handle.update(cx, |ws, window, _| window.set_window_title(&crate::app_window_title(ws.quick_note)));
+                let _ = handle.update(cx, |ws, window, _| {
+                    window.set_window_title(&crate::app_window_title(ws.quick_note));
+                    #[cfg(target_os = "macos")]
+                    window.set_traffic_light_position(point(px(20.), px(ui::navigation_height(false) / 2. - 7.)));
+                });
             }
         });
     }
@@ -1866,12 +1876,12 @@ impl Workspace {
         let nav_row = |page: Option<Page>, cx: &mut Context<Self>| {
             let on = if page.is_some() { page == current } else { in_trash };
             let (title, icon) = page.map_or((tr("回收站", "Trash"), "bin"), |p| (p.title(), p.icon()));
-            div().id(SharedString::from(format!("settings-nav-{page:?}"))).h(px(sb::ROW_H)).flex().items_center().pl(px(6.)).pr(px(4.)).rounded(px(sb::ROW_R))
+            div().id(SharedString::from(format!("settings-nav-{page:?}"))).h(px(sb::row_height())).flex().items_center().pl(px(6.)).pr(px(4.)).rounded(px(sb::ROW_R))
                 .relative().children(crate::devtools::row_probe(title))
                 .text_size(px(crate::mobile::ui_font())).line_height(px(crate::mobile::ui_font() + 7.)).cursor_pointer()
                 .when(on, |d| d.bg(sb::selection_fill()).text_color(Theme::text()))
                 .when(!on, |d| d.text_color(sb::text_color()).hover(|s| s.bg(sb::hover())))
-                .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().mr(px(9.)).child(ui::icon(icon, sb::ROW_ICON, Theme::icon())))
+                .child(div().size(px(sb::leading_icon_width())).flex_none().flex().items_center().justify_center().mr(px(9.)).child(ui::icon(icon, sb::row_icon(), Theme::icon())))
                 .child(title)
                 .when(self.confirm.is_none() && self.trash_menu.is_none(), crate::ui::web_focus_button)
                 .on_click(cx.listener(move |w, _, _window, cx| match page {
@@ -1889,7 +1899,7 @@ impl Workspace {
         };
         div().w(px(self.sidebar_w(window))).h_full().flex_none().flex().flex_col().text_color(Theme::text()).font_family(theme::ui_family())
             .when_some(sb::surface(), |d, c| d.bg(c))
-            .child(div().h(px(crate::app::HEADER_H)).flex_none().flex().items_center().pl(px(theme::TRAFFIC_LIGHTS_W)).pr(px(12.)).title_bar()
+            .child(div().h(px(ui::navigation_height(crate::ui::web_compact()))).flex_none().flex().items_center().pl(px(theme::TRAFFIC_LIGHTS_W)).pr(px(12.)).title_bar()
                 .when(crate::ui::web_compact(), |d| d.child(self.web_compact_nav(false, cx)))
                 .when(!crate::ui::web_compact(), |d| d.child(self.header_navigation(cx)))
                 .child(div().flex_1()).children(update_pill(cx)))
@@ -1897,7 +1907,7 @@ impl Workspace {
             // header like 我的文档's, rows `ROW_GAP` apart. 设置's line sits on
             // 主页's, not a section header's: the 34pt box keeps the rows below.
             .child(div().pt(px(8.)).px(px(sb::SB_X)).flex().flex_col()
-                .child(div().h(px(sb::SECTION_H)).pl(px(4.)).pt(px((sb::SECTION_TOP + sb::SECTION_H) / 2. - sb::ROW_H / 2.))
+                .child(div().h(px(sb::section_height())).pl(px(4.)).pt(px((sb::SECTION_TOP + sb::section_height()) / 2. - sb::row_height() / 2.))
                     .child(div().px(px(4.)).text_size(px(crate::mobile::ui_font())).line_height(px(crate::mobile::ui_font() + 7.)).font_weight(FontWeight::SEMIBOLD).text_color(sb::section_color()).child(tr("设置", "Settings"))))
                 .child(div().flex().flex_col().gap(px(sb::ROW_GAP)).children(pages.map(|page| nav_row(page, cx)).collect::<Vec<_>>())))
             // Where 设置 was: 返回, back to the page 设置 was opened from.
@@ -1913,9 +1923,9 @@ impl Workspace {
     pub(crate) fn header_navigation(&self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.sidebar_open;
         let bar_button = |id: &'static str, glyph: &'static str| {
-            ui::toolbar_control(div().id(id).no_drag().flex_none().size(px(28.)).flex().items_center().justify_center().cursor_pointer(),
+            ui::toolbar_control(div().id(id).no_drag().flex_none().size(px(28. + theme::navigation_offset())).flex().items_center().justify_center().cursor_pointer(),
                 8., if open { sb::hover } else { Theme::fill_hover_strong }, None)
-                .child(ui::toolbar_icon(glyph, 17.))
+                .child(ui::toolbar_icon(glyph, 17. + theme::navigation_offset() * 0.5))
         };
         div().flex().items_center().ml(px(4.)).gap(px(4.))
             .child(bar_button("settings-collapse", if open { "panel-left-close" } else { "panel-left-open" })
@@ -2035,7 +2045,7 @@ impl Workspace {
         let compact_title = (crate::WEB_LIBRARY || cfg!(all(target_os = "macos", feature = "cloudkit-sync"))) && page == Page::Library;
         div().flex_1().min_w_0().h_full().flex().flex_col().bg(Theme::bg_body()).text_color(Theme::text()).font_family(theme::ui_family())
             // The bar only drags the window; the page title heads the centred column.
-            .child(div().h(px(crate::app::HEADER_H)).flex_none().flex().items_center().title_bar()
+            .child(div().h(px(ui::navigation_height(crate::ui::web_compact()))).flex_none().flex().items_center().title_bar()
                 .when_some(ui::toolbar_color("toolbar.bg"), |d, c| d.bg(c))
                 .when(crate::ui::web_compact(), |d| d.px(px(4.)).child(self.web_compact_nav(false, cx)).child(div().flex_1()).child(self.web_compact_nav(true, cx)))
                 .when(!crate::ui::web_compact() && !self.sidebar_open, |d| d.pl(px(theme::TRAFFIC_LIGHTS_W)).child(self.header_navigation(cx))))
@@ -2231,7 +2241,7 @@ impl Workspace {
                 }))).into_any_element()
         );
         #[cfg(not(target_os = "ios"))]
-        let interface_size = if crate::FEI_NOTES && !crate::WEB_LIBRARY {
+        let interface_size = if crate::FEI_NOTES && !crate::WEB_LIBRARY && !cfg!(target_os = "macos") {
             self.interface_size_presets(cx)
         } else {
             self.interface_size_row(cx)

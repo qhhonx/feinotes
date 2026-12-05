@@ -34,13 +34,13 @@ const ROW_DIVIDERS: usize = 2;
 /// labels start at 54pt; groups are 16pt apart, a section header is 34pt
 /// (6 above its 28pt label).
 pub(crate) const SB_X: f32 = 14.;
-pub(crate) const ROW_H: f32 = 30.;
-const DOC_ROW_H: f32 = ROW_H;
+pub(crate) fn row_height() -> f32 { 30. + theme::navigation_offset() }
 pub(crate) const ROW_R: f32 = 9.;
 pub(crate) const ROW_GAP: f32 = crate::design::G.sidebar_gap;
-pub(crate) const ROW_ICON: f32 = 18.;
+pub(crate) fn row_icon() -> f32 { 18. + theme::navigation_offset() * 0.5 }
+pub(crate) fn leading_icon_width() -> f32 { 20. + theme::navigation_offset() * 0.5 }
 pub(crate) const GROUP_GAP: f32 = 16.;
-pub(crate) const SECTION_H: f32 = 34.;
+pub(crate) fn section_height() -> f32 { 34. + theme::navigation_offset() }
 pub(crate) const SECTION_TOP: f32 = 6.;
 
 /// 批量操作 caps at 50 pages.
@@ -109,9 +109,9 @@ struct SidebarOrderDrag { id: String, shared: bool, title: String, glyph: &'stat
 #[cfg(all(target_family = "wasm", feature = "web-sync"))]
 impl Render for SidebarOrderDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().h(px(ROW_H)).w(px(220.)).px(px(8.)).flex().items_center().gap(px(9.)).rounded(px(ROW_R))
+        div().h(px(row_height())).w(px(220.)).px(px(8.)).flex().items_center().gap(px(9.)).rounded(px(ROW_R))
             .bg(theme::raised(Theme::bg_body())).shadow(theme::shadow_menu())
-            .child(icon(self.glyph, ROW_ICON, Theme::icon()))
+            .child(icon(self.glyph, row_icon(), Theme::icon()))
             .child(div().flex_1().min_w_0().truncate().text_size(px(theme::ui_font())).text_color(Theme::text()).child(self.title.clone()))
     }
 }
@@ -119,11 +119,11 @@ impl Render for SidebarOrderDrag {
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
 pub(crate) fn entry_icon(entry: &Entry, open: bool, mark_shared: bool, folder_foreground: Option<Hsla>, cx: &App) -> Div {
     let folder = folder_glyph(entry, open, mark_shared, cx);
-    div().size(px(20.)).flex_none().flex().items_center().justify_center().relative().map(|d| match &entry.icon {
-        _ if let Some(glyph) = folder => d.child(icon(glyph, ROW_ICON, folder_foreground.unwrap_or_else(folder_color))),
-        _ if entry.meta.markdown => d.child(icon("doc-md", ROW_ICON, Theme::icon())),
+    div().size(px(leading_icon_width())).flex_none().flex().items_center().justify_center().relative().map(|d| match &entry.icon {
+        _ if let Some(glyph) = folder => d.child(icon(glyph, row_icon(), folder_foreground.unwrap_or_else(folder_color))),
+        _ if entry.meta.markdown => d.child(icon("doc-md", row_icon(), Theme::icon())),
         Some(emoji) => d.text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).child(emoji.clone()),
-        None => d.child(icon("doc", ROW_ICON, Theme::icon())),
+        None => d.child(icon("doc", row_icon(), Theme::icon())),
     })
 }
 
@@ -132,7 +132,7 @@ pub(crate) fn entry_icon(entry: &Entry, open: bool, mark_shared: bool, folder_fo
 pub(crate) fn footer_row(id: &'static str, glyph: &'static str, label: &'static str) -> Stateful<Div> {
     div()
         .id(id)
-        .h(px(ROW_H))
+        .h(px(row_height()))
         .pl(px(6.))
         .pr(px(4.))
         .flex()
@@ -140,10 +140,10 @@ pub(crate) fn footer_row(id: &'static str, glyph: &'static str, label: &'static 
         .rounded(px(ROW_R))
         .cursor_pointer()
         .text_size(px(theme::ui_font()))
-        .line_height(px(20.))
+        .line_height(px(crate::ui::navigation_line_height()))
         .text_color(text_color())
         .hover(|s| s.bg(hover()))
-        .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().mr(px(9.)).child(icon(glyph, ROW_ICON, Theme::icon())))
+        .child(div().size(px(leading_icon_width())).flex_none().flex().items_center().justify_center().mr(px(9.)).child(icon(glyph, row_icon(), Theme::icon())))
         .child(label)
         .relative().children(crate::devtools::row_probe(label))
 }
@@ -166,7 +166,7 @@ pub(crate) fn checkbox(state: Check, disabled: bool) -> crate::design::Checkbox 
 }
 
 pub(crate) fn batch_check_slot() -> Div {
-    div().size(px(20.)).flex_none().flex().items_center().justify_center()
+    div().size(px(leading_icon_width())).flex_none().flex().items_center().justify_center()
 }
 
 impl Workspace {
@@ -252,7 +252,7 @@ impl Workspace {
         crate::devtools::rows_begin(window);
 
         let header = div()
-            .h(px(crate::app::HEADER_H))
+            .h(px(crate::ui::navigation_height(false)))
             .flex_none()
             .flex()
             .items_center()
@@ -260,14 +260,13 @@ impl Workspace {
             .pr(px(12.))
             .title_bar()
             .when(crate::WEB_LIBRARY, |d| d.child(div().flex_1().min_w_0().flex().items_center().gap(px(7.))
-                .child(img(crate::settings::about_icon()).size(px(25.)).flex_none())
-                .child(div().truncate().text_size(px(15.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD)
+                .child(img(crate::settings::about_icon()).size(px(25. + theme::navigation_offset() * 0.5)).flex_none())
+                .child(div().truncate().text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).font_weight(FontWeight::SEMIBOLD)
                     .text_color(Theme::text()).child(crate::app_name()))))
             .child(
-                Button::ghost("collapse-sidebar")
+                crate::ui::navigation_button("collapse-sidebar", if crate::ui::web_compact() { "chevron-left" } else { "panel-left-close" }, 28.)
                     .no_drag()
                     .ml(px(4.))
-                    .icon(if crate::ui::web_compact() { "chevron-left" } else { "panel-left-close" })
                     .when(crate::ui::web_compact(), |d| d.size(px(44.)))
                     .tip(crate::settings::tr("收起侧栏", "Hide sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
                     .on_click(cx.listener(|w, _, _, cx| {
@@ -284,7 +283,7 @@ impl Workspace {
         let nav = div().flex_none().pt(px(4.)).pb(px(4.)).px(px(SB_X)).child(
             div()
                 .id("nav-home")
-                .h(px(ROW_H))
+                .h(px(row_height()))
                 .pl(px(6.))
                 .pr(px(4.))
                 .flex()
@@ -292,14 +291,14 @@ impl Workspace {
                 .rounded(px(ROW_R))
                 .cursor_pointer()
                 .text_size(px(theme::ui_font()))
-                .line_height(px(20.))
+                .line_height(px(crate::ui::navigation_line_height()))
                 .when(home_on, |d| d.bg(selection_fill()).text_color(Theme::text()))
                 .when(!home_on, |d| d.text_color(text_color()).hover(|s| s.bg(hover())))
                 .child(
                     // Selected or not, the same outline: the row's fill marks the selection.
-                    div().size(px(20.)).flex_none().flex().items_center().justify_center().mr(px(9.)).child(icon(
+                    div().size(px(leading_icon_width())).flex_none().flex().items_center().justify_center().mr(px(9.)).child(icon(
                         "home",
-                        ROW_ICON,
+                        row_icon(),
                         Theme::icon(),
                     )),
                 )
@@ -482,7 +481,7 @@ impl Workspace {
             BrowserSavePhase::ReadOnly => ("cloud", tr("只读", "Read-only")),
         };
         let color = if matches!(phase, BrowserSavePhase::Failed | BrowserSavePhase::NeedsAttention) { Theme::danger() } else { Theme::text_caption() };
-        Some(div().id("web-library-status").flex_none().h(px(ROW_H)).px(px(6.))
+        Some(div().id("web-library-status").flex_none().h(px(row_height())).px(px(6.))
             .flex().items_center().gap(px(5.)).rounded(px(ROW_R)).cursor_pointer()
             .text_size(px(theme::ui_font_small())).text_color(color).hover(|s| s.bg(hover()))
             .tip(detail.as_ref(), None).child(icon(glyph, 14., color)).child(ui_text(label))
@@ -597,8 +596,8 @@ impl Workspace {
             return self.batch_section(false, ids, cx);
         }
         if idx == 1 {
-            return div().h(px(SECTION_H)).pt(px(SECTION_TOP)).flex()
-                .child(div().id("section-library").flex_1().min_w_0().h(px(SECTION_H - SECTION_TOP - ROW_GAP)).pl(px(8.))
+            return div().h(px(section_height())).pt(px(SECTION_TOP)).flex()
+                .child(div().id("section-library").flex_1().min_w_0().h(px(section_height() - SECTION_TOP - ROW_GAP)).pl(px(8.))
                     .flex().items_center().rounded(px(ROW_R)).cursor_pointer()
                     .relative().children(crate::devtools::row_probe(crate::settings::label(title.as_ref())))
                     .hover(|s| s.bg(hover())).when(self.sidebar_drop_top(), |d| d.bg(selection_fill()))
@@ -617,7 +616,7 @@ impl Workspace {
     fn section_heading(&self, idx: Option<usize>, title: impl AsRef<str>, folded: bool, unread: bool, cx: &mut Context<Self>) -> Div {
         let slot = idx.map_or_else(|| "shared".to_string(), |idx| idx.to_string());
         let group = SharedString::from(format!("section-{slot}"));
-        let row = div().h(px(SECTION_H)).pl(px(4.)).pt(px(SECTION_TOP)).flex().items_center().group(group.clone());
+        let row = div().h(px(section_height())).pl(px(4.)).pt(px(SECTION_TOP)).flex().items_center().group(group.clone());
         row.child(
             div()
                 // Keyed by state so the tooltip is rebuilt after a toggle.
@@ -1141,7 +1140,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .text_size(px(theme::ui_font()))
-                .line_height(px(DOC_ROW_H))
+                .line_height(px(row_height()))
                 .text_color(if selected { self.sidebar_selection_text(e.meta.folder.is_some()) } else if drop_target { Theme::text() } else { text_color() })
                 .when(selected, |d| d.when_some(crate::themes::interface_chrome().num_override("sidebar.selected.weight"), |d, w| d.font_weight(FontWeight(w))))
                 .when(crate::WEB_LIBRARY, |d| d.tip(&title, None))
@@ -1195,7 +1194,7 @@ impl Workspace {
         let checked = batch.is_some_and(|b| b.contains(&e.id));
         let blocked = batch.is_some_and(|b| !checked && b.len() >= BATCH_LIMIT);
         self.row_base(e, key, cx)
-            .h(px(DOC_ROW_H))
+            .h(px(row_height()))
             .w_full()
             .relative()
             .children(crate::devtools::row_probe(display_title(&e.title)))
@@ -1221,7 +1220,7 @@ impl Workspace {
                 let toggle = e.meta.folder.is_some() && tree_row && !drop_target && self.folder_drag.has_children(&e.id) && batch.is_none();
                 let chevron = if toggle { self.folder_drag.reveal(&e.id) } else { 0. };
                 let open = self.expanded.contains(&e.id);
-                div().id(SharedString::from(format!("sidebar-icon-{key}-{}", e.id))).size(px(20.)).flex_none().flex().items_center().justify_center().relative()
+                div().id(SharedString::from(format!("sidebar-icon-{key}-{}", e.id))).size(px(leading_icon_width())).flex_none().flex().items_center().justify_center().relative()
                     .when(toggle, |d| {
                         let shared = section == SidebarSection::Shared;
                         d.rounded(px(5.)).hover(|s| s.bg(hover()))
@@ -1236,10 +1235,10 @@ impl Workspace {
                     _ if folder => {
                         let s = if tree_row { self.folder_drag.pop(&e.id) } else { 1. };
                         d.child(div().absolute().inset_0().flex().items_center().justify_center().opacity(1. - chevron)
-                            .child(icon(if drop_target { "folder-input" } else { folder_glyph(e, open, true, cx).unwrap_or("folder") }, ROW_ICON, self.sidebar_selected_folder_foreground(selected).unwrap_or_else(folder_color))
+                            .child(icon(if drop_target { "folder-input" } else { folder_glyph(e, open, true, cx).unwrap_or("folder") }, row_icon(), self.sidebar_selected_folder_foreground(selected).unwrap_or_else(folder_color))
                                 .with_transformation(Transformation::scale(size(s, s)))))
                         .when(chevron > 0.005, |d| d.child(div().absolute().inset_0().flex().items_center().justify_center().opacity(chevron)
-                            .child(icon("disclosure", ROW_ICON, self.sidebar_selected_folder_foreground(selected).unwrap_or_else(Theme::icon))
+                            .child(icon("disclosure", row_icon(), self.sidebar_selected_folder_foreground(selected).unwrap_or_else(Theme::icon))
                                 .with_transformation(Transformation::rotate(radians(if open { std::f32::consts::FRAC_PI_2 } else { 0. }))))))
                     }
                     // A document with children: its own icon, turning into the chevron on hover like a folder's.
@@ -1247,15 +1246,15 @@ impl Workspace {
                         let face = div().absolute().inset_0().flex().items_center().justify_center().opacity(1. - chevron);
                         d.child(match &e.icon {
                             Some(em) if !e.meta.markdown => face.text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).child(em.clone()),
-                            _ => face.child(icon(crate::search::file_glyph(&e.meta), ROW_ICON, Theme::icon())),
+                            _ => face.child(icon(crate::search::file_glyph(&e.meta), row_icon(), Theme::icon())),
                         })
                         .when(chevron > 0.005, |d| d.child(div().absolute().inset_0().flex().items_center().justify_center().opacity(chevron)
-                            .child(icon("disclosure", ROW_ICON, Theme::icon())
+                            .child(icon("disclosure", row_icon(), Theme::icon())
                                 .with_transformation(Transformation::rotate(radians(if open { std::f32::consts::FRAC_PI_2 } else { 0. }))))))
                     }
-                    _ if e.meta.named_by_file() => d.child(icon(crate::search::file_glyph(&e.meta), ROW_ICON, Theme::icon())),
+                    _ if e.meta.named_by_file() => d.child(icon(crate::search::file_glyph(&e.meta), row_icon(), Theme::icon())),
                     Some(em) => d.text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).child(em.clone()),
-                    None => d.child(icon("doc", ROW_ICON, Theme::icon())),
+                    None => d.child(icon("doc", row_icon(), Theme::icon())),
                 })
             })
             .child(title)
@@ -2058,7 +2057,7 @@ impl Workspace {
         let n = self.batch.as_ref().map_or(0, Vec::len);
         let all = !ids.is_empty() && self.batch.as_ref().is_some_and(|selected| ids.iter().all(|id| selected.contains(id)));
         let id = if shared { "shared-batch-all" } else { "batch-all" };
-        let row = div().h(px(SECTION_H)).pl(px(6.)).pt(px(SECTION_TOP)).flex().items_center()
+        let row = div().h(px(section_height())).pl(px(6.)).pt(px(SECTION_TOP)).flex().items_center()
             .child(batch_check_slot().id(id).cursor_pointer().group(id)
                 .child(checkbox(if all { Check::On } else if n > 0 { Check::Partial } else { Check::Off }, false))
                 .on_click(cx.listener(move |w, _, _, cx| { w.batch = Some(if all { vec![] } else { ids.clone() }); cx.notify(); })))

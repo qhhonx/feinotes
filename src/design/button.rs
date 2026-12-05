@@ -63,6 +63,7 @@ pub struct Button {
     variant: ButtonVariant,
     size: ButtonSize,
     icon: Option<SharedString>,
+    icon_size: Option<f32>,
     editor: bool,
     icon_end: Option<SharedString>,
     label: Option<SharedString>,
@@ -76,7 +77,7 @@ element!(Button, parent);
 
 impl Button {
     pub fn new(id: impl Into<ElementId>, variant: ButtonVariant) -> Self {
-        Button { base: div().id(id), variant, size: ButtonSize::Default, icon: None, editor: false, icon_end: None, label: None, selected: false, disabled: false, on_wash: false, still: false, accent: None }
+        Button { base: div().id(id), variant, size: ButtonSize::Default, icon: None, icon_size: None, editor: false, icon_end: None, label: None, selected: false, disabled: false, on_wash: false, still: false, accent: None }
     }
     pub fn primary(id: impl Into<ElementId>) -> Self { Self::new(id, ButtonVariant::Primary) }
     pub fn outline(id: impl Into<ElementId>) -> Self { Self::new(id, ButtonVariant::Outline) }
@@ -96,6 +97,7 @@ impl Button {
     pub fn label(mut self, s: impl Into<SharedString>) -> Self { self.label = Some(s.into()); self }
     /// A glyph before the label; alone, the button is square.
     pub fn icon(mut self, name: impl Into<SharedString>) -> Self { let n = name.into(); if !n.is_empty() { self.icon = Some(n) } self }
+    pub(crate) fn icon_size(mut self, size: f32) -> Self { self.icon_size = Some(size); self }
     /// The editor's glyph of that name before the label (its set draws the marks and block types).
     pub fn editor_icon(mut self, name: impl Into<SharedString>) -> Self { self.editor = true; self.icon(name) }
     /// A glyph after the label (a chevron); with `icon` and no label, a menu's trigger (not square).
@@ -136,6 +138,7 @@ impl RenderOnce for Button {
         // `rounded-md`; `rounded-[min(var(--radius-md),8px)]` at xs and `…10px` at sm: 8 either way at R = 10
         let r = g.button_r.min(if sz == ButtonSize::Xs { 8. } else { 10. });
         let (icon_l, icon_r, label_s, disabled, selected, editor) = (self.icon, self.icon_end, self.label, self.disabled, self.selected, self.editor);
+        let icon_size = self.icon_size.unwrap_or_else(|| sz.icon(square));
         let still = self.still;
         // a ghost's fills: `muted` (`muted/50` under the pointer in the dark); on a raised surface in the dark, a step up
         let (ghost_hover, ghost_on) = if self.on_wash { (color::background(), color::background()) } else { super::toolbar::ghost_fills(false) };
@@ -176,9 +179,9 @@ impl RenderOnce for Button {
             };
             // `active:translate-y-px`, not on a menu's trigger (`aria-haspopup`): those come `selected` while open
             let d = d.when(!disabled && !selected && !placed, |d| d.relative().active(|s| s.top(px(1.))));
-            d.when_some(icon_l, |d, n| d.child(if editor { crate::editor_ui::icon(&n, sz.icon(square), fg) } else { icon(&n, sz.icon(square), fg) }))
+            d.when_some(icon_l, |d, n| d.child(if editor { crate::editor_ui::icon(&n, icon_size, fg) } else { icon(&n, icon_size, fg) }))
                 .when_some(label_s, |d, s| d.child(label(s)))
-                .when_some(icon_r, |d, n| d.child(icon(&n, sz.icon(square), fg)))
+                .when_some(icon_r, |d, n| d.child(icon(&n, icon_size, fg)))
         })
     }
 }

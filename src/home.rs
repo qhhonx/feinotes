@@ -1202,8 +1202,8 @@ impl Workspace {
             #[cfg(not(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync"))))]
             { unreachable!() }
         } else { crate::folders::CreateTarget::Library(None) };
-        let title = div().px(px(4.)).whitespace_nowrap().text_size(px(topbar::CRUMB_SIZE))
-            .line_height(px(20.)).text_color(crate::ui::crumb_page()).child(self.home.tab.library_title());
+        let title = div().px(px(4.)).whitespace_nowrap().text_size(px(crate::ui::navigation_font_size()))
+            .line_height(px(crate::ui::navigation_line_height())).text_color(crate::ui::crumb_page()).child(self.home.tab.library_title());
         let desktop_shared = crate::WEB_LIBRARY && !mobile && self.home.shared();
         let can_batch = self.batch_available() && !self.store.roots().is_empty();
         let header = if desktop_shared {
@@ -1515,7 +1515,7 @@ impl Workspace {
             let target = self.sidebar_target(at, false)?;
             return target.parent.filter(|_| target.slot.is_none()).map(|id| (Some(id), true));
         }
-        if at.y < px(crate::app::HEADER_H) || self.view == View::Home && self.home.shared() { return None; }
+        if at.y < px(crate::ui::navigation_height(crate::ui::web_compact())) || self.view == View::Home && self.home.shared() { return None; }
         let (parent, entries) = match self.view {
             View::Home => (None, self.home_entries(cx)),
             View::Folder => (self.folder_current.clone(), self.level_entries(self.folder_current.as_deref())),

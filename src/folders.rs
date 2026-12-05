@@ -508,7 +508,7 @@ impl Workspace {
         let path: Vec<_> = self.ancestors(&id).into_iter().filter(|e| crate::shared_store::root_of_row(&e.id).is_none()).collect();
         // A root's own page is the root: its name is the page's title, not a crumb before it.
         let own = crate::shared_store::root_of_row(&id).is_some();
-        let mut crumbs = div().min_w_0().mr(px(8.)).overflow_hidden().flex().items_center().text_size(px(crate::home::topbar::CRUMB_SIZE)).line_height(px(20.))
+        let mut crumbs = div().min_w_0().mr(px(8.)).overflow_hidden().flex().items_center().text_size(px(crate::ui::navigation_font_size())).line_height(px(crate::ui::navigation_line_height()))
             .when(!mobile, |d| d.child(link("home".into(), if self.is_shared() || shared_root { tr("共享文档", "Shared documents") } else { tr("我的文档", "My documents") }.into(), None)));
         let folded = if compact && path.len() > 1 { 0..path.len() }
             else if path.len() > 2 { 1..path.len() - 1 } else { 0..0 };

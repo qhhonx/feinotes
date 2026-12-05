@@ -16,9 +16,9 @@ pub(crate) struct LocalRowDrag { pub id: String, pub title: String, pub folder: 
 
 impl Render for LocalRowDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().h(px(crate::sidebar::ROW_H)).w(px(220.)).pl(px(6.)).pr(px(10.)).flex().items_center().rounded(px(crate::sidebar::ROW_R))
+        div().h(px(crate::sidebar::row_height())).w(px(220.)).pl(px(6.)).pr(px(10.)).flex().items_center().rounded(px(crate::sidebar::ROW_R))
             .bg(theme::raised(Theme::bg_body())).shadow(theme::shadow_menu()).opacity(0.96)
-            .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().child(icon(if self.folder { "folder" } else { "doc-md" }, crate::sidebar::ROW_ICON, Theme::icon())))
+            .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().child(icon(if self.folder { "folder" } else { "doc-md" }, crate::sidebar::row_icon(), Theme::icon())))
             .child(div().pl(px(9.)).flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).text_color(Theme::text())
                 .child(ui_text(self.title.clone())))
     }

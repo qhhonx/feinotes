@@ -1317,7 +1317,7 @@ fn shared_drop(args: &str, primary: WindowHandle<Workspace>, cx: &mut App) -> Re
         "sidebar-move" | "sidebar-up" => sidebar(if target == "inner" { "inner target" } else { target })?,
         "sidebar-slot-move" | "sidebar-slot-up" => {
             let at = sidebar(target)?;
-            point(at.x, at.y - px(crate::sidebar::ROW_H / 2.) + px(2.))
+            point(at.x, at.y - px(crate::sidebar::row_height() / 2.) + px(2.))
         }
         "blank-move" | "blank-up" => point(px(450.), px(905.)),
         "cross-move" | "cross-up" => {

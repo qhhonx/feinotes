@@ -6,9 +6,9 @@ impl Workspace {
     fn scope_heading(&self, tab: HomeTab, folded: bool, cx: &Context<Self>) -> Div {
         let key=match tab { HomeTab::Recent=>"library-personal",HomeTab::Starred=>"library-favorites", #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))] HomeTab::Shared=>"library-shared", };
         let selected=self.browsing_tab()==tab && self.view==View::Home;
-        div().h(px(ROW_H)).flex().items_center().rounded(px(ROW_R))
+        div().h(px(row_height())).flex().items_center().rounded(px(ROW_R))
             .when(selected, |row| row.bg(selection_fill())).hover(|row| row.bg(hover()))
-            .child(div().id(key).relative().pl(px(8.)).h(px(ROW_H)).flex().items_center().rounded(px(ROW_R)).cursor_pointer()
+            .child(div().id(key).relative().pl(px(8.)).h(px(row_height())).flex().items_center().rounded(px(ROW_R)).cursor_pointer()
                 .text_size(px(theme::ui_font())).font_weight(FontWeight::SEMIBOLD).text_color(section_color())
                 .children(crate::devtools::row_probe(tab.library_title().to_owned())).child(tab.library_title())
                 .on_click(cx.listener(move|w,_,window,cx|w.enter_library_scope(tab,window,cx))))
@@ -37,7 +37,7 @@ impl Workspace {
         let now = web_time::Instant::now();
         let dt = self.home.favorite_frame.replace(now)
             .map_or(1. / 120., |last| now.duration_since(last).as_secs_f32().min(0.032));
-        let pitch = ROW_H + ROW_GAP;
+        let pitch = row_height() + ROW_GAP;
         let mut rows = div().relative().w_full().flex_none().h(px(entries.len() as f32 * pitch)).overflow_hidden();
         let mut previous = std::mem::take(&mut self.home.favorite_positions);
         for (index, entry) in entries.iter().enumerate() {

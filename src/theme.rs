@@ -497,7 +497,7 @@ impl Theme {
 /// 外观 › 界面字号: the sidebar and the settings page scale together.
 /// Module level on purpose — callers reach it as `theme::ui_font()`.
 pub fn ui_font() -> f32 {
-    ui_font_size(&crate::settings::prefs().ui_font)
+    crate::settings::interface_font_size()
 }
 
 pub(crate) const UI_FONT_MIN: u8 = 12;
@@ -517,6 +517,11 @@ pub(crate) fn ui_font_size(pref: &str) -> f32 {
 
 pub(crate) fn ui_font_offset() -> f32 {
     if crate::FEI_NOTES && (crate::WEB_LIBRARY || cfg!(target_os = "macos")) { ui_font() - 13. } else { 0. }
+}
+
+/// Navigation geometry is calibrated to Fei Notes' default Large setting.
+pub(crate) fn navigation_offset() -> f32 {
+    if crate::FEI_NOTES && (crate::WEB_LIBRARY || cfg!(target_os = "macos")) { ui_font() - 15. } else { 0. }
 }
 
 /// The same scale for secondary rows (descriptions, counts).

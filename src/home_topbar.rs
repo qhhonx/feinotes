@@ -1,7 +1,5 @@
 //! Shared controls for the library home and folder headers.
 
-pub(crate) const CRUMB_SIZE: f32 = 14.;
-
 use super::{HomeSort, HomeTab, SortDir};
 use crate::app::{View, Workspace};
 use crate::design::{Align, Button, ButtonSize, MenuItem, MenuLabel, MenuSeparator, Popover, hang};
@@ -43,12 +41,12 @@ impl Workspace {
         let view_open = self.home.sort_menu;
         let compact = window.viewport_size().width - px(if self.sidebar_open { self.sidebar_w(window) } else { 0. }) < px(680.);
         let batch = || crate::ui::header_icon("tb-batch", "batch").tip(crate::settings::text("批量管理"), None)
-            .when(labeled && !compact, |d| d.w_auto().px(px(8.)).gap(px(6.)).text_size(px(13.))
+            .when(labeled && !compact, |d| d.w_auto().px(px(8.)).gap(px(6.)).text_size(px(13. + crate::theme::navigation_offset()))
                 .child(crate::settings::text("批量管理")))
             .on_click(cx.listener(|w, _, _, cx| w.begin_topbar_batch(cx)));
         let display = crate::ui::header_icon("home-view", if mobile { "ellipsis" } else { "sort-down" })
             .when(mobile, |d| d.size(px(44.))).relative().selected(view_open).child(self.home.track("home-view"))
-            .when(!mobile && !compact, |d| d.w_auto().px(px(8.)).gap(px(6.)).text_size(px(13.)).child(crate::settings::label(self.home.order().label())))
+            .when(!mobile && !compact, |d| d.w_auto().px(px(8.)).gap(px(6.)).text_size(px(13. + crate::theme::navigation_offset())).child(crate::settings::label(self.home.order().label())))
             .when(!view_open, |d| d.tip(if mobile { tr("更多", "More") } else { tr("排序", "Sort by") }, None))
             .when(mobile, |d| d.on_click(cx.listener(move |w, _, _, cx| {
                 w.home.sort_menu = !view_open;
