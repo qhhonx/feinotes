@@ -361,8 +361,8 @@ pub(crate) fn open_pick(v: &mut TableView, cell: CellId, pos: Point<Pixels>, win
 
 /// The library's documents, narrowed by what is typed; a click points the cell at one.
 pub(crate) fn pick_popup(v: &TableView, rec: RecId, fid: FieldId, cx: &Context<TableView>) -> AnyElement {
-    let query = v.aux.read(cx).text.trim().to_lowercase();
-    let mut notes: Vec<(&String, &NoteInfo)> = v.notes.index.iter().filter(|(_, n)| query.is_empty() || n.title.to_lowercase().contains(&query)).collect();
+    let query = v.aux.read(cx).query().trim().to_lowercase();
+    let mut notes: Vec<(&String, &NoteInfo)> = v.notes.index.iter().filter(|(_, n)| query.is_empty() || n.title.to_lowercase().contains(&query) || fdl_core::spell::matches(&n.title, &query)).collect();
     notes.sort_by(|a, b| field::text_cmp(&a.1.title, &b.1.title).then(a.0.cmp(b.0)));
     let mut list = crate::design::scroll::make_room(div().id("tb-note-list").max_h(px(320.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-note-list")).flex().flex_col(), "tb-note-list", crate::design::menu::PAD);
     let none = notes.is_empty();

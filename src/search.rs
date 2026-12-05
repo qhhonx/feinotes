@@ -150,6 +150,7 @@ struct Folded {
     body: Arc<str>,
     title_l: Option<String>,
     body_l: Option<Box<str>>,
+    spelling: Option<fdl_core::spell::Spelling>,
 }
 
 impl Folded {
@@ -162,6 +163,7 @@ impl Folded {
             body: e.body.clone(),
             title_l: (title_l != e.title).then_some(title_l),
             body_l: (*body_l != *e.body).then(|| body_l.into()),
+            spelling: fdl_core::spell::spelling(&e.title),
         }
     }
     fn title_l(&self) -> &str { self.title_l.as_deref().unwrap_or(&self.title) }
@@ -220,7 +222,7 @@ impl SearchCache {
             for (i, d) in self.docs.iter().enumerate() {
                 // A folder with a 正文 is found as that document (#357), not twice.
                 if entries[i].note.is_some() { continue; }
-                if d.title_l().contains(q) {
+                if d.title_l().contains(q) || q.len() > 1 && d.spelling.as_ref().is_some_and(|s| s.finds(q)) {
                     rows.push(i)
                 } else if d.body_l().contains(q) {
                     body.push(i)
@@ -257,7 +259,10 @@ fn min_width(ascii: &mut Option<(&'static str, [f32; 128])>, s: &str, style: &Te
 }
 
 /// `e` is a result for `q` through its body, not its title (see `SearchCache::rows`).
-fn body_hit(e: &Entry, q: &str) -> bool { !q.is_empty() && !e.title.to_lowercase().contains(q) }
+fn body_hit(e: &Entry, q: &str) -> bool {
+    if q.is_empty() || e.title.to_lowercase().contains(q) { return false; }
+    q.len() == 1 || !fdl_core::spell::matches(&e.title, q)
+}
 
 /// The glyph of a file titled by its name: Markdown, a 画板; else a page.
 pub(crate) fn file_glyph(m: &crate::store::Meta) -> &'static str {
@@ -741,6 +746,19 @@ mod tests {
             assert_eq!(cache.rows(&entries, q).rows, reference(&entries, q), "{q}");
         }
         assert_eq!(cache.rows(&entries, "apple").rows, [1, 4, 0, 2, 5]);
+    }
+
+    #[test]
+    fn pinyin_title_hits_precede_literal_body_hits() {
+        let mut entries = vec![entry("a", "Notes", "dsbj"), entry("b", "读书笔记", ""), entry("c", "笔记 2026", "")];
+        let mut cache = SearchCache::default();
+        assert_eq!(cache.rows(&entries, "dsbj").rows, [1, 0]);
+        assert_eq!(cache.rows(&entries, "biji").rows, [1, 2]);
+        assert_eq!(cache.rows(&entries, "bji").rows, [1, 2]);
+        assert_eq!(cache.rows(&entries, "j").rows, [0]);
+        assert!(!body_hit(&entries[1], "dsbj"));
+        entries[1].title = "旅行计划".into();
+        assert_eq!(cache.rows(&entries, "dsbj").rows, [0]);
     }
 
     #[test]

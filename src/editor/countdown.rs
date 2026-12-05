@@ -242,6 +242,10 @@ impl R<'_> {
         let menu_on = matches!(&ed.menu, Some(Menu::Block { block, .. }) | Some(Menu::Add { block, .. }) if *block == id);
         let selected = !menu_on && self.selected.contains(&id);
 
+        // Clip progress to each tile so the dark background remains visible between the digits.
+        let top = 49. - 60. * progress;
+        let wash = || div().absolute().left_0().right_0().top(px(top.max(0.))).bottom_0().rounded_b(px(RADIUS))
+            .when(top <= 0., |d| d.rounded_t(px(RADIUS))).bg(theme::rgbaf(255, 255, 255, 0.15));
         let mut content = div().relative().w(px(256.)).h(px(74.)).whitespace_nowrap();
         for (i, v) in parts.iter().enumerate() {
             content = content.child(
@@ -258,7 +262,9 @@ impl R<'_> {
                         .text_size(px(26.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(digits)
-                        .child(format!("{v:02}")),
+                        .relative()
+                        .child(format!("{v:02}"))
+                        .child(wash()),
                 )
                 .child(div().mt(px(4.)).text_size(px(13.)).line_height(px(20.)).text_color(label).child(crate::settings::text(UNITS[i]))),
             );
@@ -280,19 +286,6 @@ impl R<'_> {
                     .child(":"),
             );
         }
-        // `.wave-wrapper`: a white 15% wash over the boxes, its top falling
-        // from above the boxes (all the time left) to their foot (none).
-        let top = 49. - 60. * progress;
-        content = content.child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(px(52.))
-                .overflow_hidden()
-                .child(div().absolute().left_0().right_0().top(px(top)).bottom_0().bg(theme::rgbaf(255, 255, 255, 0.15))),
-        );
 
         let tools = !self.ghost && !ed.read_only && (ed.cd.hover == Some(id) || ed.cd.palette == Some(id));
         let tool = |key: &'static str, name: &'static str| Button::ghost((key, id.0)).sized(ButtonSize::Xs).icon(name);

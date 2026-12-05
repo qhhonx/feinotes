@@ -198,7 +198,7 @@ impl Editor {
         if q.is_empty() {
             out.sort_by(|a, b| b.opened.cmp(&a.opened).then(b.modified.cmp(&a.modified)));
         } else {
-            out.retain(|d| display_title(&d.title).to_lowercase().contains(&q));
+            out.retain(|d| { let title = display_title(&d.title); title.to_lowercase().contains(&q) || fdl_core::spell::matches(&title, &q) });
             out.sort_by_key(|e| std::cmp::Reverse(e.modified));
         }
         out.truncate(20);

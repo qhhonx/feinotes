@@ -197,6 +197,9 @@ impl TextField {
     /// The selection (byte offsets; empty: the caret).
     pub fn selection(&self) -> Range<usize> { self.sel.clone() }
 
+    /// Text committed to the field, excluding the active IME composition used to display it.
+    pub fn query(&self) -> std::borrow::Cow<'_, str> { without_marked(&self.text, self.marked8()) }
+
     pub fn is_focused(&self, window: &Window) -> bool {
         self.focus.is_focused(window)
     }
@@ -501,6 +504,10 @@ pub(crate) fn range8(text: &str, range: Range<usize>) -> Range<usize> {
     from16(text, range.start).min(end)..end
 }
 
+fn without_marked(s: &str, marked: Option<Range<usize>>) -> std::borrow::Cow<'_, str> {
+    match marked { Some(r) if !r.is_empty() => format!("{}{}", &s[..r.start], &s[r.end..]).into(), _ => s.into() }
+}
+
 pub(crate) fn live_marked(text: &str, marked: Option<Range<usize>>) -> Option<Range<usize>> {
     marked.filter(|r| clamp_range(text, r.clone()) == *r)
 }
@@ -698,6 +705,13 @@ impl Render for TextField {
 
 #[cfg(test)]
 mod tests {
+    #[core::prelude::v1::test]
+    fn filtering_excludes_only_the_marked_range() {
+        let text = "笔xia记";
+        assert_eq!(super::without_marked(text, super::live_marked(text, Some(3..6))), "笔记");
+        assert_eq!(super::without_marked(text, super::live_marked(text, Some(1..6))), text);
+        assert_eq!(super::without_marked(text, None), text);
+    }
     use super::*;
 
     #[core::prelude::v1::test]

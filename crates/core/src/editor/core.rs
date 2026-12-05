@@ -3398,7 +3398,8 @@ impl Core {
         }
         let Some(t) = self.text_of(p.block) else { return false };
         let Some(before) = t.text[..p.offset].strip_suffix(' ') else { return false };
-        let start = before.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+        // A whitespace character such as U+3000 can occupy more than one byte.
+        let start = before.char_indices().rfind(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
         let word = before[start..].trim_end_matches(|c: char| ".,;:!?)]}'\"。，；：！？）】、".contains(c));
         let lower = word.to_ascii_lowercase();
         let rest = ["https://", "http://", "www."].iter().find_map(|s| lower.strip_prefix(s));
@@ -4732,6 +4733,15 @@ mod tests {
         c.insert_text("https:// ");
         assert!(!c.autolink());
         assert!(xml(&c).contains("<p>见 <a href=\"https://www.a.com/x\">www.a.com/x</a>). https:// </p>"), "{}", xml(&c));
+    }
+
+    #[test]
+    fn autolink_after_full_width_space() {
+        let mut c = doc("<title>T</title><p>见\u{3000}www.a.com/x </p>");
+        let b = id(&c, 1);
+        c.sel = Selection::caret(Pos::new(b, "见\u{3000}www.a.com/x ".len()));
+        assert!(c.autolink());
+        assert!(xml(&c).contains("见\u{3000}<a href=\"https://www.a.com/x\">www.a.com/x</a>"), "{}", xml(&c));
     }
 
     /// 中英文之间自动加空格 (#293): typing, IME commits of several characters,

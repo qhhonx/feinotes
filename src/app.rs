@@ -1241,7 +1241,7 @@ impl Workspace {
     }
 
     pub fn query(&self, cx: &App) -> String {
-        self.search.read(cx).text.trim().to_lowercase()
+        self.search.read(cx).query().trim().to_lowercase()
     }
 
     pub fn open(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {

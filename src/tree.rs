@@ -463,7 +463,7 @@ impl Workspace {
         };
         let tree = Tree::new(&self.entries);
         let hidden: HashSet<String> = dlg.ids.iter().flat_map(|id| tree.subtree(id)).collect();
-        let q = dlg.search.read(cx).text.trim().to_lowercase();
+        let q = dlg.search.read(cx).query().trim().to_lowercase();
         let border = crate::design::color::border();
         let library = crate::settings::tr("我的文档", "My documents").to_owned();
         #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
@@ -583,7 +583,7 @@ impl Workspace {
                 );
             }
         } else {
-            let hits: Vec<&Entry> = self.entries.iter().filter(|e| !hidden.contains(&e.id) && can_pick(e) && display_title(&e.title).to_lowercase().contains(&q)).collect();
+            let hits: Vec<&Entry> = self.entries.iter().filter(|e| !hidden.contains(&e.id) && can_pick(e) && { let title = display_title(&e.title); title.to_lowercase().contains(&q) || fdl_core::spell::matches(&title, &q) }).collect();
             if hits.is_empty() {
                 list = list.child(div().pt(px(80.)).flex().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text_caption()).child(crate::settings::text("无搜索结果")));
             }

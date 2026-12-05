@@ -329,7 +329,7 @@ impl Editor {
             Some(Menu::Link { block, range, only_link }) => self.link_panel(block, range, only_link, window, cx),
             Some(Menu::Equation { block, offset }) => self.equation_editor(block, offset, window, cx),
             Some(Menu::CodeTools { block }) => self.code_tools_menu(block, cx),
-            Some(Menu::Lang { block, selected }) => self.lang_menu(block, selected, window, cx),
+            Some(Menu::Lang { block, selected }) => self.lang_menu(block, selected, cx),
             Some(Menu::Emoji { target, selected }) => self.emoji_picker(target, selected, window, cx),
             Some(Menu::CoverEdit) => self.cover_menu(cx),
             Some(Menu::CoverPick { upload }) => self.cover_panel(upload, window, cx),
@@ -1221,13 +1221,13 @@ impl Editor {
         Some(at(self.rel(point(b.right() - px(4.), b.top() + px(30.))), Anchor::TopRight, el))
     }
 
-    fn lang_menu(&self, block: BlockId, selected: usize, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn lang_menu(&self, block: BlockId, selected: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let b = self.block_rect(block)?;
         let current = match self.core.kind_of(block) {
             Some(BlockKind::Code { lang, .. }) => lang.clone(),
             _ => String::new(),
         };
-        let q = self.lang_field.read(cx).text.clone();
+        let q = self.lang_field.read(cx).query();
         let langs = menus::filter_languages(&q);
         let lang_scroll = crate::design::scroll::handle("lang-list");
         let mut list = crate::design::scroll::make_room(div().id("lang-list").max_h(px(288.)).overflow_y_scroll().track_scroll(&lang_scroll).flex().flex_col(), "lang-list", PAD);
@@ -1264,16 +1264,10 @@ impl Editor {
                     .child(self.lang_field.clone()),
             )
             .child(list.child(crate::design::scroll::bar("lang-list", &lang_scroll, 0.)));
-        // Under the language button, which sits ~267px left of the block's right
-        // edge; above it when the list wouldn't fit below.
-        let h = px(2. * PAD + 38. + (langs.len().max(1) as f32 * ROW_H).min(288.));
-        let x = b.right() - px(267.);
-        let below = b.top() + px(34.);
-        let (pos, corner) = if below + h > window.viewport_size().height - px(8.) && b.top() + px(4.) - h >= px(8.) {
-            (point(x, b.top() + px(4.)), Anchor::BottomLeft)
-        } else {
-            (point(x, below), Anchor::TopLeft)
-        };
+        let button = self.lang_btns.borrow().get(&block).copied()
+            .unwrap_or_else(|| Bounds::new(point(b.right() - px(267.), b.top() + px(6.)), size(px(80.), px(24.))));
+        let height = 2. * PAD + 38. + (langs.len().max(1) as f32 * ROW_H).min(288.);
+        let (pos, corner) = crate::design::hang(button, crate::design::Align::Start, Some(height));
         Some(at(self.rel(pos), corner, el))
     }
 

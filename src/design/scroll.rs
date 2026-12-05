@@ -276,12 +276,20 @@ impl ScrollBar {
                     let thumb = Bounds::new(point(area.right() - inset - px(THUMB), top), size(px(THUMB), h));
                     paint_thumb(window, thumb, thumb_tone(tone, a));
                 }
+                let ends = ends_for(sb.radius.get().0);
+                let scroll_to = move |list: &ScrollHandle, y: Pixels, dy: Pixels, thumb: Pixels| {
+                    let travel = (track - thumb).max(px(1.));
+                    let f = ((y - dy - area.top() - px(ends)) / travel).clamp(0., 1.);
+                    // Virtualized rows at the end may not be measured yet.
+                    list.set_offset(point(list.offset().x, -crate::gpui_compat::scroll_max_y(list) * f));
+                };
                 window.on_mouse_event({
-                    let (sb, hitbox) = (sb.clone(), hitbox.clone());
+                    let (sb, hitbox, list) = (sb.clone(), hitbox.clone(), list2.clone());
                     move |ev: &MouseDownEvent, phase, window, cx| {
                         if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left || !hitbox.is_hovered(window) { return; }
-                        // On the thumb: hold it where it was taken; on the bar: centre it there first.
-                        let dy = if ev.position.y >= top && ev.position.y <= top + h { ev.position.y - top } else { h / 2. };
+                        let on_thumb = ev.position.y >= top && ev.position.y <= top + h;
+                        let dy = if on_thumb { ev.position.y - top } else { h / 2. };
+                        if !on_thumb { scroll_to(&list, ev.position.y, dy, h); }
                         sb.grab.set(Some((dy, content, h)));
                         cx.stop_propagation();
                         window.refresh();
@@ -293,10 +301,7 @@ impl ScrollBar {
                         if phase != DispatchPhase::Bubble { return; }
                         match sb.grab.get() {
                             Some((dy, _, h)) if ev.pressed_button == Some(MouseButton::Left) => {
-                                let travel = (track - h).max(px(1.));
-                                let f = ((ev.position.y - dy - area.top() - px(ends_for(sb.radius.get().0))) / travel).clamp(0., 1.);
-                                // At the end, the real bottom: rows there may not be measured yet.
-                                list.set_offset(point(list.offset().x, -crate::gpui_compat::scroll_max_y(&list) * f));
+                                scroll_to(&list, ev.position.y, dy, h);
                                 window.refresh();
                             }
                             // The button went up somewhere we didn't see.
