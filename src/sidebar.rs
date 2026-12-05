@@ -59,7 +59,7 @@ pub(crate) fn shared_document_badge() -> Stateful<Div> {
         .tip(crate::settings::tr("已共享", "Shared"), None)
 }
 
-pub(crate) fn shared_unread_dot() -> Div { div().size(px(6.)).flex_none().rounded_full().bg(Theme::primary()) }
+pub(crate) fn shared_unread_dot() -> Div { div().size(px(6.)).flex_none().rounded_full().bg(crate::design::color::control_fill()) }
 
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
 pub(crate) fn row_action_slot() -> Div {

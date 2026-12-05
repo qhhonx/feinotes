@@ -521,7 +521,7 @@ enum DocumentApply {
     Deleted,
 }
 
-fn apply_document(db: &Connection, root: &Path, id: &str, room: Option<&shared::Scope>, positions: &[Pos]) -> Result<DocumentApply> {
+fn apply_document(db: &Connection, root: &Path, id: &str, room: Option<&shared::Scope>, account: &str, positions: &[Pos]) -> Result<DocumentApply> {
     let old = note(db, id)?;
     if old.as_ref().is_some_and(|note| note.held) { return Ok(DocumentApply::Held); }
     let (_, updates) = incoming(db, id)?;
@@ -559,6 +559,14 @@ fn apply_document(db: &Connection, root: &Path, id: &str, room: Option<&shared::
             |row| row.get::<_, bool>(0)).optional()?;
         if let Some(trashed) = trashed {
             let (current, _, front) = Store::read_sync_body(db, id, trashed)?;
+            if let Some(room) = room && current.comments != doc.comments {
+                let local = super::author_evidence::identity(&room.note, account);
+                let peers: HashSet<_> = crate::block_authors::compact(super::author_evidence::read(db, id)?)
+                    .iter().filter_map(|span| span.collaborator_peer(&local)).collect();
+                let events = loro.get_map("fei-comments");
+                activity::reconcile_replies(db, id, &doc.comments, |key| !current.comments.contains_key(key)
+                    && events.get_last_editor(key).is_some_and(|peer| peers.contains(&peer)))?;
+            }
             if current != doc || front != merged_front { archive(db, id, &current, &front, protect_versions)?; }
         }
         // Preserve the sender's branch as well as our previous view.
@@ -804,9 +812,13 @@ impl Journal {
         let root = self.root.clone();
         let peer = self.peer;
         let standalone_share = self.room.as_ref().is_some_and(|room| !room.folder);
+        let shared = self.room.is_some();
         let active = self.history(id)?;
         let result = store.save_sqlite_with(id, doc, |tx, _| {
             let (seen, front) = revision(tx, id)?;
+            if shared && !activity::unread_replies(tx, id)?.is_empty() {
+                activity::reconcile_replies(tx, id, &doc.comments, |_| false)?;
+            }
             if let Some((old, history)) = active {
                 let before = history.doc.oplog_vv();
                 history.save(core, peer)?;
@@ -1257,6 +1269,21 @@ impl Journal {
         Ok(updates)
     }
 
+    pub(super) fn room_unread(&self) -> Result<bool> {
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM shared_activity WHERE seen = 0)
+            OR EXISTS(SELECT 1 FROM shared_unread_replies r JOIN library_entries e ON e.id = r.note)", [], |r| r.get(0))?)
+    }
+
+    pub(super) fn unread_replies(&self, note: &str) -> Result<HashSet<String>> {
+        if self.room.is_none() || self.access == Some(Access::Revoked) { return Ok(HashSet::new()); }
+        activity::unread_replies(&self.db, note)
+    }
+
+    pub(super) fn read_reply(&self, note: &str, message: &str) -> Result<bool> {
+        if self.room.is_none() || self.access == Some(Access::Revoked) { return Ok(false); }
+        activity::read_reply(&self.db, note, message)
+    }
+
     pub fn mark_updates_read(&mut self, displayed: &[String]) -> Result<()> {
         if self.room.is_some() && self.access != Some(Access::Revoked) {
             activity::mark_read(&mut self.db, displayed)?;
@@ -1326,6 +1353,7 @@ impl Journal {
                 archive_owner_ended(&tx, room)?;
                 tx.execute("DELETE FROM library_entries", [])?;
                 tx.execute("DELETE FROM shared_author_evidence", [])?;
+                tx.execute("DELETE FROM shared_unread_replies", [])?;
             }
         }
         if let Some(receipt) = &page.retention {
@@ -1473,7 +1501,7 @@ impl Journal {
                     }
                     return Ok(DocumentApply::Deleted);
                 }
-                apply_document(&candidate, &self.root, &id, self.room.as_ref(),
+                apply_document(&candidate, &self.root, &id, self.room.as_ref(), &self.account,
                     open_positions.get(&id).map_or(&[], Vec::as_slice))
             })();
             match result {
@@ -2187,6 +2215,60 @@ fn anchored_comments_survive_personal_and_shared_sync_and_history_compaction() -
             assert!(journal.save(&mut store, &id, &core).is_err());
         }
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn shared_reply_receipts_follow_visible_replies_and_survive_replay() -> Result<()> {
+    use fdl_core::comments::{Change, CommentEvent};
+    let fixture = HistoryFixture::new()?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let room = shared::Room { scope: shared::Scope { note: id.clone(), owner: None, folder: false }, title: "Review".into() };
+    std::fs::write(fixture.0.join(".cloud-restore-ready"), format!("{}\nshared\n", "a".repeat(64)))?;
+    std::fs::write(fixture.0.join(shared::MARKER), serde_json::to_vec(&room)?)?;
+    let mut receiver = Journal::open(&fixture.0, None)?;
+    let mut body = crate::docxml::parse("<title>Review</title><p>Document</p>")?;
+    let add = |doc: &mut Document, key: &str, change, author: &str| {
+        let events = std::sync::Arc::make_mut(&mut doc.comments);
+        events.insert(key.into(), CommentEvent { thread: "root".into(), time: 1, order: events.len() as u64,
+            author: author.into(), change });
+    };
+    add(&mut body, "root", Change::Start { anchor: vec![], text: "Review this".into() }, "owner");
+    receiver.seed_shared(&body, "", DocKind::Doc)?;
+    let source = receiver.text_state(&id)?.unwrap();
+    let make_edit = |body: &Document, peer, author: String, collaborator| -> Result<Edit> {
+        Ok(Edit { id: uuid::Uuid::new_v4().to_string(), note: id.clone(), collaborator,
+            author: Some(crate::block_authors::Identity { id: author, name: None, owner: false }),
+            data: super::Bytes(content::edit(&source, peer, body)?.unwrap()) })
+    };
+    let deliver = |receiver: &mut Journal, edit| -> Result<()> {
+        receiver.receive(Changes { retention: None, uploaded: vec![], edits: vec![edit], token: Some(super::Bytes(vec![1])),
+            more: false, legacy: false, room_access: Some(Access::Owner), upload_quota_exceeded: false,
+            #[cfg(feature = "devtools")] cursor_replayed: false })?;
+        receiver.merge(&Default::default())?;
+        Ok(())
+    };
+    let remote = "b".repeat(32);
+    for key in ["one", "two"] { add(&mut body, key, Change::Reply { text: key.into() }, "remote-device"); }
+    let remote_edit = make_edit(&body, 82, remote.clone(), true)?;
+    deliver(&mut receiver, remote_edit.clone())?;
+    assert_eq!(receiver.unread_replies(&id)?, ["one".into(), "two".into()].into());
+    let displayed = receiver.displayable_updates(&body)?;
+    receiver.mark_updates_read(&displayed)?;
+    assert!(receiver.room_unread()?);
+    assert!(receiver.read_reply(&id, "one")?);
+    drop(receiver);
+    let mut receiver = Journal::open(&fixture.0, None)?;
+    deliver(&mut receiver, remote_edit)?;
+    assert_eq!(receiver.unread_replies(&id)?, ["two".into()].into());
+    let same_account = super::author_evidence::identity(&id, &receiver.account);
+    add(&mut body, "mine", Change::Reply { text: "From my other device".into() }, "second-device");
+    deliver(&mut receiver, make_edit(&body, 83, same_account, false)?)?;
+    assert_eq!(receiver.unread_replies(&id)?, ["two".into()].into());
+    add(&mut body, "archive", Change::Resolve { resolved: true }, "remote-device");
+    deliver(&mut receiver, make_edit(&body, 82, remote, true)?)?;
+    assert!(receiver.unread_replies(&id)?.is_empty());
     Ok(())
 }
 

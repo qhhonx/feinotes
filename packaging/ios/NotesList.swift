@@ -501,7 +501,7 @@ final class FeiNotesListController: UIViewController, UITableViewDelegate, UISea
                     return
                 } else if row.unread_update && !self.isSelecting && !self.isReordering {
                     image = UIImage(systemName: "circle.fill",withConfiguration: UIImage.SymbolConfiguration(pointSize: 7))
-                    tint = .systemBlue
+                    tint = self.palette.accentColor
                     size = CGSize(width: 20,height: 24)
                 } else {
                     cell.accessoryView = nil

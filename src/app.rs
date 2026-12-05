@@ -1393,6 +1393,7 @@ impl Workspace {
             e.markdown = meta.as_ref().is_some_and(|m| m.markdown);
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             {
+                if self.is_shared() { e.set_shared_comment_note(id); }
                 e.cloud_history = !crate::cloud_restore::local_only() && meta.as_ref().is_some_and(|m| !m.local());
                 e.remote_selections = crate::cloud_sync::presence::view(self.store.root(), cx)
                     .and_then(|view| view.notes.get(id)).cloned().unwrap_or_default();
@@ -3117,8 +3118,13 @@ impl Workspace {
                     .children(sharing)
                     .when(crate::FEI_NOTES && self.current.is_some() && !table_file
                         && self.editor.as_ref().is_some_and(|e| e.read(cx).comments_available()), |d| d.child(
-                        seg("document-comments", "message-square")
-                            .tip(crate::settings::tr("批注", "Comments"), None)
+                        {
+                            let unread = self.editor.as_ref().is_some_and(|ed| ed.read(cx).has_unread_replies(cx));
+                            crate::ui::header_icon("document-comments", "").child(crate::ui::status_icon(
+                                "message-square", crate::ui::navigation_icon_size(16.), crate::design::color::foreground(), unread))
+                                .tip(if unread { crate::settings::tr("批注 · 有未读回复", "Comments · Unread replies") }
+                                    else { crate::settings::tr("批注", "Comments") }, None)
+                        }
                             .on_click(cx.listener(|w, _, window, cx| {
                                 if let Some(editor) = &w.editor { editor.update(cx, |e, cx| e.toggle_comments(window, cx)); }
                             })),

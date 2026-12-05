@@ -982,6 +982,13 @@ pub(crate) fn navigation_button(id: &'static str, name: &'static str, base: f32)
 pub fn crumb_ink() -> Hsla { crate::design::color::muted_foreground() }
 pub fn crumb_page() -> Hsla { crate::design::color::foreground() }
 
+/// Both document toolbar marks are anchored to the glyph, including in labelled buttons.
+pub(crate) fn status_icon(name: &'static str, size: f32, ink: Hsla, marked: bool) -> Div {
+    div().relative().size(px(size)).flex_none().child(icon(name, size, ink))
+        .when(marked, |d| d.child(div().absolute().right(px(-1.)).bottom_0().size(px(4.)).rounded_full()
+            .bg(crate::design::color::control_fill())))
+}
+
 /// A page header's icon button (search, new, more): `Button::ghost`, header-tall.
 pub fn header_icon(id: &'static str, name: &'static str) -> crate::design::Button {
     navigation_button(id, name, crate::app::HEADER_ACTIONS_H).no_drag()

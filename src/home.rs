@@ -1434,7 +1434,7 @@ impl Workspace {
                         .children({
                             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
                             { (self.home.tab == HomeTab::Shared && cx.try_global::<crate::cloud_sync::activity::ActivityView>().is_some_and(|view| view.0.iter().any(|row| row.room.scope.note == e.id && row.unread)))
-                                .then(|| div().size(px(6.)).ml(px(8.)).rounded_full().bg(Theme::primary())) }
+                                .then(|| crate::sidebar::shared_unread_dot().ml(px(8.))) }
                             #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
                             { None::<Div> }
                         }),

@@ -20,6 +20,9 @@ const MAX_TEXT: usize = 8_000;
 #[derive(Default)]
 pub(super) struct Panel {
     pub(super) open: bool,
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    shared_note: Option<String>,
+    viewed: HashSet<String>,
     markers_hidden: bool,
     #[cfg(target_os = "ios")]
     located: Option<(String, std::time::Instant)>,
@@ -263,6 +266,7 @@ impl Editor {
         #[cfg(not(target_os = "ios"))]
         self.park_comment_draft(cx);
         self.comments.open = false;
+        self.comments.viewed.clear();
         self.comments.selected = None;
         self.comments.compose = None;
         self.comments.context = None;
@@ -355,6 +359,50 @@ impl Editor {
         #[cfg(not(target_os = "ios"))]
         { self.comments.field = None; self.comments.field_sub = None; }
         true
+    }
+
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    pub(crate) fn set_shared_comment_note(&mut self, note: &str) { self.comments.shared_note = Some(note.to_owned()); }
+
+    fn unread_replies(&self, _cx: &App) -> HashSet<String> {
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        if !self.core.doc.comments.is_empty() && let Some(note) = &self.comments.shared_note {
+            return crate::cloud_sync::unread_replies(&self.library_root, note, _cx).unwrap_or_default();
+        }
+        HashSet::new()
+    }
+
+    pub(crate) fn has_unread_replies(&self, cx: &App) -> bool {
+        let pending = self.unread_replies(cx);
+        !pending.is_empty() && self.threads_in_view().iter().any(|t| !t.resolved && t.messages.iter().any(|m| pending.contains(m.id)))
+    }
+
+    fn read_reply(&mut self, _message: &str, _cx: &mut Context<Self>) {
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        if self.comments.open && let Some(note) = &self.comments.shared_note {
+            match crate::cloud_sync::read_reply(&self.library_root, note, _message, _cx) {
+                Ok(true) => { self.comments.viewed.insert(_message.to_owned()); _cx.notify(); _cx.refresh_windows(); }
+                Err(error) => crate::logging::write(&format!("Read comment reply: {error:#}")),
+                Ok(false) => {}
+            }
+        }
+    }
+
+    fn reply_label(&self, id: &str, pending: &HashSet<String>, cx: &Context<Self>) -> Option<Div> {
+        let unread = pending.contains(id);
+        if !unread && !self.comments.viewed.contains(id) { return None; }
+        let mut label = div().relative().text_size(px(11.)).text_color(crate::design::color::control_fill())
+            .child(tr("新回复", "New reply"));
+        if unread {
+            let editor = cx.weak_entity();
+            let message = id.to_owned();
+            label = label.child(canvas(|_,_,_| (), move |bounds, _, window, cx| {
+                if window.is_window_active() && bounds.intersects(&window.content_mask().bounds) {
+                    window.defer(cx, move |_, cx| { let _ = editor.update(cx, |e, cx| e.read_reply(&message, cx)); });
+                }
+            }).absolute().inset_0());
+        }
+        Some(label)
     }
 
     fn threads_in_view(&self) -> Vec<Thread<'_>> {
@@ -624,9 +672,11 @@ impl Editor {
             .child(MenuLabel::new(quote(anchors)));
         if let Some(thread) = current {
             let own = author(false);
+            let pending = self.unread_replies(cx);
             for message in &thread.messages {
                 let by = if own.as_deref() == Some(message.author) { tr("你","You") } else { tr("协作者","Collaborator") };
                 menu = menu.child(div().px(px(12.)).py(px(4.)).flex().flex_col().gap(px(2.))
+                    .children(self.reply_label(message.id, &pending, cx))
                     .child(div().text_size(px(11.)).text_color(crate::design::color::muted_foreground()).child(by))
                     .child(div().text_size(px(14.)).text_color(crate::design::color::foreground()).child(message.text.to_owned())));
             }
@@ -672,8 +722,9 @@ impl Editor {
         let active = threads.iter().filter(|t| !t.resolved).count();
         let own = author(false);
         let mut list = div().id("comment-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(10.)).p(px(12.));
+        let pending = self.unread_replies(cx);
         for thread in threads.iter().filter(|t| t.resolved == self.comments.resolved) {
-            list = list.child(self.comment_card(thread, own.as_deref(), enabled, window, cx)).child(design::Separator::new());
+            list = list.child(self.comment_card(thread, own.as_deref(), &pending, enabled, window, cx)).child(design::Separator::new());
         }
         if self.comments.compose.is_none() && !threads.iter().any(|t| t.resolved == self.comments.resolved) {
             list = list.child(div().text_color(design::color::muted_foreground()).py(px(16.)).child(
@@ -710,7 +761,7 @@ impl Editor {
             .child(design::Separator::new()).children(composer).child(list).into_any_element())
     }
 
-    fn comment_card(&self, thread: &Thread<'_>, own: Option<&str>, enabled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn comment_card(&self, thread: &Thread<'_>, own: Option<&str>, pending: &HashSet<String>, enabled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let id = thread.id.to_owned();
         let locate = id.clone();
         let resolve = id.clone();
@@ -737,6 +788,7 @@ impl Editor {
             let delete_from = id.clone();
             let body = message.text.to_owned();
             card = card.child(div().flex().flex_col().gap(px(2.))
+                .children(self.reply_label(message.id, pending, cx))
                 .child(div().flex().items_center().gap(px(4.))
                     .child(div().min_w_0().flex_1().text_size(px(12.)).text_color(design::color::muted_foreground())
                         .child(format!("{} · {month:02}/{day:02} {hour:02}:{minute:02}{edited}", if me { tr("你", "You") } else { tr("协作者", "Collaborator") })))
@@ -799,6 +851,7 @@ impl Editor {
         use serde_json::json;
         let own = author(false);
         let context = self.comments.context;
+        let pending = self.unread_replies(cx);
         let threads = self.threads_in_view().into_iter()
             .filter(|thread| context.is_none_or(|block| self.thread_in_context(thread, block)))
             .map(|thread| json!({
@@ -807,6 +860,7 @@ impl Editor {
             "messages": thread.messages.into_iter().map(|item| {
                 let mine = own.as_deref() == Some(item.author);
                 json!({"id": item.id, "text": item.text, "time": item.time, "mine": mine, "edited": item.edited,
+                    "unread": pending.contains(item.id), "new_reply": pending.contains(item.id) || self.comments.viewed.contains(item.id),
                     "author": if mine { tr("你","You") } else { tr("协作者","Collaborator") }})
             }).collect::<Vec<_>>(),
         })).collect::<Vec<_>>();
@@ -826,7 +880,7 @@ impl Editor {
             "threads": threads, "compose": compose, "contextual": context.is_some(), "source": source, "resolved": self.comments.resolved,
             "labels": {
                 "all":tr("全部批注","All annotations"), "title":tr("批注","Annotations"), "active":tr("当前","Current"), "resolved":tr("已归档","Archived"),
-                "new":new_label, "none":tr("暂无当前批注","No current annotations"), "none_resolved":tr("暂无已归档批注","No archived annotations"),
+                "new":new_label, "none":tr("暂无当前批注","No current annotations"), "new_reply":tr("新回复","New reply"), "none_resolved":tr("暂无已归档批注","No archived annotations"),
                 "close":tr("关闭批注","Close annotations"), "add":tr("添加","Add"), "reply_title":tr("回复批注","Reply to annotation"), "edit_title":tr("编辑批注","Edit annotation"), "edit_reply":tr("编辑回复","Edit reply"), "reply_input":tr("输入回复","Write a reply"), "cancel":tr("取消","Cancel"), "reply":tr("回复","Reply"),
                 "edit":tr("编辑","Edit"), "delete":tr("删除","Delete"), "resolve":tr("归档","Archive"),
                 "reopen":tr("恢复批注","Restore annotation"), "jump":tr("定位原文","Locate in document"),
@@ -873,6 +927,7 @@ impl Editor {
         struct Request { action: String, thread: Option<String>, message: Option<String>, text: Option<String> }
         let Ok(request) = serde_json::from_str::<Request>(data) else { return; };
         match request.action.as_str() {
+            "read-reply" => { if let Some(message) = request.message { self.read_reply(&message, cx); } }
             "close" => { self.close_comments(window, cx); return; }
             "jump" => {
                 self.close_comments(window, cx);

@@ -96,7 +96,6 @@ pub(crate) struct Sharing {
     personal_route: Option<Box<navigation::PersonalRoute>>,
     accept_at: Option<&'static str>,
     share_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
-    toolbar_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl Sharing {
@@ -123,7 +122,7 @@ impl Sharing {
             email: cx.new(|cx| TextField::new(tr("对方的 Apple 账户邮箱", "Their Apple Account email"), cx)),
             sheet: None, reply: None, prepared: None, public_link: false, close_link_confirm: false, permission: Access::ReadOnly, member: None, revoke_confirm: false,
             busy: false, message: None, epoch: 0, original: None, pending_open: None, account_open: None, open_notice: None, busy_feedback: None, copied_text: None, focus_before: None, subscriptions: vec![],
-            scroll: ScrollHandle::new(), panel_open: false, sync_panel_open: false, permissions_only: false, folded: true, expanded: Default::default(), sidebar: Default::default(), batch: false, personal_route: None, accept_at: None, share_bounds: Default::default(), toolbar_bounds: Default::default() }
+            scroll: ScrollHandle::new(), panel_open: false, sync_panel_open: false, permissions_only: false, folded: true, expanded: Default::default(), sidebar: Default::default(), batch: false, personal_route: None, accept_at: None, share_bounds: Default::default() }
     }
 }
 
@@ -229,7 +228,7 @@ fn action(id: impl Into<ElementId>, label: &'static str, enabled: bool) -> crate
 }
 
 /// Sharing toolbar control for both interface styles.
-fn sharing_toolbar_button(window: &Window, id: &'static str, glyph: &'static str, label: Option<&'static str>, open: bool, primary: bool) -> Stateful<Div> {
+fn sharing_toolbar_button(window: &Window, id: &'static str, glyph: &'static str, label: Option<&'static str>, open: bool, primary: bool, online: bool) -> Stateful<Div> {
     let accent = invitation_accent();
     let (fill, hover, pressed, ink) = if primary {
         (accent, accent.blend(gpui::black().opacity(0.09)), accent.blend(gpui::black().opacity(0.16)), white())
@@ -241,7 +240,7 @@ fn sharing_toolbar_button(window: &Window, id: &'static str, glyph: &'static str
         .flex().items_center().justify_center().gap(px(5.))
         .bg(if open { hover } else { fill }).text_color(ink)
         .text_size(px(14.)).font_weight(FontWeight::NORMAL).line_height(px(20.))
-        .child(ui::icon(glyph, 16., ink))
+        .child(ui::status_icon(glyph, 16., ink, online))
         .when_some(label, |d, label| {
             let style = window.text_style().highlight(HighlightStyle { font_weight: Some(FontWeight::NORMAL), ..Default::default() });
             let label_width = [tr("共享", "Share"), tr("已共享", "Shared")].into_iter()
@@ -543,59 +542,32 @@ impl Workspace {
             let id = self.current.clone()?;
             if self.store.local_path(&id).is_some() || self.editor.as_ref().is_some_and(|ed| ed.read(cx).personal_database) && !self.personal_row_can_share(&id, cx) { return None; }
             let button = sharing_toolbar_button(window, "doc-create-share", "share",
-                self.header_action_labels(window).then(|| tr("共享", "Share")), false, true);
+                self.header_action_labels(window).then(|| tr("共享", "Share")), false, true, false);
             return Some(self.anchor_share_control(button.tip(tr("共享", "Share"), None)
                 .on_click(cx.listener(move |w, _, window, cx| w.create_shared_note(&id, window, cx)))));
         }
-        let people = self.online_collaborators(cx);
-        let cap = if window.viewport_size().width < px(500.) { 0 } else { 2 };
-        let bounds = self.sharing.toolbar_bounds.clone();
-        let presence = ui::grouped_toolbar_control(div().id("doc-share").no_drag().flex_none().min_w(px(crate::app::HEADER_ACTIONS_H)).h(px(crate::app::HEADER_ACTIONS_H))
-            .px(px(5.)).flex().items_center().justify_center().gap(px(8.)).cursor_pointer(), 8., Theme::fill_hover, Some(Theme::fill_pressed))
-            .when(self.sharing.panel_open && !self.sharing.permissions_only, |d| d.bg(Theme::fill_hover()))
-            .when(cap == 0, |d| d.child(div().size(px(7.)).rounded_full().bg(crate::editor_theme::text_color("green").unwrap_or_else(Theme::primary))))
-            .children(people.iter().take(cap).enumerate().map(|(ix, person)| div().id(("shared-avatar", ix)).relative().size(px(32.)).rounded_full()
-                .flex().items_center().justify_center().bg(person.color().opacity(0.14)).text_color(Theme::text())
-                .text_size(px(13.)).child(person.initials.clone())
-                .child(div().absolute().right(px(-1.)).bottom(px(-1.)).size(px(8.)).rounded_full().bg(person.color()).border_1().border_color(Theme::bg_body()))
-                .tip(person.name.as_ref().map_or("", |name| name.as_ref()), None)))
-            .when(people.len() > cap, |d| {
-                let label = if cap == 0 { people.len().to_string() } else { format!("+{}", people.len() - cap) };
-                d.child(div().min_w(px(32.)).h(px(32.)).px(px(4.)).rounded_full().flex().items_center().justify_center()
-                    .bg(Theme::fill_hover()).text_color(Theme::text()).text_size(px(13.)).child(label))
-            })
-            .tip(tr("在线协作者", "Online collaborators"), None)
-            .on_click(cx.listener(|w, _, window, cx| {
-                w.doc_menu = false;
-                w.doc_sub = None;
-                w.sharing.sync_panel_open = false;
-                w.sharing.panel_open = !w.sharing.panel_open || w.sharing.permissions_only;
-                w.sharing.permissions_only = false;
-                crate::gpui_compat::focus(window,&w.focus,cx);
-                cx.notify();
-            }));
-        Some(div().flex().flex_none().items_center().gap(px(10.))
-            .when(!people.is_empty(), |d| d.child(anchor_control(presence, bounds)))
-            .children(self.shared_access_button(window, cx)))
+        self.shared_access_button(window, cx)
     }
 
     pub(crate) fn shared_access_button(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let owner = self.current_room(cx)?.scope.owner.is_none();
         let attention = settings::sync_status::needs_attention(self,cx);
-        let open = self.sharing.sync_panel_open || self.sharing.panel_open && self.sharing.permissions_only;
+        let online = self.view == View::Doc && !self.online_collaborators(cx).is_empty();
+        let open = self.sharing.sync_panel_open || self.sharing.panel_open;
         let button = sharing_toolbar_button(window, "doc-share-invite", "shared-document",
-            self.header_action_labels(window).then(|| tr("已共享", "Shared")), open, false);
+            self.header_action_labels(window).then(|| tr("已共享", "Shared")), open, false, online);
         let share = button
             .when(attention, |d| d.relative().child(sync_badge()))
             .on_click(cx.listener(|w, _, window, cx| {
                 w.doc_menu = false;
                 w.doc_sub = None;
                 if w.sharing.sync_panel_open { w.close_sharing(window, cx); return; }
-                w.sharing.panel_open = !w.sharing.panel_open || !w.sharing.permissions_only;
-                w.sharing.permissions_only = true;
+                w.sharing.panel_open = !w.sharing.panel_open;
+                w.sharing.permissions_only = w.view != View::Doc;
                 cx.notify();
             }))
             .tip(if attention { tr("同步需要处理", "Sync needs attention") }
+                else if online { tr("在线协作者", "Online collaborators") }
                 else if owner { tr("成员与权限", "Members and access") } else { tr("查看共享权限", "View sharing access") }, None);
         Some(self.anchor_share_control(share))
     }
@@ -615,8 +587,8 @@ impl Workspace {
         if !self.sharing.panel_open || !(self.view == View::Doc || self.view == View::Folder && permissions_only) { return None; }
         let room = self.current_room(cx)?;
         let people = self.online_collaborators(cx);
-        if !permissions_only && people.is_empty() { self.sharing.panel_open = false; return None; }
-        let anchor = if permissions_only { self.sharing.share_bounds.get()? } else { self.sharing.toolbar_bounds.get()? };
+        let permissions_only = permissions_only || people.is_empty();
+        let anchor = self.sharing.share_bounds.get()?;
         let access = self.sharing_access(cx);
         let status = cloud_sync::status(self.store.root(), cx);
         let state = if access == Some(Access::Revoked) { tr("共享访问已结束", "Shared access has ended") }
@@ -677,7 +649,7 @@ impl Workspace {
                     if owner { w.open_member_management(members.clone(),window,cx); }
                     else { w.sharing_sheet(Sheet::Access(members.clone()),window,cx); }
                 })));
-        if permissions_only {
+        {
             let attention = settings::sync_status::needs_attention(self,cx);
             actions = actions.child(MenuItem::new("collab-cloud-settings").icon("cloud").label(tr("同步状态", "Sync status"))
                 .when(attention, |row| row.description(tr("需处理", "Needs attention")))

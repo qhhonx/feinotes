@@ -73,6 +73,7 @@ struct FeiNavigationState: Decodable, Equatable, Sendable {
     let block_range: BlockRange?
     let find_active:Bool
     let database: FeiDatabase?
+    let comments_unread:Bool
     let comments_available:Bool
     let embedded_table_source:String?
     var canShareOpenObject: Bool { database == nil || shared_session || items.first(where: { $0.id == current })?.menu_shareable == true }
@@ -169,7 +170,8 @@ struct FeiNavigationState: Decodable, Equatable, Sendable {
 }
 
 // UIKit lays out and draws the bar items. Only their status marks use the item's frame.
-private final class FeiMarkedBarItem: UIBarButtonItem {
+final class FeiMarkedBarItem: UIBarButtonItem {
+    var markTint: UIColor?
     weak var hostingBar: UINavigationBar?
     override var isEnabled: Bool {
         didSet { if oldValue != isEnabled,mark != nil { hostingBar?.setNeedsLayout() } }
@@ -179,17 +181,17 @@ private final class FeiMarkedBarItem: UIBarButtonItem {
     }
 }
 
-private final class FeiBarMark: UIView {
-    enum Kind { case online, warning }
+final class FeiBarMark: UIView {
+    enum Kind { case online, unread, warning }
     let kind: Kind
 
     init(_ kind: Kind) {
         self.kind = kind
-        let size: CGFloat = kind == .online ? 4 : 10
+        let size: CGFloat = kind == .warning ? 10 : 4
         super.init(frame: CGRect(x: 0,y: 0,width: size,height: size))
         isUserInteractionEnabled = false
         isAccessibilityElement = false
-        if kind == .online {
+        if kind != .warning {
             layer.cornerRadius = size / 2
             backgroundColor = tintColor
         } else {
@@ -202,7 +204,7 @@ private final class FeiBarMark: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is unsupported") }
     override func tintColorDidChange() {
         super.tintColorDidChange()
-        if kind == .online { backgroundColor = tintColor }
+        if kind != .warning { backgroundColor = tintColor }
     }
 }
 
@@ -214,6 +216,7 @@ final class FeiDocumentNavigationBar: UINavigationBar {
     }
 
     private let online = FeiBarMark(.online)
+    private let unread = FeiBarMark(.unread)
     private let warning = FeiBarMark(.warning)
 
     override func layoutSubviews() {
@@ -223,19 +226,20 @@ final class FeiDocumentNavigationBar: UINavigationBar {
             item.hostingBar = self
             guard let kind = item.mark,!item.isHidden else { continue }
             guard let frame = item.frame(in: self),!frame.isEmpty,frame.intersects(bounds) else { continue }
-            let mark = kind == .online ? online : warning
+            let mark: FeiBarMark
+            switch kind { case .online: mark = online; case .unread: mark = unread; case .warning: mark = warning }
             let trailing: CGFloat = effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1
-            let offset = min(frame.width / 2 - mark.bounds.width / 2,kind == .online ? 16 : 13)
+            let offset = min(frame.width / 2 - mark.bounds.width / 2,kind == .warning ? 13 : 16)
             let scale = traitCollection.displayScale
             let x = frame.midX + trailing * offset - mark.bounds.midX
             let y = frame.midY - 9 - mark.bounds.midY
             mark.frame.origin = CGPoint(x: (x * scale).rounded() / scale,y: (y * scale).rounded() / scale)
-            mark.tintColor = item.tintColor
+            mark.tintColor = item.markTint ?? item.tintColor
             mark.alpha = item.isEnabled ? 1 : 0.35
             if mark.superview !== self { addSubview(mark) }
             visible.append(mark)
         }
-        for mark in [online,warning] where mark.superview === self && !visible.contains(mark) { mark.removeFromSuperview() }
+        for mark in [online,unread,warning] where mark.superview === self && !visible.contains(mark) { mark.removeFromSuperview() }
     }
 }
 
@@ -273,7 +277,7 @@ class FeiRouteController: UIViewController {
     var databaseController: FeiDatabaseController?
     var notesList: FeiNotesListController?
     var settingsList: FeiSettingsController?
-    struct BarIdentity: Equatable { let kind:String; let scope:String; let shared:Bool; let editing:Bool; let reading:Bool; let writeAllowed:Bool; let typing:Bool; let blockSelected:Bool; let blockRange:FeiNavigationState.BlockRange?; let expanded:Bool; let compactTools:Bool; let topTools:Bool; let toolIDs:[String]; let inlineFormat:FeiNavigationState.InlineFormat.Mode?; let composing:Bool; let comments:Bool; let board:Bool; let embeddedTable:Bool; let embeddedSource:String?; let canShare:Bool; let databaseScope:String?; let databaseModeAllowed:Bool; let databaseActionsAvailable:Bool; let collaborators:[String]; let appearance:String; let theme:FeiMobileTheme?; let labels:[String:String] }
+    struct BarIdentity: Equatable { let kind:String; let scope:String; let shared:Bool; let editing:Bool; let reading:Bool; let writeAllowed:Bool; let typing:Bool; let blockSelected:Bool; let blockRange:FeiNavigationState.BlockRange?; let expanded:Bool; let compactTools:Bool; let topTools:Bool; let toolIDs:[String]; let inlineFormat:FeiNavigationState.InlineFormat.Mode?; let composing:Bool; let comments:Bool; let unreadReplies:Bool; let board:Bool; let embeddedTable:Bool; let embeddedSource:String?; let canShare:Bool; let databaseScope:String?; let databaseModeAllowed:Bool; let databaseActionsAvailable:Bool; let collaborators:[String]; let appearance:String; let theme:FeiMobileTheme?; let labels:[String:String] }
     var barIdentity: BarIdentity?
     var overlapsChrome = false
     var clearBoardNavigation = false
@@ -1461,7 +1465,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         // Keep bar items stable when only note state changes.
         let typing = host?.editorHasKeyboardFocus == true
         let shared = state.kind == "note" ? state.document_shared : state.shared_session
-        let identity = FeiRouteController.BarIdentity(kind: state.kind,scope: state.editor_scope,shared: shared,editing: state.kind == "note" && state.can_edit,reading: state.reading,writeAllowed: state.write_allowed,typing: state.kind == "note" && typing,blockSelected: state.block_selected,blockRange: state.block_range,expanded: expanded,compactTools: host?.editorToolsPresentation == .compact,topTools: host?.navigationEditorTools.isEmpty == false,toolIDs: host?.navigationEditorTools.map { ($0.accessibilityIdentifier ?? "") + String(describing:ObjectIdentifier($0)) } ?? [],inlineFormat: host?.inlineNavigationFormatMode,composing: state.can_create,comments: state.comments_available,board: state.board_open,embeddedTable: state.embedded_table_open,embeddedSource: state.embedded_table_source,canShare: state.canShareOpenObject,databaseScope: state.database == nil ? nil : state.editor_scope,databaseModeAllowed: state.database?.modeAllowed == true,databaseActionsAvailable: state.databaseActionsAvailable,collaborators: state.editing_collaborators,appearance: state.appearance,theme: state.theme,labels: state.labels)
+        let identity = FeiRouteController.BarIdentity(kind: state.kind,scope: state.editor_scope,shared: shared,editing: state.kind == "note" && state.can_edit,reading: state.reading,writeAllowed: state.write_allowed,typing: state.kind == "note" && typing,blockSelected: state.block_selected,blockRange: state.block_range,expanded: expanded,compactTools: host?.editorToolsPresentation == .compact,topTools: host?.navigationEditorTools.isEmpty == false,toolIDs: host?.navigationEditorTools.map { ($0.accessibilityIdentifier ?? "") + String(describing:ObjectIdentifier($0)) } ?? [],inlineFormat: host?.inlineNavigationFormatMode,composing: state.can_create,comments: state.comments_available,unreadReplies: state.comments_unread,board: state.board_open,embeddedTable: state.embedded_table_open,embeddedSource: state.embedded_table_source,canShare: state.canShareOpenObject,databaseScope: state.database == nil ? nil : state.editor_scope,databaseModeAllowed: state.database?.modeAllowed == true,databaseActionsAvailable: state.databaseActionsAvailable,collaborators: state.editing_collaborators,appearance: state.appearance,theme: state.theme,labels: state.labels)
         if let overview = shareOverview {
             if shareOverviewScope == state.editor_scope && state.kind == "note" && (!state.board_open || state.standalone_board_open) {
                 overview.updateNames(state.editing_collaborators)
@@ -1528,6 +1532,7 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
             updateSharedSyncButton(more,state: state,folder: false)
             let activity = state.editing_collaborators.count
             let share = FeiMarkedBarItem(image: UIImage(systemName: shared ? "person.2" : "person.badge.plus"),style: .plain,target: self,action: #selector(shareNote))
+            share.markTint = theme.accentColor
             share.mark = shared && activity > 0 ? .online : nil
             share.accessibilityLabel = state.labels[shared ? "already-shared" : "share-object"]
             share.accessibilityIdentifier = "fei.share"
@@ -1973,10 +1978,13 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         else { (host?.navigationController?.topViewController as? FeiRouteController)?.notesList?.beginSelection() }
     }
     private func commentsItem(id: String, state: FeiNavigationState) -> UIBarButtonItem {
-        let item = UIBarButtonItem(image: UIImage(systemName: "text.bubble"), primaryAction: UIAction { [weak self] _ in
+        let item = FeiMarkedBarItem(image: UIImage(systemName: "text.bubble"), primaryAction: UIAction { [weak self] _ in
             self?.send("comments",id: state.current,scope: state.editor_scope)
         })
         item.accessibilityIdentifier = id
+        item.mark = state.comments_unread ? .unread : nil
+        item.markTint = (state.theme ?? .system).accentColor
+        item.accessibilityValue = state.comments_unread ? localized("有未读回复","Unread replies") : nil
         item.accessibilityLabel = label("comments")
         return item
     }

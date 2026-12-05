@@ -71,6 +71,15 @@ fn updated_locally(note: &str, cx: &mut App) {
     local.rooms.insert(note.to_owned(), local.sequence);
 }
 
+pub(super) fn update_unread(note: &str, unread: bool, cx: &mut App) {
+    updated_locally(note, cx);
+    if cx.try_global::<ActivityView>().is_some_and(|view| view.0.iter().any(|row| row.room.scope.note == note && row.unread != unread)) {
+        cx.update_global::<ActivityView, _>(|view, _| {
+            if let Some(row) = view.0.iter_mut().find(|row| row.room.scope.note == note) { row.unread = unread; }
+        });
+    }
+}
+
 pub(crate) fn remove_room(note: &str, cx: &mut App) {
     updated_locally(note, cx);
     cx.update_global::<ActivityView, _>(|view, _| view.0.retain(|row| row.room.scope.note != note));
@@ -127,7 +136,33 @@ fn sort_rows(rows: &mut [SharedRow]) { rows.sort_by(|a, b| b.modified.cmp(&a.mod
 
 pub(super) fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS shared_activity (
-        id TEXT PRIMARY KEY, projected INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0)")?;
+        id TEXT PRIMARY KEY, projected INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS shared_unread_replies (note TEXT NOT NULL, message TEXT NOT NULL, PRIMARY KEY(note,message))")?;
+    Ok(())
+}
+
+pub(super) fn unread_replies(db: &Connection, note: &str) -> Result<std::collections::HashSet<String>> {
+    let mut stmt = db.prepare_cached("SELECT message FROM shared_unread_replies WHERE note = ?1")?;
+    Ok(stmt.query_map([note], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn read_reply(db: &Connection, note: &str, message: &str) -> Result<bool> {
+    Ok(db.execute("DELETE FROM shared_unread_replies WHERE note = ?1 AND message = ?2", [note, message])? != 0)
+}
+
+/// Only a newly received reply can create a receipt. Local edits, replay, restores and
+/// changes to the root message can remove obsolete receipts but never recreate one.
+pub(super) fn reconcile_replies(db: &Connection, note: &str, comments: &fdl_core::comments::Comments,
+    is_new_remote: impl Fn(&str) -> bool) -> Result<()> {
+    let mut stale = unread_replies(db, note)?;
+    for thread in fdl_core::comments::threads(comments).into_iter().filter(|thread| !thread.resolved) {
+        for message in thread.messages.iter().skip(1) {
+            if !stale.remove(message.id) && is_new_remote(message.id) {
+                db.execute("INSERT OR IGNORE INTO shared_unread_replies VALUES (?1, ?2)", [note, message.id])?;
+            }
+        }
+    }
+    for message in stale { read_reply(db, note, &message)?; }
     Ok(())
 }
 
@@ -247,6 +282,9 @@ pub(crate) fn row(personal: &Path, mut room: Room) -> Result<Option<SharedRow>> 
         [], |row| row.get(0))?;
     let unread = has_activity && db.query_row("SELECT EXISTS(SELECT 1 FROM shared_activity WHERE seen = 0)",
         [], |row| row.get(0))?;
+    let has_replies: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'shared_unread_replies')", [], |r| r.get(0))?;
+    let unread = unread || has_replies && db.query_row("SELECT EXISTS(SELECT 1 FROM shared_unread_replies r
+        JOIN library_entries e ON e.id = r.note)", [], |r| r.get::<_,bool>(0))?;
     if let Some(title) = db.query_row("SELECT title FROM library_documents WHERE id = ?1", [&room.scope.note],
         |row| row.get::<_, String>(0)).optional()? { room.title = title; }
     // Closed rooms may still have an older schema. Listing must not require a migration.

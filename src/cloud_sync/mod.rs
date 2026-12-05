@@ -946,8 +946,27 @@ pub(crate) fn displayed_shared_updates(root: &Path, rendered: &Document, cx: &Ap
     session(root, cx).map_or_else(|| Ok(vec![]), |sync| sync.journal.displayable_updates(rendered))
 }
 
+pub(crate) fn unread_replies(root: &Path, note: &str, cx: &App) -> Result<std::collections::HashSet<String>> {
+    session(root, cx).map_or_else(|| Ok(Default::default()), |sync| sync.journal.unread_replies(note))
+}
+
+fn refresh_room_unread(root: &Path, cx: &mut App) -> Result<()> {
+    if let Some(sync) = session(root, cx) && let Some(room) = sync.journal.room() {
+        let id = room.note.clone();
+        let unread = sync.journal.room_unread()?;
+        activity::update_unread(&id, unread, cx);
+    }
+    Ok(())
+}
+
+pub(crate) fn read_reply(root: &Path, note: &str, message: &str, cx: &mut App) -> Result<bool> {
+    let read = session(root, cx).map_or(Ok(false), |sync| sync.journal.read_reply(note, message))?;
+    if read { refresh_room_unread(root, cx)?; }
+    Ok(read)
+}
+
 pub(crate) fn mark_shared_updates_read(root: &Path, updates: &[String], cx: &mut App) -> Result<()> {
-    if session(root, cx).is_some() { journal_mut(root, cx).mark_updates_read(updates)?; }
+    if session(root, cx).is_some() { journal_mut(root, cx).mark_updates_read(updates)?; refresh_room_unread(root, cx)?; }
     Ok(())
 }
 

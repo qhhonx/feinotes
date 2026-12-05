@@ -83,6 +83,10 @@ mod evidence {
     }
 
     impl Span {
+        pub(crate) fn collaborator_peer(&self, local: &str) -> Option<u64> {
+            (self.author.id != local).then(|| self.peer.parse().ok()).flatten()
+        }
+
         pub(crate) fn original(bytes: &[u8], author: Identity) -> Option<Self> {
             let meta = LoroDoc::decode_import_blob_meta(bytes, true).ok()?;
             if meta.mode != EncodedBlobMode::Updates || meta.partial_end_vv.len() != 1 { return None; }
