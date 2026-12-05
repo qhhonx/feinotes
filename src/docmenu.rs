@@ -288,7 +288,11 @@ impl Workspace {
             ed.update(cx, |e, cx| {
                 if e.personal_database {
                     if !replace { e.database_navigation_tool("find", window, cx); }
-                } else { e.open_find(replace, window, cx); }
+                    return;
+                }
+                #[cfg(not(target_os = "ios"))]
+                if !replace && e.find_in_table(window, cx) { return; }
+                e.open_find(replace, window, cx);
             });
         }
     }

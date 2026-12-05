@@ -9,6 +9,15 @@ use crate::ui::{ui_text};
 
 /// The text a cell's in-place editor starts with.
 pub(crate) fn edit_text(f: &Field, v: &Value) -> String {
+    // Keep the grid's display format when it can be edited without rounding the saved value.
+    if let Value::Number(value) = v
+        && matches!(f.ty, FieldType::Number | FieldType::Currency | FieldType::Progress)
+    {
+        let displayed = field::format_number(*value, f);
+        if field::parse(f, &displayed) == *v {
+            return displayed;
+        }
+    }
     match v {
         Value::Number(n) if f.ty == FieldType::Progress || (f.ty == FieldType::Number && f.opts.style == NumberStyle::Percent) => field::plain_number((n * 100. * 1e9).round() / 1e9),
         Value::Number(n) => field::plain_number(*n),

@@ -198,7 +198,11 @@ pub fn parse(f: &Field, text: &str) -> Value {
     match f.ty {
         // a percentage column takes a bare number as a percentage, like 进度
         FieldType::Number if f.opts.style == NumberStyle::Percent && !t.ends_with('%') => parse_number(t).map(|n| Value::Number(n / 100.)).unwrap_or(Value::Empty),
-        FieldType::Number | FieldType::Currency | FieldType::AutoNumber => parse_number(t).map(Value::Number).unwrap_or(Value::Empty),
+        FieldType::Currency => {
+            let number = t.strip_prefix(f.opts.currency.trim()).unwrap_or(t);
+            parse_number(number).map(Value::Number).unwrap_or(Value::Empty)
+        }
+        FieldType::Number | FieldType::AutoNumber => parse_number(t).map(Value::Number).unwrap_or(Value::Empty),
         FieldType::Rating => parse_number(t).map(|n| Value::Number(n.round().clamp(0., f.stars() as f64))).unwrap_or(Value::Empty).normal_rating(),
         // a bare number is a percentage: `50` and `50%` are both half
         FieldType::Progress => parse_number(t).map(|n| Value::Number(if t.ends_with('%') { n } else { n / 100. })).unwrap_or(Value::Empty),
@@ -437,6 +441,11 @@ mod tests {
         assert_eq!(parse_number("50%"), Some(0.5));
         assert_eq!(parse_number("abc"), None);
         assert_eq!(format_number(1234.5, &f(FieldType::Currency)), "¥1,234.50");
+        let mut currency = f(FieldType::Currency);
+        currency.opts.currency = "CHF ".into();
+        assert_eq!(parse(&currency, &format_number(-1234.5, &currency)), Value::Number(-1234.5));
+        assert_eq!(parse(&currency, "¥12"), Value::Number(12.));
+        assert_eq!(parse(&currency, "CHF"), Value::Empty);
         assert_eq!(format_number(-1234567., &{ let mut x = f(FieldType::Number); x.opts.style = NumberStyle::Thousands; x }), "-1,234,567");
         assert_eq!(format_number(0.256, &{ let mut x = f(FieldType::Number); x.opts.style = NumberStyle::Percent; x.opts.precision = Some(1); x }), "25.6%");
         assert_eq!(format_number(0.5, &f(FieldType::Progress)), "50%");

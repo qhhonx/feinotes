@@ -599,10 +599,11 @@ pub fn cjk_punct_font() -> Option<&'static str> { crate::fonts::cjk_punct_instal
 pub struct UiText {
     text: SharedString,
     hit: Option<(std::ops::Range<usize>, Hsla)>,
+    align_end: bool,
 }
 
 pub fn ui_text(text: impl Into<SharedString>) -> UiText {
-    UiText { text: text.into(), hit: None }
+    UiText { text: text.into(), hit: None, align_end: false }
 }
 
 pub struct UiTextLayout {
@@ -614,6 +615,12 @@ pub struct UiTextLayout {
 }
 
 impl UiText {
+    /// Lay out against the right edge of the measured box, including subpixel width.
+    pub fn align_end(mut self) -> Self {
+        self.align_end = true;
+        self
+    }
+
     pub fn hit(mut self, range: Option<std::ops::Range<usize>>, color: Hsla) -> Self {
         self.hit = range.map(|r| (r, color));
         self
@@ -761,7 +768,11 @@ impl Element for UiText {
         cx: &mut App,
     ) {
         if let Some(line) = line {
-            let _ = crate::gpui_compat::paint_line(line, bounds.origin, layout.line_height, window, cx);
+            let mut origin = bounds.origin;
+            if self.align_end {
+                origin.x += (bounds.size.width - line.width).max(px(0.));
+            }
+            let _ = crate::gpui_compat::paint_line(line, origin, layout.line_height, window, cx);
         }
     }
 }

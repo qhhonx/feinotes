@@ -402,6 +402,17 @@ impl Editor {
         Some(self.with_object_attribution(id, view.into_any_element()))
     }
 
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn find_in_table(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let view = self.datatables.open.and_then(|id| self.datatables.views.get(&id))
+            .or_else(|| self.datatables.views.values().find(|(view, _)| {
+                view.focus_handle(cx).contains_focused(window, cx)
+            }));
+        let Some((view, _)) = view else { return false; };
+        view.update(cx, |table, cx| table.open_find(window, cx));
+        true
+    }
+
     /// A table in the page holds the keyboard: the page's own shortcuts stand aside.
     pub(super) fn tables_focused(&self, window: &Window, cx: &App) -> bool {
         self.datatables.views.values().any(|v| v.0.focus_handle(cx).contains_focused(window, cx))
