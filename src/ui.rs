@@ -932,8 +932,8 @@ pub(crate) fn toolbar_group(d: Div) -> Div {
 }
 
 pub(crate) fn grouped_header_icon(id: &'static str, name: &'static str) -> Stateful<Div> {
-    grouped_toolbar_control(div().id(id).no_drag().size(px(crate::app::HEADER_ACTIONS_H)).flex_none().flex().items_center().justify_center().cursor_pointer(),
-        8., Theme::fill_hover, Some(Theme::fill_pressed)).child(toolbar_icon(name, 18.))
+    grouped_toolbar_control(div().id(id).no_drag().size(px(header_action_size())).flex_none().flex().items_center().justify_center().cursor_pointer(),
+        8., Theme::fill_hover, Some(Theme::fill_pressed)).child(toolbar_icon(name, navigation_icon_size(18.)))
 }
 
 pub(crate) fn toolbar_icon(name: &str, size: f32) -> Svg {
@@ -959,6 +959,11 @@ pub(crate) fn navigation_height(compact: bool) -> f32 {
     let offset = theme::navigation_offset();
     if compact { 52. + offset.max(0.) } else { crate::app::HEADER_H + offset }
 }
+
+pub(crate) fn header_action_size() -> f32 { crate::app::HEADER_ACTIONS_H + theme::navigation_offset() }
+
+/// Compact navigation has a 44-point minimum hit target.
+pub(crate) fn compact_navigation_action_size() -> f32 { 44. + theme::navigation_offset().max(0.) }
 
 pub(crate) fn navigation_icon_size(base: f32) -> f32 { base + theme::navigation_offset() }
 
@@ -1042,21 +1047,22 @@ impl crate::app::Workspace {
         if !crate::settings::feishu() || people.is_empty() || self.preview.is_some() { return None; }
         let cap = if window.viewport_size().width < px(500.) { 0 } else { 2 };
         let route = route.to_owned();
+        let size = if web_compact() { compact_navigation_action_size() } else { header_action_size() };
         Some(grouped_toolbar_control(div().id("web-online-collaborators").no_drag().flex_none()
-            .min_w(px(crate::app::HEADER_ACTIONS_H)).h(px(crate::app::HEADER_ACTIONS_H))
+            .min_w(px(size)).h(px(size))
             .px(px(5.)).flex().items_center().justify_center().gap(px(8.)).cursor_pointer(), 8., Theme::fill_hover, Some(Theme::fill_pressed))
             .child(self.home.track("web-online-collaborators"))
             .when(self.web_presence_panel.as_deref() == Some(&route), |d| d.bg(Theme::fill_hover()))
             .when(cap == 0, |d| d.child(div().size(px(7.)).rounded_full().bg(crate::editor_theme::text_color("green").unwrap_or_else(Theme::primary))))
             .children(people.iter().take(cap).enumerate().map(|(index, person)| {
                 let (name, initials, color) = web_collaborator_badge(person);
-                div().id(("web-shared-avatar", index)).relative().size(px(32.)).rounded_full()
-                    .flex().items_center().justify_center().bg(color.opacity(0.14)).text_color(Theme::text()).text_size(px(13.)).child(initials)
+                div().id(("web-shared-avatar", index)).relative().size(px(header_action_size())).rounded_full()
+                    .flex().items_center().justify_center().bg(color.opacity(0.14)).text_color(Theme::text()).text_size(px(navigation_font_size() - 1.)).child(initials)
                     .child(div().absolute().right(px(-1.)).bottom(px(-1.)).size(px(8.)).rounded_full().bg(color).border_1().border_color(Theme::bg_body()))
                     .tip(&name, None)
             }))
-            .when(people.len() > cap, |d| d.child(div().min_w(px(32.)).h(px(32.)).px(px(4.)).rounded_full()
-                .flex().items_center().justify_center().bg(Theme::fill_hover()).text_size(px(13.))
+            .when(people.len() > cap, |d| d.child(div().min_w(px(header_action_size())).h(px(header_action_size())).px(px(4.)).rounded_full()
+                .flex().items_center().justify_center().bg(Theme::fill_hover()).text_size(px(navigation_font_size() - 1.))
                 .child(if cap == 0 { people.len().to_string() } else { format!("+{}", people.len() - cap) })))
             .tip(crate::settings::tr("在线协作者", "Online collaborators"), None)
             .on_click(cx.listener(move |w, _, _, cx| {
@@ -1120,19 +1126,20 @@ impl crate::app::Workspace {
         let feishu = crate::settings::feishu();
         let label = crate::settings::tr("已共享", "Shared");
         let open = self.web_share_panel.as_ref().is_some_and(|(open, _)| open == &route);
-        let button = div().id(id).no_drag().h(px(crate::app::HEADER_ACTIONS_H)).min_w(px(crate::app::HEADER_ACTIONS_H))
+        let size = if web_compact() { compact_navigation_action_size() } else { header_action_size() };
+        let button = div().id(id).no_drag().h(px(size)).min_w(px(size))
             .flex_none().flex().items_center().justify_center().gap(px(5.)).cursor_pointer();
         let button = if feishu {
             use crate::feishu_theme::ud;
             button.rounded(px(6.)).bg(rgb(if open { ud::B700 } else { ud::B600 })).text_color(white())
-                .text_size(px(14.)).font_weight(FontWeight::NORMAL).line_height(px(20.))
+                .text_size(px(navigation_font_size())).font_weight(FontWeight::NORMAL).line_height(px(navigation_line_height()))
                 .hover(|s| s.bg(rgb(ud::B700))).active(|s| s.bg(rgb(ud::B800)))
-                .child(icon("shared-document", 16., white()))
+                .child(icon("shared-document", navigation_icon_size(16.), white()))
                 .when(self.header_action_labels(window), |d| d.px(px(10.)).whitespace_nowrap().child(label))
         } else {
             grouped_toolbar_control(button, 8., Theme::fill_hover, Some(Theme::fill_pressed))
                 .when(open, |d| d.bg(Theme::fill_hover()))
-                .child(icon("shared-document", 20., toolbar_color("toolbar.button.color").unwrap_or_else(Theme::icon)))
+                .child(icon("shared-document", navigation_icon_size(20.), toolbar_color("toolbar.button.color").unwrap_or_else(Theme::icon)))
         };
         button
             .child(self.home.track(id))

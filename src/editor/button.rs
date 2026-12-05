@@ -126,7 +126,7 @@ const PANEL_W: f32 = 270.;
 const MAX_TEXT: usize = 200;
 /// The type submenu of the slash / "+" menu: the menu's padding, its
 /// label and two rows (`design::menu`).
-pub const TYPE_MENU_H: f32 = dmenu::PAD + dmenu::LABEL_H + dmenu::ROW_H * 2. + dmenu::PAD;
+pub fn type_menu_height() -> f32 { 2. * dmenu::PAD + dmenu::label_height() + 2. * dmenu::row_height() }
 /// The actions a new button can take (关注文档更新 needs the cloud).
 pub const ACTIONS: [ButtonAction; 2] = [ButtonAction::OpenLink, ButtonAction::DuplicatePage];
 
@@ -655,7 +655,7 @@ impl Editor {
                     ),
             );
         }
-        let h = 2. * dmenu::PAD + dmenu::ROW_H * ACTIONS.len() as f32;
+        let h = 2. * dmenu::PAD + dmenu::row_height() * ACTIONS.len() as f32;
         let vh = f32::from(window.viewport_size().height);
         let below = f32::from(a.bottom()) + 4.;
         let y = if below + h > vh - 8. { f32::from(a.top()) - 4. - h } else { below };

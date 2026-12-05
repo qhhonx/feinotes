@@ -11,7 +11,7 @@ use crate::feishu_theme as theme;
 use crate::editor_theme::Theme;
 use crate::editor_ui::{TipExt, icon};
 use crate::design::{Button, ButtonSize, Field, FieldSize, MenuItem, MenuLabel, MenuSeparator, Popover, Textarea, color};
-use crate::design::menu::{LABEL_H, PAD, ROW_H, SEP_H};
+use crate::design::menu::{PAD, SEP_H, label_height, row_height};
 use crate::design::toolbar::{TOOLBAR_H, TOOLBAR_PAD, toolbar_layout};
 use crate::design::{ButtonGroup, ButtonGroupSeparator, Toggle, Toolbar};
 use gpui::{prelude::FluentBuilder, *};
@@ -601,7 +601,7 @@ impl Editor {
                     list = list.child(grid_el(g));
                 }
                 list = list.child(group_title(menus::GROUPS[it.group].title));
-                content_h += LABEL_H;
+                content_h += label_height();
                 if grid_basic && it.group == 0 {
                     grid = Some(vec![]);
                     let kinds: Vec<menus::SlashKind> =
@@ -626,7 +626,7 @@ impl Editor {
             if sub && n == selected {
                 picker_at = Some((kind, content_h - PAD));
             }
-            content_h += ROW_H;
+            content_h += row_height();
             list = list.child(
                 MenuItem::new(("slash", n))
                     .leading(icon(it.icon, 16., crate::feishu_theme::c(it.color)))
@@ -643,9 +643,9 @@ impl Editor {
             list = list.child(grid_el(g));
         }
         if results.is_empty() {
-            content_h += ROW_H;
+            content_h += row_height();
             list = list.child(
-                div().flex_none().h(px(ROW_H)).px(px(PAD + 8.)).flex().items_center().text_color(color::muted_foreground()).child(crate::settings::text("未能找到相关结果")),
+                div().flex_none().h(px(row_height())).px(px(PAD + 8.)).flex().items_center().text_color(color::muted_foreground()).child(crate::settings::text("未能找到相关结果")),
             );
         }
         let view_h = content_h.min(max_h);
@@ -674,13 +674,13 @@ impl Editor {
         // The picker hangs 4pt off the menu's right edge (as submenus do), centred on its row and
         // kept inside the window.
         let (picker, ph) = if kind == menus::SlashKind::Button {
-            (self.button_type_menu(cx).into_any_element(), super::button::TYPE_MENU_H)
+            (self.button_type_menu(cx).into_any_element(), super::button::type_menu_height())
         } else {
             (self.size_picker(kind, cx).into_any_element(), picker_height(kind))
         };
         let menu_top = if corner == Anchor::TopLeft { pos.y } else { pos.y - px(view_h) };
         let off = -f32::from(self.slash_scroll.offset().y);
-        let top = (f32::from(menu_top) + row_top - off + ROW_H / 2. - ph / 2.).min(vh - 8. - ph).max(8.);
+        let top = (f32::from(menu_top) + row_top - off + row_height() / 2. - ph / 2.).min(vh - 8. - ph).max(8.);
         let left = pos.x + px(SLASH_W + lane + 4.);
         out.push(at(self.rel(point(left, px(top))), Anchor::TopLeft, picker));
         Some(())
@@ -841,7 +841,7 @@ impl Editor {
                     cx.stop_propagation();
                     e.start_block_comment(block, window, cx);
                 }))));
-        let color_y = indent_y + ROW_H;
+        let color_y = indent_y + row_height();
         let sub_el: Option<AnyElement> = match sub {
             Some(BlockSub::Indent) => {
                 // Order: the three alignments, a divider, then indent /
@@ -907,14 +907,14 @@ impl Editor {
     fn block_menu_add_y(&self, block: BlockId) -> f32 {
         let Some(b) = self.core.block(block) else { return 0. };
         // 剪切 / 复制 / 删除 sit between two separators.
-        let tail = SEP_H + ROW_H * 3. + SEP_H;
+        let tail = SEP_H + row_height() * 3. + SEP_H;
         if matches!(b.kind, BlockKind::Table(_)) {
-            return PAD + ROW_H + tail + ROW_H * 3. + SEP_H;
+            return PAD + row_height() + tail + row_height() * 3. + SEP_H;
         }
         let shape = menus::MenuShape::of(&b.kind);
         let grid = if shape.turn_items().is_empty() { 0. } else { 4. + 24. * 2. + 12. + 4. + SEP_H };
-        let color = if shape == menus::MenuShape::Text { ROW_H } else { 0. };
-        PAD + grid + ROW_H + color + tail
+        let color = if shape == menus::MenuShape::Text { row_height() } else { 0. };
+        PAD + grid + row_height() + color + tail
     }
 
     // ---- color panels
@@ -1249,7 +1249,7 @@ impl Editor {
             );
         }
         if langs.is_empty() {
-            list = list.child(div().h(px(ROW_H)).px(px(PAD + 8.)).flex().items_center().text_color(color::muted_foreground()).child(crate::settings::text("无匹配结果")));
+            list = list.child(div().h(px(row_height())).px(px(PAD + 8.)).flex().items_center().text_color(color::muted_foreground()).child(crate::settings::text("无匹配结果")));
         }
         let el = Popover::new("lang-menu")
             .menu()
@@ -1266,7 +1266,7 @@ impl Editor {
             .child(list.child(crate::design::scroll::bar("lang-list", &lang_scroll, 0.)));
         // Under the language button, which sits ~267px left of the block's right
         // edge; above it when the list wouldn't fit below.
-        let h = px(2. * PAD + 38. + (langs.len().max(1) as f32 * ROW_H).min(288.));
+        let h = px(2. * PAD + 38. + (langs.len().max(1) as f32 * row_height()).min(288.));
         let x = b.right() - px(267.);
         let below = b.top() + px(34.);
         let (pos, corner) = if below + h > window.viewport_size().height - px(8.) && b.top() + px(4.) - h >= px(8.) {
@@ -1342,7 +1342,7 @@ impl Editor {
         let turn_above = (pos.y - px(8.)).max(px(0.));
         let turn_up = turn_below < px(338.) && turn_above > turn_below;
         let turn_height = if turn_up { turn_above } else { turn_below }.min(px(338.));
-        let more_height = px(2. * PAD + 2. * ROW_H);
+        let more_height = px(2. * PAD + 2. * row_height());
         let more_above = (pos.y - px(10.)).max(px(0.));
         let more_below = (window.viewport_size().height - pos.y - px(TOOLBAR_H + 12.)).max(px(0.));
         // Down unless it doesn't fit there, like the other dropdowns.

@@ -37,9 +37,11 @@ pub(crate) const SB_X: f32 = 14.;
 pub(crate) fn row_height() -> f32 { 30. + theme::navigation_offset() }
 pub(crate) const ROW_R: f32 = 9.;
 pub(crate) const ROW_GAP: f32 = crate::design::G.sidebar_gap;
-pub(crate) fn row_icon() -> f32 { 18. + theme::navigation_offset() * 0.5 }
-pub(crate) fn leading_icon_width() -> f32 { 20. + theme::navigation_offset() * 0.5 }
+pub(crate) fn row_icon() -> f32 { crate::ui::navigation_icon_size(18.) }
+pub(crate) fn leading_icon_width() -> f32 { crate::ui::navigation_icon_size(20.) }
 pub(crate) const GROUP_GAP: f32 = 16.;
+fn action_size() -> f32 { 22. + theme::navigation_offset() }
+pub(crate) fn row_action_reserve(two: bool) -> f32 { action_size() * if two { 2. } else { 1. } + if two { 8. } else { 6. } }
 pub(crate) fn section_height() -> f32 { 34. + theme::navigation_offset() }
 pub(crate) const SECTION_TOP: f32 = 6.;
 
@@ -55,7 +57,7 @@ pub(crate) fn selection_fill() -> Hsla { crate::themes::interface_chrome().color
 
 pub(crate) fn shared_document_badge() -> Stateful<Div> {
     div().id("shared-document-status").flex_none().flex().items_center()
-        .child(icon("shared-document", 14., Theme::text_caption()))
+        .child(icon("shared-document", crate::ui::navigation_icon_size(14.), Theme::text_caption()))
         .tip(crate::settings::tr("已共享", "Shared"), None)
 }
 
@@ -63,7 +65,7 @@ pub(crate) fn shared_unread_dot() -> Div { div().size(px(6.)).flex_none().rounde
 
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
 pub(crate) fn row_action_slot() -> Div {
-    div().relative().size(px(22.)).mr(px(4.)).flex_none().flex().items_center().justify_center()
+    div().relative().size(px(action_size())).mr(px(4.)).flex_none().flex().items_center().justify_center()
 }
 
 pub(crate) fn folder_glyph(entry: &Entry, open: bool, _mark_shared: bool, _cx: &App) -> Option<&'static str> {
@@ -89,9 +91,12 @@ pub(crate) fn folder_glyph(entry: &Entry, open: bool, _mark_shared: bool, _cx: &
 }
 
 pub(crate) fn web_shared_badge(shared: bool) -> Option<Stateful<Div>> {
-    (crate::WEB_LIBRARY && shared).then(|| div().id("shared-document-status").relative().flex_none().w(px(14.)).h(px(18.))
-        .flex().items_center().justify_center().child(icon("shared-document", 14., Theme::text_caption()))
-        .tip(crate::settings::tr("已共享", "Shared"), None))
+    (crate::WEB_LIBRARY && shared).then(|| {
+        let size = crate::ui::navigation_icon_size(14.);
+        div().id("shared-document-status").relative().flex_none().w(px(size)).h(px(size + 4.))
+            .flex().items_center().justify_center().child(icon("shared-document", size, Theme::text_caption()))
+            .tip(crate::settings::tr("已共享", "Shared"), None)
+    })
 }
 
 pub(crate) fn web_entry_badge(entry: &Entry) -> Option<Stateful<Div>> {
@@ -99,7 +104,7 @@ pub(crate) fn web_entry_badge(entry: &Entry) -> Option<Stateful<Div>> {
 }
 
 pub(crate) fn web_entry_pin(pinned: bool) -> Option<Div> {
-    (crate::WEB_LIBRARY && pinned).then(|| div().flex_none().w(px(14.)).flex().items_center().child(icon("pin-filled", 14., Theme::pinned())))
+    (crate::WEB_LIBRARY && pinned).then(|| div().flex_none().flex().items_center().child(icon("pin-filled", crate::ui::navigation_icon_size(14.), Theme::pinned())))
 }
 
 #[cfg(all(target_family = "wasm", feature = "web-sync"))]
@@ -163,6 +168,7 @@ pub(crate) enum Check {
 /// The batch checkbox: `design::Checkbox`, with 部分选中 as its indeterminate state.
 pub(crate) fn checkbox(state: Check, disabled: bool) -> crate::design::Checkbox {
     crate::design::Checkbox::new(state == Check::On).partial(state == Check::Partial).disabled(disabled)
+        .sized_by(theme::navigation_offset())
 }
 
 pub(crate) fn batch_check_slot() -> Div {
@@ -484,7 +490,7 @@ impl Workspace {
         Some(div().id("web-library-status").flex_none().h(px(row_height())).px(px(6.))
             .flex().items_center().gap(px(5.)).rounded(px(ROW_R)).cursor_pointer()
             .text_size(px(theme::ui_font_small())).text_color(color).hover(|s| s.bg(hover()))
-            .tip(detail.as_ref(), None).child(icon(glyph, 14., color)).child(ui_text(label))
+            .tip(detail.as_ref(), None).child(icon(glyph, crate::ui::navigation_icon_size(14.), color)).child(ui_text(label))
             .on_click(cx.listener(|w, _, _, cx| {
                 let page = if crate::browser_sync::restored_library().is_some() { crate::settings::Page::Library }
                     else { crate::settings::Page::Cloud };
@@ -622,7 +628,7 @@ impl Workspace {
                 // Keyed by state so the tooltip is rebuilt after a toggle.
                 .id(SharedString::from(format!("section-title-{slot}-{folded}")))
                 .px(px(4.))
-                .h(px(22.))
+                .h(px(action_size()))
                 .flex()
                 .items_center()
                 .rounded(px(6.))
@@ -633,7 +639,7 @@ impl Workspace {
                 .child(
                     div()
                         .when(!folded, |d| d.opacity(0.).group_hover(group, |s| s.opacity(1.)))
-                        .child(icon(if folded { "chevron-right" } else { "chevron-down" }, 10., Theme::icon())),
+                        .child(icon(if folded { "chevron-right" } else { "chevron-down" }, crate::ui::navigation_icon_size(10.), Theme::icon())),
                 )
                 .when(unread, |d| d.child(shared_unread_dot().ml(px(6.))))
                 .on_click(cx.listener(move |w, _, _, cx| {
@@ -655,8 +661,8 @@ impl Workspace {
     }
 
     fn section_trigger(id: &'static str, glyph: &'static str) -> Stateful<Div> {
-        div().id(id).flex_none().size(px(22.)).p(px(3.)).rounded(px(6.)).cursor_pointer()
-            .hover(|s| s.bg(hover())).child(icon(glyph, 16., Theme::icon()))
+        div().id(id).flex_none().size(px(action_size())).p(px(3.)).rounded(px(6.)).cursor_pointer()
+            .hover(|s| s.bg(hover())).child(icon(glyph, crate::ui::navigation_icon_size(16.), Theme::icon()))
     }
 
     fn section_batch_button(&self, shared: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -984,7 +990,7 @@ impl Workspace {
         let lookup = self.more_bounds.clone();
         let open = self.row_menu.as_ref().is_some_and(|m| m.id == id && m.pos.x < px(0.));
         let status = status.filter(|_| !open);
-        let glyph = icon("ellipsis", 15., foreground.unwrap_or_else(Theme::icon));
+        let glyph = icon("ellipsis", crate::ui::navigation_icon_size(15.), foreground.unwrap_or_else(Theme::icon));
         let action = if status.is_some() {
             div().flex().items_center().opacity(0.).group_hover("doc-row", |s| s.opacity(1.)).child(glyph).into_any_element()
         } else { glyph.into_any_element() };
@@ -992,6 +998,7 @@ impl Workspace {
         let reveal = (key == "doc" && !crate::WEB_LIBRARY).then(|| self.folder_drag.reveal(&e.id));
         div()
             .id(SharedString::from(format!("more-{slot}")))
+            .size(px(action_size())).flex_none().flex().items_center().justify_center()
             .rounded(px(6.))
             .when(!open, |d| match reveal { Some(a) => d.opacity(a), None => d.opacity(0.).group_hover("doc-row", |s| s.opacity(1.)) })
             .when(open, |d| d.bg(selection_fill()))
@@ -1036,7 +1043,7 @@ impl Workspace {
         div()
             .id(SharedString::from(format!("add-{key}-{folder}-{}", e.id)))
             .relative()
-            .size(px(22.))
+            .size(px(action_size()))
             .p(px(3.))
             .flex_none()
             .rounded(px(6.))
@@ -1045,7 +1052,7 @@ impl Workspace {
             } else { d.opacity(self.folder_drag.reveal(&e.id)) })
             .when(open, |d| d.bg(selection_fill()))
             .hover(|s| s.bg(selection_fill()))
-            .child(icon(if folder { "folder-plus" } else { "plus" }, 16., foreground.unwrap_or_else(Theme::icon)))
+            .child(icon(if folder { "folder-plus" } else { "plus" }, crate::ui::navigation_icon_size(16.), foreground.unwrap_or_else(Theme::icon)))
             .child({ let slot = slot.clone(); canvas(move |b, _, _| { record.borrow_mut().insert(slot.clone(), b); }, |_, _, _, _| {}).absolute().inset_0() })
             .tip(crate::settings::tr(if folder { "新建文件夹" } else { "新建" }, if folder { "New folder" } else { "New" }), None)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1113,7 +1120,7 @@ impl Workspace {
                     .mr(px(4.))
                     .flex_1()
                     .min_w_0()
-                    .h(px(26.))
+                    .h(px(row_height() - 4.))
                     .relative()
                     .child(div().absolute().inset(px(-3.)).rounded(px(r + 3.)).bg(Theme::sidebar_field_ring().opacity(a)))
                     .child(
@@ -1145,7 +1152,7 @@ impl Workspace {
                 .when(selected, |d| d.when_some(crate::themes::interface_chrome().num_override("sidebar.selected.weight"), |d, w| d.font_weight(FontWeight(w))))
                 .when(crate::WEB_LIBRARY, |d| d.tip(&title, None))
                 .child(crate::ui::document_title(&title).child(ui_text(title)))
-                .when(e.meta.pinned && (crate::WEB_LIBRARY || section != SidebarSection::Shared || e.meta.parent.is_some()), |d| d.child(icon("pin-filled",12.,Theme::pinned()).ml(px(5.))))
+                .when(e.meta.pinned && (crate::WEB_LIBRARY || section != SidebarSection::Shared || e.meta.parent.is_some()), |d| d.child(icon("pin-filled",crate::ui::navigation_icon_size(12.),Theme::pinned()).ml(px(5.))))
                 .when(matches!(section, SidebarSection::Personal | SidebarSection::Pinned) && self.document_has_shared_status(e, cx), |d| {
                     d.child(shared_document_badge().ml(px(6.)))
                 })
@@ -1173,7 +1180,7 @@ impl Workspace {
         let personal_menu = self.personal_sidebar_menu_id(e, key);
         let menu_open = self.row_menu.as_ref().is_some_and(|m| m.id == personal_menu.as_deref().unwrap_or(&e.id) && !m.batch && m.from.as_deref().is_some_and(|f| f.starts_with("sidebar:")))
             || self.create_menu.as_ref().is_some_and(|(item, _)| target.as_ref() == Some(item));
-        let give = if float { (if folder { 52. } else { 28. }) * if menu_open { 1. } else { self.folder_drag.reveal(&e.id) } } else { 0. };
+        let give = if float { row_action_reserve(folder) * if menu_open { 1. } else { self.folder_drag.reveal(&e.id) } } else { 0. };
         let title = div().flex_1().min_w_0().flex().mr(px(give)).child(self.sidebar_title(e, section, selected, drop_target, cx));
         // 批量操作: 我的文档 rows get a checkbox and lose "…"; checked rows are tinted.
         let batch = self.batch.as_ref().filter(|_| {
@@ -1323,7 +1330,7 @@ impl Workspace {
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if m.id.starts_with("collection-") {
             let rename = m.id.clone(); let remove = rename.clone();
-            let pos = if m.pos.x < px(0.) { point(-m.pos.x, m.pos.y + px(22.)) } else { m.pos };
+            let pos = if m.pos.x < px(0.) { point(-m.pos.x, m.pos.y + px(action_size())) } else { m.pos };
             return vec![deferred(anchored().anchor(m.corner).position(pos).snap_to_window_with_margin(px(8.)).child(Popover::new("private-folder-menu").menu().fit(crate::design::room(pos, m.corner)).min_w(px(180.))
                 .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.row_menu = None; cx.notify(); }))
                 .child(item("private-folder-rename", "square-pen", crate::settings::tr("重命名", "Rename")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.rename_collection(rename.clone(), window, cx); })))
@@ -1346,7 +1353,7 @@ impl Workspace {
             let n = self.batch.as_ref().map_or(0, |b| b.len());
             let menu = Popover::new("batch-menu")
                 .menu()
-                .min_w(px(ROW_MENU_W))
+                .min_w(px(menu::width_for_font(ROW_MENU_W)))
                 .on_mouse_down_out(cx.listener(|w, _, _, cx| {
                     w.row_menu = None;
                     cx.notify();
@@ -1381,7 +1388,7 @@ impl Workspace {
         let link_row = false;
         // Keep the rendered width available for the long-translation regression (#225).
         let menu_w_record = self.row_menu_w.clone();
-        let menu = Popover::new("row-menu").menu().min_w(px(ROW_MENU_W))
+        let menu = Popover::new("row-menu").menu().min_w(px(menu::width_for_font(ROW_MENU_W)))
             .child(canvas(move |b, _, _| menu_w_record.set(Some(f32::from(b.size.width))), |_, _, _, _| {}).absolute().left_0().right_0().top(relative(0.5)).h_0())
             .on_mouse_down_out(cx.listener(Self::dismiss_row_menu))
             .when(child, |d| d.child(
@@ -1527,7 +1534,7 @@ impl Workspace {
             );
         let vh = f32::from(window.viewport_size().height);
         let items = ROW_ITEMS - usize::from(!document_export) + [child, has_file, share_row, link_row].into_iter().filter(|shown| *shown).count();
-        let menu_h = crate::design::menu::PAD * 2. + crate::design::menu::ROW_H * items as f32
+        let menu_h = crate::design::menu::PAD * 2. + crate::design::menu::row_height() * items as f32
             + crate::design::menu::SEP_H * (ROW_DIVIDERS + usize::from(share_row || link_row)) as f32;
         // From the "…" button: hang 2px below it, or sit 2px above it when
         // there's no room below. From a right-click: at the pointer.
@@ -1560,9 +1567,11 @@ impl Workspace {
         let document = entry.meta.folder.is_none() && entry.meta.kind != crate::store::DocKind::Board;
         if !document && scope.is_none() && !connected { return vec![]; }
         let open_tab = document && connected;
-        let row_anchor = if menu.pos.x < px(0.) { point(-menu.pos.x, menu.pos.y + px(22.)) } else { menu.pos };
+        let row_anchor = if menu.pos.x < px(0.) { point(-menu.pos.x, menu.pos.y + px(action_size())) } else { menu.pos };
         let sub_bounds = self.row_sub_bounds.clone();
-        let menu_width = px(190.);
+        let viewport = window.viewport_size();
+        let available_width = (viewport.width - px(16.)).max(px(1.));
+        let menu_width = px(menu::width_for_font(190.)).min(available_width);
         let item = |id: &'static str, glyph: &'static str, label: &'static str| crate::design::MenuItem::new(id).icon(glyph).label(label);
         let close_sub = || cx.listener(|w, hovered: &bool, _, cx| {
             if *hovered && let Some(row) = &mut w.row_menu && row.sub { row.sub = false; cx.notify(); }
@@ -1610,8 +1619,7 @@ impl Workspace {
                 })));
         }
         let count = usize::from(document) + usize::from(open_tab) + usize::from(scope.is_some()) + usize::from(connected);
-        let height = px(crate::design::menu::PAD * 2. + crate::design::menu::ROW_H * count as f32);
-        let viewport = window.viewport_size();
+        let height = px(crate::design::menu::PAD * 2. + crate::design::menu::row_height() * count as f32);
         let lower = if menu.pos.x < px(0.) && row_anchor.y + height > viewport.height - px(8.) {
             menu.pos.y - px(2.) - height
         } else { row_anchor.y };
@@ -1625,9 +1633,10 @@ impl Workspace {
             let (markdown, pdf) = (entry.id.clone(), entry.id.clone());
             let record = self.row_sub_bounds.clone();
             let left = pos.x + menu_width;
-            let x = if left + px(155.) <= viewport.width { left } else { (pos.x - px(145.)).max(px(8.)) };
-            let y = pos.y + px(if open_tab { crate::design::menu::ROW_H } else { 0. });
-            let sub = crate::design::Popover::new("web-read-only-download-menu").menu().w(px(145.))
+            let sub_width = px(menu::width_for_font(145.)).min(available_width);
+            let x = if left + sub_width + px(10.) <= viewport.width { left } else { (pos.x - sub_width).max(px(8.)) };
+            let y = pos.y + px(if open_tab { crate::design::menu::row_height() } else { 0. });
+            let sub = crate::design::Popover::new("web-read-only-download-menu").menu().w(sub_width)
                 .child(canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
                 .child(crate::docmenu::sub_item("web-read-only-md", "Markdown")
                     .on_click(cx.listener(move |w, _, _, cx| w.open_web_row_export(&markdown, cx))))
@@ -1645,7 +1654,7 @@ impl Workspace {
         let open = menu.id.clone();
         let glyph = if entry.meta.folder.is_some() { "folder" } else { "doc" };
         let can_export = entry.meta.folder.is_none() && entry.meta.kind != crate::store::DocKind::Table;
-        let menu_items = crate::design::Popover::new("web-shared-row-menu").menu().min_w(px(ROW_MENU_W))
+        let menu_items = crate::design::Popover::new("web-shared-row-menu").menu().min_w(px(menu::width_for_font(ROW_MENU_W)))
             .on_mouse_down_out(cx.listener(Self::dismiss_row_menu))
             .child(crate::design::MenuItem::new("web-share-open").icon(glyph).label(crate::settings::tr("打开", "Open"))
                 .on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.open(&open, window, cx); })))
@@ -1658,7 +1667,7 @@ impl Workspace {
                     if let Some(menu) = &mut w.row_menu { menu.sub = true; cx.notify(); }
                 }))))
             .when_some(self.web_share_leave(entry, cx), |d, leave| d.child(crate::design::MenuSeparator::new()).child(leave));
-        let position = if menu.pos.x < px(0.) { point(-menu.pos.x, menu.pos.y + px(22.)) } else { menu.pos };
+        let position = if menu.pos.x < px(0.) { point(-menu.pos.x, menu.pos.y + px(action_size())) } else { menu.pos };
         let mut rows = vec![deferred(anchored().anchor(menu.corner).position(position).snap_to_window_with_margin(px(8.))
             .child(menu_items.fit(crate::design::room(position, menu.corner)))).with_priority(2).into_any_element()];
         rows.extend(self.row_download_submenu(can_export && menu.sub, window, cx, move |w, format, window, cx| {
@@ -1756,7 +1765,7 @@ impl Workspace {
             let id = entry.id.clone();
             let access = if crate::browser_shared::is_owned(&id) { tr("成员与权限…", "Members and access…") }
                 else { tr("查看共享权限…", "View sharing access…") };
-            let anchor = self.row_menu.as_ref().map(|menu| if menu.pos.x < px(0.) { point(-menu.pos.x, menu.pos.y + px(22.)) } else { menu.pos });
+            let anchor = self.row_menu.as_ref().map(|menu| if menu.pos.x < px(0.) { point(-menu.pos.x, menu.pos.y + px(action_size())) } else { menu.pos });
             rows.push(item("web-share-members", "shared-document", access)
                 .on_click(cx.listener(move |w, _, _, cx| {
                     w.row_menu = None; w.close_doc_menu(cx); cx.notify();
@@ -1813,14 +1822,15 @@ impl Workspace {
         let bounds = self.home.anchor("row-download-anchor").filter(|_| open)?;
         if bounds.size.height <= px(0.) || bounds.size.width <= px(0.) { return None; }
         let pdf = action.clone();
-        let body = Popover::new("rm-download-menu").menu().min_w(px(130.))
+        let width = menu::width_for_font(130.);
+        let body = Popover::new("rm-download-menu").menu().min_w(px(width))
             .child(canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
             .when(crate::printing::SUPPORTED || crate::WEB_LIBRARY, |d| d.child(crate::docmenu::sub_item("rm-pdf",
                 if crate::WEB_LIBRARY { crate::settings::tr("PDF 打印", "Print PDF") } else if crate::FEI_NOTES { crate::docmenu::export_format_label(false) } else { "PDF" })
                 .on_click(cx.listener(move |w, _, window, cx| pdf(w, RowDownload::Pdf, window, cx)))))
             .child(crate::docmenu::sub_item("rm-md", if crate::FEI_NOTES { crate::docmenu::export_format_label(true) } else { "Markdown" })
                 .on_click(cx.listener(move |w, _, window, cx| action(w, RowDownload::Markdown, window, cx))));
-        let flip = bounds.right() + px(140.) > window.viewport_size().width;
+        let flip = bounds.right() + px(width + 10.) > window.viewport_size().width;
         let (corner, x) = if flip { (Anchor::TopRight, bounds.left() - px(4.)) } else { (Anchor::TopLeft, bounds.right() + px(4.)) };
         Some(deferred(anchored().anchor(corner).position(point(x, bounds.top() - px(menu::PAD)))
             .snap_to_window_with_margin(px(8.)).child(body)).with_priority(3).into_any_element())

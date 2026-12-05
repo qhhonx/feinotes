@@ -340,7 +340,7 @@ impl Workspace {
         let personal = matches!(target, CreateTarget::PersonalSidebar(_));
         let row = |id: &'static str, glyph: &'static str, label: &'static str| {
             let kind = match glyph { "doc-md" => "markdown", "whiteboard" => "board", "table" => "datatable", other => other };
-            crate::design::MenuItem::new(id).leading(img(format!("illus/kinds/{kind}.svg")).flex_none().size(px(18.))).label(label)
+            crate::design::MenuItem::new(id).leading(img(format!("illus/kinds/{kind}.svg")).flex_none().size(px(crate::ui::navigation_icon_size(18.)))).label(label)
         };
         let menu = crate::design::Popover::new("create-items").menu().fit(crate::design::room(pos, Anchor::TopLeft)).min_w(px(180.))
             .on_mouse_down_out(cx.listener(move |w, event: &MouseDownEvent, _, cx| {
@@ -486,7 +486,7 @@ impl Workspace {
         let pane_w = window.viewport_size().width - px(if !mobile && self.sidebar_open { self.sidebar_w(window) } else { 0. });
         let compact = pane_w < px(620.);
         // 我的文档 › … › parent › this folder; a long path folds its middle into "…".
-        let sep = || div().mx(px(if compact { 2. } else { 4. })).flex_none().child(icon("chevron-right", 12., crate::ui::crumb_ink()));
+        let sep = || div().mx(px(if compact { 2. } else { 4. })).flex_none().child(icon("chevron-right", crate::ui::navigation_icon_size(12.), crate::ui::crumb_ink()));
         let link = |key: String, label: String, target: Option<String>| {
             crate::gpui_compat::flex_shrink(div().id(SharedString::from(format!("folder-crumb-{key}"))).no_drag())
                 .min_w_0().max_w(px(220.)).px(px(4.)).rounded(px(6.))

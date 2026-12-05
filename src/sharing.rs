@@ -235,18 +235,19 @@ fn sharing_toolbar_button(window: &Window, id: &'static str, glyph: &'static str
     } else {
         (Theme::fill_hover(), Theme::fill_pressed(), Theme::fill_pressed(), Theme::text())
     };
-    let size = px(crate::app::HEADER_ACTIONS_H);
+    let size = px(ui::header_action_size());
+    let font = px(ui::navigation_font_size());
     div().id(id).no_drag().flex_none().h(size).min_w(size).rounded(px(6.))
         .flex().items_center().justify_center().gap(px(5.))
         .bg(if open { hover } else { fill }).text_color(ink)
-        .text_size(px(14.)).font_weight(FontWeight::NORMAL).line_height(px(20.))
-        .child(ui::status_icon(glyph, 16., ink, online))
+        .text_size(font).font_weight(FontWeight::NORMAL).line_height(px(ui::navigation_line_height()))
+        .child(ui::status_icon(glyph, ui::navigation_icon_size(16.), ink, online))
         .when_some(label, |d, label| {
             let style = window.text_style().highlight(HighlightStyle { font_weight: Some(FontWeight::NORMAL), ..Default::default() });
             let label_width = [tr("共享", "Share"), tr("已共享", "Shared")].into_iter()
-                .map(|text| window.text_system().shape_line(text.into(), px(14.), &[style.to_run(text.len())], None).width)
+                .map(|text| window.text_system().shape_line(text.into(), font, &[style.to_run(text.len())], None).width)
                 .fold(px(0.), Pixels::max);
-            d.w(label_width + px(35.)).whitespace_nowrap().child(label)
+            d.w(label_width + px(ui::navigation_icon_size(35.))).whitespace_nowrap().child(label)
         })
         .cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed))
 }

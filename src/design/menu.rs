@@ -9,7 +9,7 @@
 //! ```
 //!
 //! A menu's rows sit `PAD` in from every side; code that places a submenu beside a row adds up
-//! `PAD`, `ROW_H` and `SEP_H` rather than measuring.
+//! `PAD`, `row_height()` and `SEP_H` rather than measuring.
 
 use super::base::{element, icon, label, under};
 use super::{G, color, geo, shadow};
@@ -67,16 +67,21 @@ const ROW_H_MIN: f32 = 64.;
 
 pub const PAD: f32 = G.menu_pad;
 /// A row's height.
-pub const ROW_H: f32 = G.menu_row_h;
+pub fn row_height() -> f32 { G.menu_row_h + crate::theme::navigation_offset() }
 /// A separator with its margin (my-1).
 pub const SEP_H: f32 = SEP_W + 2. * SEP_MY;
 const SEP_MY: f32 = 4.;
 /// The rule's thickness: a 0.5pt hairline (maintainer 2026-11-24; shadcn's is 1px).
 const SEP_W: f32 = 0.5;
 /// A label row's height (py-1.5 over text-xs).
-pub const LABEL_H: f32 = 28.;
+pub fn label_height() -> f32 { 28. + crate::theme::navigation_offset() }
 /// A menu's least width (`min-w-32`).
-pub const MIN_W: f32 = 128.;
+const MIN_W: f32 = 128.;
+
+/// Allows extra room for larger menu labels without shrinking the available room at smaller sizes.
+pub(crate) fn width_for_font(base: f32) -> f32 {
+    base + 5. * crate::theme::navigation_offset().max(0.)
+}
 
 /// The floating surface: `popover` on affectUI's edge (`shadow::popover`), `rounded-md`, 14pt text.
 /// It has an opaque ground, which the shadow-drawn edge needs. `menu()` makes it a column of rows
@@ -119,7 +124,7 @@ impl RenderOnce for Popover {
         let d = under(base, |d| {
             d.occlude().bg(color::popover()).rounded(px(g.menu_r)).shadow(shadow::popover()).font_family(crate::theme::ui_family())
                 .text_size(px(g.text)).line_height(px(super::text::SM_LINE)).text_color(color::foreground())
-                .when(menu, |d| d.min_w(px(MIN_W)).py(px(PAD)).flex().flex_col())
+                .when(menu, |d| d.min_w(px(width_for_font(MIN_W))).py(px(PAD)).flex().flex_col())
                 .when(padded, |d| d.p(px(g.popover_pad)).flex().flex_col().gap(px(g.popover_gap)))
                 .when(own_right, |d| d.pr(px(if padded { g.popover_pad } else { 0. } + room)))
                 .when_some(fit, |d, (h, (handle, bar))| d.max_h(px(h)).overflow_y_scroll().track_scroll(&handle).child(bar.render(&handle)))
@@ -326,19 +331,20 @@ impl RenderOnce for MenuItem {
         let fill = interface_fill.unwrap_or(hover_fill);
         let two_lines = self.description.is_some();
         let font_offset = crate::theme::ui_font_offset();
+        let glyph_size = crate::ui::navigation_icon_size(16.);
         let MenuItem { base, icon: ic, editor_icon, leading, label: lab, description, extra, shortcut, checked, switch, submenu, inset, .. } = self;
         let key = id.clone();
         let probe = lab.clone().and_then(crate::devtools::row_probe);
         under(base, |d| {
-            d.relative().children(probe).flex_none().when(!two_lines, |d| d.h(px(g.menu_row_h))).when(two_lines, |d| d.min_h(px(g.menu_row_h)).py(px(6.)))
+            d.relative().children(probe).flex_none().when(!two_lines, |d| d.h(px(row_height()))).when(two_lines, |d| d.min_h(px(row_height())).py(px(6.)))
                 .mx(px(g.menu_pad)).px(px(g.menu_row_px)).flex().items_center().gap(px(g.menu_gap)).rounded(px(g.menu_row_r))
                 .text_size(px(g.text + font_offset)).line_height(px(super::text::SM_LINE + font_offset)).text_color(fg)
                 .when(off, |d| d.opacity(0.5)).when(!off, |d| d.cursor_pointer())
                 .when_some(id.filter(|_| scoped), |d, id| d.child(lit_fill(id, sel, open, off, fill, g.menu_row_r)))
                 .when(!scoped && !off, |d| d.hover(move |s| s.bg(if lit { fill } else { hover_fill })).when(lit, |d| d.bg(fill)))
-                .when_some(ic, |d, n| d.child(if editor_icon { crate::editor_ui::icon(&n, 16., fg) } else { icon(&n, 16., fg) }))
+                .when_some(ic, |d, n| d.child(if editor_icon { crate::editor_ui::icon(&n, glyph_size, fg) } else { icon(&n, glyph_size, fg) }))
                 .when_some(leading, |d, el| d.child(el))
-                .when(inset, |d| d.child(div().flex_none().w(px(16.))))
+                .when(inset, |d| d.child(div().flex_none().w(px(glyph_size))))
                 .when_some(lab, |d, s| {
                     let text = div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label(s));
                     match description {
@@ -349,9 +355,9 @@ impl RenderOnce for MenuItem {
                 })
                 .children(extra)
                 .when_some(shortcut, |d, s| d.child(shortcut_text(s, caption)))
-                .when_some(checked, |d, on| d.child(div().flex_none().w(px(16.)).flex().justify_center().when(on, |d| d.child(icon("check", 16., fg)))))
-                .when(submenu, |d| d.child(icon("chevron-right", 16., fg)))
-                .when_some(switch, |d, on| d.child(match key { Some(k) => super::Switch::new(on).keyed(k), None => super::Switch::new(on) }))
+                .when_some(checked, |d, on| d.child(div().flex_none().w(px(glyph_size)).flex().justify_center().when(on, |d| d.child(icon("check", glyph_size, fg)))))
+                .when(submenu, |d| d.child(icon("chevron-right", glyph_size, fg)))
+                .when_some(switch, |d, on| d.child(match key { Some(k) => super::Switch::new(on).sized_by(crate::theme::navigation_offset()).keyed(k), None => super::Switch::new(on).sized_by(crate::theme::navigation_offset()) }))
         })
     }
 }
@@ -359,8 +365,9 @@ impl RenderOnce for MenuItem {
 /// `DropdownMenuShortcut`: text-xs, `tracking-widest` (0.1em after each glyph; GPUI has no letter
 /// spacing, so the glyphs sit apart by it).
 fn shortcut_text(s: SharedString, c: Hsla) -> Div {
-    let xs = geo().text_xs;
-    div().flex_none().ml_auto().flex().gap(px(xs * 0.1)).pr(px(xs * 0.1)).text_size(px(xs)).line_height(px(super::text::XS_LINE)).text_color(c)
+    let offset = crate::theme::navigation_offset();
+    let xs = geo().text_xs + offset;
+    div().flex_none().ml_auto().flex().gap(px(xs * 0.1)).pr(px(xs * 0.1)).text_size(px(xs)).line_height(px(super::text::XS_LINE + offset)).text_color(c)
         .children(s.chars().map(|ch| div().child(SharedString::from(ch.to_string()))))
 }
 
@@ -376,8 +383,8 @@ impl RenderOnce for MenuLabel {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let g = geo();
         let t = self.text;
-        under(self.base, |d| d.flex_none().h(px(LABEL_H)).px(px(g.menu_pad + g.menu_row_px)).flex().items_center()
-            .text_size(px(g.text_xs)).text_color(color::muted_foreground()).whitespace_nowrap().child(label(t)))
+        under(self.base, |d| d.flex_none().h(px(label_height())).px(px(g.menu_pad + g.menu_row_px)).flex().items_center()
+            .text_size(px(g.text_xs + crate::theme::navigation_offset())).text_color(color::muted_foreground()).whitespace_nowrap().child(label(t)))
     }
 }
 

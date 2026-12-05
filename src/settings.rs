@@ -1000,7 +1000,9 @@ fn font_row(family: &str, dl: Option<&'static str>, flat: bool, g: SharedString,
     let e = dl.and_then(fd::entry);
     let zh = matches!(lang(), Lang::Zh | Lang::ZhTw);
     let info = font_info(family, e);
-    let small = |t: String| div().flex_none().text_size(px(crate::design::geo().text_xs)).text_color(crate::design::color::muted_foreground()).child(t);
+    let glyph = ui::navigation_icon_size(14.);
+    let action = px(ui::navigation_icon_size(24.));
+    let small = |t: String| div().flex_none().text_size(px(crate::design::geo().text_xs + theme::navigation_offset())).text_color(crate::design::color::muted_foreground()).child(t);
     let tag = |t: &str| crate::design::Badge::new(t.to_string());
     let here = e.is_none_or(|e| fd::on_disk(&e.id) || crate::fonts::installed(&e.family, cx) && !fd::registered(&e.id));
     let drawable = e.is_none_or(|e| crate::fonts::installed(&e.family, cx) || fd::fonts(&e.id).is_some() && fd::register(&e.id, cx.text_system()));
@@ -1014,9 +1016,9 @@ fn font_row(family: &str, dl: Option<&'static str>, flat: bool, g: SharedString,
         Some(e) if !here => {
             let mb = e.size() as f64 / 1e6;
             div().flex_none().flex().items_center().gap(px(4.)).child(small(if mb < 10. { format!("{mb:.1} MB") } else { format!("{mb:.0} MB") }))
-                .child(crate::design::icon("download", 14., crate::design::color::muted_foreground())).into_any_element()
+                .child(crate::design::icon("download", glyph, crate::design::color::muted_foreground())).into_any_element()
         }
-        _ => div().flex_none().w(px(16.)).flex().justify_center().when(picked, |d| d.child(crate::design::icon("check", 14., crate::design::color::foreground()))).into_any_element(),
+        _ => div().flex_none().w(px(glyph + 2.)).flex().justify_center().when(picked, |d| d.child(crate::design::icon("check", glyph, crate::design::color::foreground()))).into_any_element(),
     };
     let fav = prefs().font_favorites.iter().any(|f| f.eq_ignore_ascii_case(family));
     let label: SharedString = e.map_or_else(|| family.to_string(), |e| e.name().to_string()).into();
@@ -1032,10 +1034,11 @@ fn font_row(family: &str, dl: Option<&'static str>, flat: bool, g: SharedString,
         .children(tags.into_iter().map(tag))
         .child(status)
         .when(e.is_some_and(|e| fd::on_disk(&e.id) && !fd::pending(&e.id)), |d| d.child(div().relative().children(crate::devtools::anchor_probe(format!("font-del-{}", del.clone().unwrap_or_default())))
-            .child(Button::ghost(SharedString::from(format!("font-del-{}", del.clone().unwrap_or_default()))).sized(ButtonSize::Xs).icon("bin")
+            .child(Button::ghost(SharedString::from(format!("font-del-{}", del.clone().unwrap_or_default()))).sized(ButtonSize::Xs).size(action)
+            .icon("bin").icon_size(ui::navigation_icon_size(12.))
             .on_click(cx.listener(move |w, _, _, cx| { cx.stop_propagation(); if let Some(id) = &del { w.delete_download(id, cx) } })))))
-        .child(Button::ghost(SharedString::from(format!("{g}-star"))).sized(ButtonSize::Xs)
-            .child(crate::design::icon("star", 14., if fav { crate::design::color::primary() } else { crate::design::color::disabled() }))
+        .child(Button::ghost(SharedString::from(format!("{g}-star"))).sized(ButtonSize::Xs).size(action)
+            .child(crate::design::icon("star", glyph, if fav { crate::design::color::primary() } else { crate::design::color::disabled() }))
             .on_click(cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.toggle_favorite(&star, cx) }))))
 }
 
@@ -1343,7 +1346,7 @@ fn badge(t: &themes::Theme) -> Option<&'static str> {
 
 /// A pop-up button (macOS): the current choice and a chevron on `button`'s white pill.
 fn popup_button(id: impl Into<ElementId>, label: impl Into<SharedString>, open: bool) -> Field {
-    Field::select(id).sized(FieldSize::Sm).max_w(px(220.)).open(open)
+    Field::select(id).sized(FieldSize::Sm).sized_by(theme::navigation_offset()).max_w(px(220.)).open(open)
         .child(div().min_w_0().truncate().text_size(px(crate::mobile::ui_font())).child(ui::ui_text(label.into())))
 }
 
@@ -1407,7 +1410,7 @@ impl Workspace {
         let rows = m.labels.iter().enumerate().map(|(i, label)| {
             let g = SharedString::from(format!("{}-opt-{i}", m.id));
             MenuItem::new(g).label(label.clone()).selected(i == m.focused).checked(i == m.selected)
-                .h(px(crate::mobile::control(crate::design::menu::ROW_H)))
+                .h(px(crate::mobile::control(crate::design::menu::row_height())))
                 .on_hover(cx.listener(move |w, hovered: &bool, _, cx| if *hovered && let Some(m) = &mut w.pref_menu && m.focused != i { m.focused = i; cx.notify(); }))
                 .on_click(cx.listener(move |w, _, _, cx| w.pick_pref(i, cx)))
         }).collect::<Vec<_>>();
@@ -1530,7 +1533,7 @@ impl Workspace {
                     let g = SharedString::from(format!("font-{}-{i}", target.key()));
                     match &choices[i] {
                         // a virtual list's rows are all one height
-                        Choice::Header(label) => MenuLabel::new(label.clone()).h(px(menu::ROW_H)).into_any_element(),
+                        Choice::Header(label) => MenuLabel::new(label.clone()).h(px(menu::row_height())).into_any_element(),
                         Choice::Others(count, open) => {
                             let open = *open;
                             div().w_full().flex().flex_col().child(MenuItem::new(g.clone()).icon(if open { "chevron-down" } else { "chevron-right" })
@@ -1549,7 +1552,7 @@ impl Workspace {
                 }).collect()
             }))
             .track_scroll(&menu.scroll)
-            .h(px((n as f32 * menu::ROW_H).min(420.)))
+            .h(px((n as f32 * menu::row_height()).min(420.)))
             .into_any_element()
         };
         let anchors = self.font_anchors.clone();
@@ -1689,12 +1692,12 @@ impl Workspace {
         let rows = Lang::ALL.map(|l| {
             let g = SharedString::from(format!("lang-opt-{}", l.code()));
             MenuItem::new(g).label(l.name()).selected(l == focused).checked(l == current)
-                .h(px(crate::mobile::control(crate::design::menu::ROW_H)))
+                .h(px(crate::mobile::control(crate::design::menu::row_height())))
                 .on_hover(cx.listener(move |w, hovered: &bool, _, cx| if *hovered && w.lang_menu != Some(l) { w.lang_menu = Some(l); cx.notify(); }))
                 .on_click(cx.listener(move |w, _, _, cx| { w.lang_menu = None; w.set_pref(|p| p.set_lang(l), cx) }))
         });
         let anchor = self.lang_anchor.clone();
-        let menu = Popover::new("lang-menu").menu().w(px(160.))
+        let menu = Popover::new("lang-menu").menu().min_w(px(160.))
             .on_mouse_down_out(cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
                 if anchor.get().is_some_and(|b| b.contains(&ev.position)) { return }
                 w.lang_menu = None;
@@ -1925,7 +1928,7 @@ impl Workspace {
         let bar_button = |id: &'static str, glyph: &'static str| {
             ui::toolbar_control(div().id(id).no_drag().flex_none().size(px(28. + theme::navigation_offset())).flex().items_center().justify_center().cursor_pointer(),
                 8., if open { sb::hover } else { Theme::fill_hover_strong }, None)
-                .child(ui::toolbar_icon(glyph, 17. + theme::navigation_offset() * 0.5))
+                .child(ui::toolbar_icon(glyph, ui::navigation_icon_size(17.)))
         };
         div().flex().items_center().ml(px(4.)).gap(px(4.))
             .child(bar_button("settings-collapse", if open { "panel-left-close" } else { "panel-left-open" })

@@ -48,7 +48,6 @@ const POPOVER_W: f32 = 314.;
 const CARD_W: f32 = 280.;
 const SELECT_W: f32 = 174.;
 /// Row pitch (menu rows, no gaps), the list's padding, its height.
-const ITEM_H: f32 = dmenu::ROW_H;
 const LIST_PAD: f32 = 2. * dmenu::PAD;
 const LIST_H: f32 = 240.;
 /// The selects: small fields.
@@ -463,8 +462,8 @@ impl Editor {
                 let t = r.expire - day_start(r.expire);
                 let ix = time_slots(t).iter().position(|s| *s == t).unwrap_or(0);
                 let n = time_slots(t).len();
-                let max = (n as f32 * ITEM_H + LIST_PAD - LIST_H).max(0.);
-                let y = (ix as f32 * ITEM_H - LIST_H / 2. + ITEM_H).clamp(0., max);
+                let max = (n as f32 * dmenu::row_height() + LIST_PAD - LIST_H).max(0.);
+                let y = (ix as f32 * dmenu::row_height() - LIST_H / 2. + dmenu::row_height()).clamp(0., max);
                 self.rm.list.set_offset(point(px(0.), px(-y)));
             }
         } else {
@@ -729,7 +728,7 @@ impl Editor {
             );
         }
         let w = f32::from(a.size.width).max(166.);
-        let h = (n as f32 * ITEM_H + LIST_PAD).min(LIST_H);
+        let h = (n as f32 * dmenu::row_height() + LIST_PAD).min(LIST_H);
         let vh = f32::from(window.viewport_size().height);
         let below = f32::from(a.bottom()) + 4.;
         let y = if below + h > vh - 8. { f32::from(a.top()) - 4. - h } else { below };

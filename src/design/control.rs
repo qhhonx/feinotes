@@ -16,10 +16,11 @@ use web_time::Instant;
 /// The checkbox: 16pt, corners 4, on an `input` hairline with shadow-xs; on, `primary` with a 14pt
 /// `primary-foreground` tick (`[&>svg]:size-3.5`).
 #[derive(IntoElement)]
-pub struct Checkbox { base: Div, on: bool, partial: bool, disabled: bool }
+pub struct Checkbox { base: Div, on: bool, partial: bool, disabled: bool, size_offset: f32 }
 impl Styled for Checkbox { fn style(&mut self) -> &mut StyleRefinement { self.base.style() } }
 impl Checkbox {
-    pub fn new(on: bool) -> Self { Checkbox { base: div(), on, partial: false, disabled: false } }
+    pub fn new(on: bool) -> Self { Checkbox { base: div(), on, partial: false, disabled: false, size_offset: 0. } }
+    pub(crate) fn sized_by(mut self, offset: f32) -> Self { self.size_offset = offset; self }
     /// Some of a set checked (`data-state=indeterminate`): filled like on, a dash for the tick.
     pub fn partial(mut self, on: bool) -> Self { self.partial = on; self }
     pub fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
@@ -29,9 +30,9 @@ impl RenderOnce for Checkbox {
         let g = geo();
         let mut d = self.base;
         let caller = std::mem::take(d.style());
-        let d = d.size(px(g.checkbox)).flex_none().flex().items_center().justify_center().rounded(px(g.checkbox_r)).when(self.disabled, |d| d.opacity(0.5));
-        let mut d = if self.on { d.bg(color::control_fill()).child(icon("todo-check", 14., color::control_foreground())) }
-            else if self.partial { d.bg(color::control_fill()).child(div().w(px(8.)).h(px(2.)).rounded(px(1.)).bg(color::control_foreground())) }
+        let d = d.size(px(g.checkbox + self.size_offset)).flex_none().flex().items_center().justify_center().rounded(px(g.checkbox_r)).when(self.disabled, |d| d.opacity(0.5));
+        let mut d = if self.on { d.bg(color::control_fill()).child(icon("todo-check", 14. + self.size_offset, color::control_foreground())) }
+            else if self.partial { d.bg(color::control_fill()).child(div().w(px(8. + self.size_offset * 0.5)).h(px(2.)).rounded(px(1.)).bg(color::control_foreground())) }
             else { d.border_1().border_color(color::input()).bg(color::field()).shadow(shadow::xs()) };
         d.style().refine(&caller);
         d
@@ -42,11 +43,12 @@ impl RenderOnce for Checkbox {
 /// off (`input/80` in the dark); the thumb `background`, in the dark `foreground` off and
 /// `primary-foreground` on.
 #[derive(IntoElement)]
-pub struct Switch { base: Div, on: bool, disabled: bool, key: Option<ElementId> }
+pub struct Switch { base: Div, on: bool, disabled: bool, key: Option<ElementId>, size_offset: f32 }
 impl Styled for Switch { fn style(&mut self) -> &mut StyleRefinement { self.base.style() } }
 impl Switch {
-    pub fn new(on: bool) -> Self { Switch { base: div(), on, disabled: false, key: None } }
+    pub fn new(on: bool) -> Self { Switch { base: div(), on, disabled: false, key: None, size_offset: 0. } }
     pub fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
+    pub(crate) fn sized_by(mut self, offset: f32) -> Self { self.size_offset = offset; self }
     /// Slides to a new state where it is (shadcn's `transition-all`) rather than jumping: the switch
     /// remembers its last state under `key` and eases the thumb and the track over `SLIDE` when it flips.
     pub fn keyed(mut self, key: impl Into<ElementId>) -> Self { self.key = Some(key.into()); self }
@@ -82,12 +84,14 @@ impl RenderOnce for Switch {
             }
             None => if on { 1. } else { 0. },
         };
-        let travel = g.switch_w - 2. - g.thumb;
+        let width = g.switch_w + self.size_offset;
+        let thumb = g.thumb + self.size_offset;
+        let travel = width - 2. - thumb;
         let mut d = self.base;
         let caller = std::mem::take(d.style());
-        let mut d = d.flex_none().w(px(g.switch_w)).h(px(g.switch_h)).px(px(1.)).rounded_full().flex().items_center()
+        let mut d = d.flex_none().w(px(width)).h(px(g.switch_h + self.size_offset)).px(px(1.)).rounded_full().flex().items_center()
             .bg(mix(track_of(false), track_of(true), t)).shadow(shadow::xs()).when(self.disabled, |d| d.opacity(0.5))
-            .child(div().ml(px(travel * t)).size(px(g.thumb)).rounded_full().bg(mix(thumb_of(false), thumb_of(true), t)));
+            .child(div().ml(px(travel * t)).size(px(thumb)).rounded_full().bg(mix(thumb_of(false), thumb_of(true), t)));
         d.style().refine(&caller);
         d
     }

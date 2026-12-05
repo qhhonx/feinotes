@@ -1219,6 +1219,7 @@ impl Workspace {
             .when(!personal_destination && !crate::WEB_LIBRARY, |d| d.child(self.place_button("home-more", None, cx)))
             .when(!mobile && !personal_destination && can_create, |d| d.child(self.import_button("home-import", None, cx)))
             .when(can_create && !personal_destination || shared_create, |d| d.child(crate::ui::header_icon("home-new", "plus")
+                .when(mobile, |d| d.size(px(crate::ui::compact_navigation_action_size())))
                 .child(self.home.track("create-home"))
                 .selected(self.create_menu.as_ref().is_some_and(|(_, pos)| self.home.anchor("create-home").is_some_and(|b| point(b.left(), b.bottom() + px(4.)) == *pos)))
                 .tip(if shared_create { crate::settings::tr("新建并共享", "Create and share") } else { crate::settings::tr("新建", "New") }, (!shared_create).then(|| crate::shortcuts::hint("workspace::NewDoc", "⌘ + N")))
