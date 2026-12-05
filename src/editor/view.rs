@@ -3802,6 +3802,24 @@ impl EntityInputHandler for Editor {
         Some(UTF16Selection { range: to16(&t, r.start)..to16(&t, r.end), reversed })
     }
 
+    #[cfg(target_os = "ios")]
+    fn set_selected_text_range(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only || self.marked.is_some() || self.core.sel.anchor.block != self.core.sel.head.block {
+            return;
+        }
+        let Some(text) = self.head_text() else { return };
+        let bytes = range8(&text, range.clone());
+        if (to16(&text, bytes.start)..to16(&text, bytes.end)) != range || self.reported_range(&text).0 == bytes {
+            return;
+        }
+        let block = self.core.sel.head.block;
+        self.set_caret(Pos::new(block, bytes.start), false);
+        if !bytes.is_empty() { self.set_caret(Pos::new(block, bytes.end), true); }
+        self.restart_blink(window, cx);
+        window.notify_text_selection_changed(&self.focus);
+        cx.notify();
+    }
+
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
         let (b, r) = self.marked.as_ref()?;
         if *b != self.core.sel.head.block {
