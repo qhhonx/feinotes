@@ -181,6 +181,17 @@ targets:
         UpstreamPreview:
           PRODUCT_BUNDLE_IDENTIFIER: app.quietmd.cloudlab.live-tests
           PROVISIONING_PROFILE: $(FEI_UPSTREAM_TEST_PROFILE)
+  FeiNotesStatusDotTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - StatusDotTests.swift
+    dependencies:
+      - target: FeiNotesEditorProbe
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.feinotes.ipad.editorprobe.status-dot-tests
   FeiNotesStoreKitUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -219,6 +230,7 @@ schemes:
     test:
       targets:
         - FeiNotesEditorProbeUITests
+        - FeiNotesStatusDotTests
   FeiNotesStoreKitTests:
     build:
       targets:

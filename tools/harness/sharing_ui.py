@@ -15,6 +15,7 @@ repo = Path(__file__).resolve().parents[2]
 parser = argparse.ArgumentParser()
 modes = parser.add_mutually_exclusive_group()
 modes.add_argument('--folder-scope', action='store_true', help='check existing personal folders, creation scope, and the Mac toolbar themes')
+modes.add_argument('--status-dots', action='store_true', help='capture independent online and reply marks in wide and narrow document headers')
 modes.add_argument('--unread', action='store_true', help='capture unread indicators for an original shown in both sidebar sections')
 modes.add_argument('--sidebar-scope', action='store_true', help='check both rendered sidebars after clicking into and out of shared sessions')
 modes.add_argument('--sidebar-original', action='store_true', help='check opening an owned shared original from My Documents without an intermediate document')
@@ -267,6 +268,29 @@ wait 220
 shot unread-cleared-collapsed
 quit
 '''
+status_dots = """wait 1500
+resize 1050 710
+sharing-ui sidebar-setup
+wait 700
+sharing-ui shared-feishu
+wait 200
+shot wide-idle
+sharing-ui toolbar-dots-both
+wait 75
+shot wide-both
+resize 490 710
+wait 200
+sharing-ui toolbar-dots-both
+wait 75
+shot narrow-both
+sharing-ui toolbar-dots-replies
+wait 75
+shot narrow-replies
+sharing-ui toolbar-dots-read
+wait 75
+shot narrow-idle
+quit
+"""
 folder_scope = '''wait 1500
 resize 1050 760
 move 20 700
@@ -721,7 +745,7 @@ quit
 '''
 sidebar_cases = { 'sidebar_origin': sidebar_origin, 'sidebar_consistency': sidebar_consistency, 'sidebar_create': sidebar_create, 'sidebar_entry': sidebar_entry, 'sidebar_switch': sidebar_switch, 'sidebar_waiting': sidebar_waiting }
 sidebar_case = next((name for name in sidebar_cases if getattr(args, name)), None)
-script.write_text(folder_sidebar if args.folder_sidebar else sync_badge if args.sync_badge else sidebar_cases[sidebar_case] if sidebar_case else sidebar_original if args.sidebar_original else sidebar_scope if args.sidebar_scope else unread if args.unread else folder_scope if args.folder_scope else full)
+script.write_text(status_dots if args.status_dots else folder_sidebar if args.folder_sidebar else sync_badge if args.sync_badge else sidebar_cases[sidebar_case] if sidebar_case else sidebar_original if args.sidebar_original else sidebar_scope if args.sidebar_scope else unread if args.unread else folder_scope if args.folder_scope else full)
 bridge = os.environ.get('FDL_CLOUD_DYLD_PATH')
 if not bridge:
     candidates = list((repo / 'target/debug/build').glob('quiet_md-*/out/libQuietCloudRestore.dylib'))
@@ -741,6 +765,10 @@ with (root / 'run.log').open('w') as log:
             process.kill()
             process.wait()
 text = (root / 'run.log').read_text()
+if args.status_dots:
+    assert len(list(root.glob('*.png'))) == 5 and 'PANIC' not in text, text[-4000:]
+    print('SHARED_STATUS_DOTS_OK')
+    raise SystemExit
 if args.sync_badge:
     assert text.count('SYNC_BADGE_POSITION_OK sync-badge-check-position') == 12, text[-4000:]
     assert len(list(root.glob('sync-*.png'))) == 16

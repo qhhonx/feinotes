@@ -1393,6 +1393,7 @@ impl Workspace {
             e.markdown = meta.as_ref().is_some_and(|m| m.markdown);
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             {
+                if self.is_shared() { e.set_shared_comment_note(id); }
                 e.cloud_history = !crate::cloud_restore::local_only() && meta.as_ref().is_some_and(|m| !m.local());
                 e.remote_selections = crate::cloud_sync::presence::view(self.store.root(), cx)
                     .and_then(|view| view.notes.get(id)).cloned().unwrap_or_default();
@@ -2761,17 +2762,17 @@ impl Workspace {
     pub(crate) fn header_search(&self, window: &Window, cx: &mut Context<Self>) -> Option<crate::design::Field> {
         let main = f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. };
         let title = crate::settings::label(self.home.tab.library_title());
-        let title_w = f32::from(window.text_system().shape_line(title.clone().into(), px(17.), &[window.text_style().highlight(HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() }).to_run(title.len())], None).width);
+        let title_w = f32::from(window.text_system().shape_line(title.clone().into(), px(17. + theme::navigation_offset()), &[window.text_style().highlight(HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() }).to_run(title.len())], None).width);
         // page_header's left inset (26 with the sidebar, else the traffic
         // lights plus the 4 + 28 + 12 of 展开侧栏), then 16 clear of the title.
         let left = if self.sidebar_open { 26. } else { theme::TRAFFIC_LIGHTS_W + 44. + if cfg!(target_os = "windows") { 32. } else { 0. } } + title_w + 16.;
         // … 导入 + are 32 wide each, then the right inset; 16 clear of them.
-        let right = 3. * HEADER_ACTIONS_H + crate::ui::header_right_inset() + 16.;
+        let right = 3. * (HEADER_ACTIONS_H + theme::navigation_offset()) + crate::ui::header_right_inset() + 16.;
         let half = (main / 2. - left).min(main / 2. - right);
         let width = (main - 320.).min(2. * half).min(360.);
         if width < 120. { return None }
         // A field that opens the search panel rather than taking text itself.
-        Some(crate::design::Field::new("header-search").sized(crate::design::FieldSize::Sm).absolute().left(px((main - width) / 2.)).top(px(8.))
+        Some(crate::design::Field::new("header-search").sized(crate::design::FieldSize::Sm).absolute().left(px((main - width) / 2.)).top(px(8. + theme::navigation_offset() / 2.))
             .w(px(width)).no_drag().gap(px(8.)).cursor_pointer()
             .child(crate::design::icon("search", 16., crate::design::color::muted_foreground()))
             .child(div().flex_1().min_w_0().truncate().text_color(crate::design::color::placeholder()).child(crate::settings::tr("搜索文档…", "Search documents…")))
@@ -2839,7 +2840,7 @@ impl Workspace {
         } else {
             ("chevron-left", crate::settings::tr("返回", "Back"))
         };
-        crate::design::Button::ghost(if toolbar_menu { "compact-web-library" } else { "compact-web-back" }).size(px(44.)).icon(glyph).tip(label, None)
+        crate::ui::navigation_button(if toolbar_menu { "compact-web-library" } else { "compact-web-back" }, glyph, 44.).size(px(44.)).tip(label, None)
             .on_click(cx.listener(move |w, _, window, cx| {
                 if toolbar_menu {
                     w.web_directory_open = true;
@@ -3017,21 +3018,21 @@ impl Workspace {
         // and the title keeps the room. Left: the sidebar's buttons when it is
         // closed; right: the three actions.
         let left = if self.sidebar_open { 18. } else { theme::TRAFFIC_LIGHTS_W + 4. + 28. + 4. + 28. + 25. };
-        let room = pane_w - left - crate::ui::header_right_inset() - 3. * HEADER_ACTIONS_H - 8. - 16.;
+        let room = pane_w - left - crate::ui::header_right_inset() - 3. * (HEADER_ACTIONS_H + theme::navigation_offset()) - 8. - 16.;
         if !compact && room < 360. && !crumbs.is_empty() {
             let path = std::iter::once((library_label.to_owned(), None))
                 .chain(chain.iter().map(|(id, title, _)| (title.clone(), Some(id.clone())))).collect();
             crumbs = vec![self.crumb_more("crumb-more", path, shared_root, cx).into_any_element(), sep()];
         }
         if compact && !board_block && !table_block { crumbs.clear(); }
-        let actions_h = if compact { 44. } else { HEADER_ACTIONS_H };
+        let actions_h = if compact { 44. } else { HEADER_ACTIONS_H + theme::navigation_offset() };
         let session = self.store.is_session() || crate::WEB_LIBRARY;
         let record_more = self.more_btn_bounds.clone();
         let doc_open = self.doc_menu;
         div()
             .id("top-bar").relative()
             .when_some(crate::ui::toolbar_color("toolbar.bg"), |d, c| d.bg(c))
-            .h(px(if compact { 52. } else { HEADER_H }))
+            .h(px(crate::ui::navigation_height(compact)))
             .flex_none()
             .flex()
             .items_center()
@@ -3074,20 +3075,20 @@ impl Workspace {
                     .gap(px(12.))
                     .child(
                         div()
-                            .h(px(20.))
+                            .h(px(crate::ui::navigation_line_height()))
                             .min_w_0()
                             .overflow_hidden()
                             .flex()
                             .items_center()
-                            .text_size(px(if crate::WEB_LIBRARY { theme::ui_font() } else { crate::ui::CRUMB_SIZE }))
-                            .line_height(px(20.))
+                            .text_size(px(crate::ui::navigation_font_size() + if crate::WEB_LIBRARY { 1. } else { 0. }))
+                            .line_height(px(crate::ui::navigation_line_height()))
                             .children(crumbs)
                             .child(
                                 div()
                                     .id("top-title")
                                     .min_w_0()
-                                    .text_size(px(if crate::WEB_LIBRARY { theme::ui_font() } else { crate::ui::CRUMB_SIZE }))
-                                    .line_height(px(20.))
+                                    .text_size(px(crate::ui::navigation_font_size() + if crate::WEB_LIBRARY { 1. } else { 0. }))
+                                    .line_height(px(crate::ui::navigation_line_height()))
                                     .text_color(crate::ui::crumb_page())
                                     .overflow_hidden()
                                     .whitespace_nowrap()
@@ -3117,8 +3118,13 @@ impl Workspace {
                     .children(sharing)
                     .when(crate::FEI_NOTES && self.current.is_some() && !table_file
                         && self.editor.as_ref().is_some_and(|e| e.read(cx).comments_available()), |d| d.child(
-                        seg("document-comments", "message-square")
-                            .tip(crate::settings::tr("批注", "Comments"), None)
+                        {
+                            let unread = self.editor.as_ref().is_some_and(|ed| ed.read(cx).has_unread_replies(cx));
+                            crate::ui::header_icon("document-comments", "").child(crate::ui::status_icon(
+                                "message-square", crate::ui::navigation_icon_size(16.), crate::design::color::foreground(), unread))
+                                .tip(if unread { crate::settings::tr("批注 · 有未读回复", "Comments · Unread replies") }
+                                    else { crate::settings::tr("批注", "Comments") }, None)
+                        }
                             .on_click(cx.listener(|w, _, window, cx| {
                                 if let Some(editor) = &w.editor { editor.update(cx, |e, cx| e.toggle_comments(window, cx)); }
                             })),
@@ -3657,7 +3663,7 @@ impl Render for Workspace {
             .key_context("Workspace")
             .track_focus(&self.focus)
             .capture_any_mouse_down(cx.listener(|w, ev: &MouseDownEvent, window, cx| {
-                if ev.button == MouseButton::Left && ev.position.y >= px(HEADER_H) {
+                if ev.button == MouseButton::Left && ev.position.y >= px(crate::ui::navigation_height(crate::ui::web_compact())) {
                     let sidebar = (!crate::ui::web_compact() && w.sidebar_open || w.web_directory_open) && ev.position.x < px(w.sidebar_w(window));
                     if !sidebar && w.sidebar_focused { w.sidebar_focused = false; cx.notify(); }
                 }

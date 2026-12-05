@@ -11,6 +11,8 @@ final class FeiCommentsController: UITableViewController, UIPopoverPresentationC
                 let text: String
                 let time: UInt64
                 let mine: Bool
+                let unread: Bool
+                let new_reply: Bool
                 let edited: Bool
                 let author: String
             }
@@ -38,6 +40,8 @@ final class FeiCommentsController: UITableViewController, UIPopoverPresentationC
     private lazy var filter = UISegmentedControl(items: [label("active"), label("resolved")])
     private var visibleThreads: [State.Thread] { state.threads.filter { $0.resolved == (state.contextual ? false : state.resolved) } }
     private func isExpanded(_ thread: State.Thread) -> Bool { !state.contextual || thread.id == state.current }
+    private var readCheckScheduled = false
+    private var appeared = false
     private var offeredInitial = false
     private var replacingPresentation = false
 
@@ -54,11 +58,13 @@ final class FeiCommentsController: UITableViewController, UIPopoverPresentationC
         filter.selectedSegmentIndex = 0
         filter.accessibilityIdentifier = "fei.comments.filter"
         filter.addTarget(self, action: #selector(filterChanged), for: .valueChanged)
+        NotificationCenter.default.addObserver(self, selector: #selector(scheduleReadCheck), name: UIScene.didActivateNotification, object: nil)
         apply(state)
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        appeared = true
         if let current = state.current, let section = visibleThreads.firstIndex(where: { $0.id == current }) {
             tableView.scrollToRow(at: IndexPath(row: 0, section: section), at: .top, animated: false)
         }
@@ -66,6 +72,40 @@ final class FeiCommentsController: UITableViewController, UIPopoverPresentationC
             offeredInitial = true
             presentComposer(title: compose.title, quote: compose.quote, action: compose.thread == nil ? "new" : "reply", thread: compose.thread)
         }
+        acknowledgeVisibleReplies()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        appeared = false
+        super.viewWillDisappear(animated)
+    }
+
+    private func acknowledgeVisibleReplies() {
+        guard appeared, view.window?.windowScene?.activationState == .foregroundActive,
+              presentedViewController == nil, navigationController?.presentedViewController == nil else { return }
+        for id in visibleUnreadReplies { send("read-reply", message: id) }
+    }
+
+    var visibleUnreadReplies: [String] {
+        (tableView.indexPathsForVisibleRows ?? []).compactMap { path in
+            guard let row = row(at: path), isExpanded(row.thread),
+                  let message = row.message, message.unread else { return nil }
+            return message.id
+        }
+    }
+
+    @objc private func scheduleReadCheck() {
+        guard !readCheckScheduled else { return }
+        readCheckScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.readCheckScheduled = false
+            self?.acknowledgeVisibleReplies()
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        guard row(at: indexPath)?.message?.unread == true else { return }
+        scheduleReadCheck()
     }
 
     private func label(_ key: String) -> String { state.labels[key] ?? key }
@@ -201,7 +241,7 @@ final class FeiCommentsController: UITableViewController, UIPopoverPresentationC
         if expanded, let message = row.message {
             var author = message.author + "  ·  " + Date(timeIntervalSince1970: TimeInterval(message.time)).formatted(date: .abbreviated, time: .shortened)
             if message.edited { author += "  ·  " + label("edited") }
-            content.secondaryText = author
+            content.secondaryText = message.new_reply ? label("new_reply") + "  ·  " + author : author
             content.secondaryTextProperties.numberOfLines = 0
         }
         cell.contentConfiguration = content

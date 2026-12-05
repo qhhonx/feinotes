@@ -6,7 +6,7 @@
 //! Nothing here writes the previewed text back: the editor is put in reading
 //! mode (`Editor::set_preview`) and `flush` refuses while a preview is up.
 
-use crate::app::{Workspace, HEADER_H};
+use crate::app::Workspace;
 use crate::editor::core::Core;
 use crate::input::{TextField, TextFieldEvent};
 use crate::theme::{self, Theme};
@@ -658,7 +658,7 @@ impl Workspace {
             .when(has_sel && writable, |d| d.child(act("history-delete", crate::settings::tr("删除", "Delete"), Theme::danger())
                     .on_click(cx.listener(|w, _, window, cx| w.delete_selected_version(window, cx)))));
         Some(
-            Popover::new("history-drawer").absolute().top(px(HEADER_H + 8.)).right(px(8.)).bottom(px(8.)).w(px(DRAWER_W))
+            Popover::new("history-drawer").absolute().top(px(crate::ui::navigation_height(crate::ui::web_compact()) + 8.)).right(px(8.)).bottom(px(8.)).w(px(DRAWER_W))
                 .flex().flex_col().overflow_hidden()
                 .child(header)
                 .children(h.error.clone().map(|e| div().flex_none().mx(px(14.)).mb(px(6.)).text_size(px(12.)).line_height(px(18.)).text_color(Theme::danger()).child(e)))

@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::{cell::Cell, collections::{HashSet, VecDeque}, rc::Rc};
 use web_time::Instant;
 
-const PITCH: f32 = crate::sidebar::ROW_H + crate::sidebar::ROW_GAP;
+fn pitch() -> f32 { crate::sidebar::row_height() + crate::sidebar::ROW_GAP }
 /// Whether clicking a folder open or shut animates (the drawer below): 外观 ›
 /// 动画 › 丰富. Otherwise rows appear and go in the same frame. Lifting and
 /// dropping an open folder keep their drawers either way.
@@ -15,8 +15,10 @@ fn animate_folding() -> bool { crate::settings::motion_high() }
 const INDENT: f32 = 18.;
 
 fn projected_slot(y: f32, open: Option<usize>, rows: usize) -> usize {
-    if let Some(index) = open && (index as f32 * PITCH..=(index + 1) as f32 * PITCH).contains(&y) { return index; }
-    (0..rows).filter(|i| y > (*i + usize::from(open.is_some_and(|index| *i >= index))) as f32 * PITCH + 15.).count()
+    let pitch = pitch();
+    let center = crate::sidebar::row_height() / 2.;
+    if let Some(index) = open && (index as f32 * pitch..=(index + 1) as f32 * pitch).contains(&y) { return index; }
+    (0..rows).filter(|i| y > (*i + usize::from(open.is_some_and(|index| *i >= index))) as f32 * pitch + center).count()
 }
 
 /// A row of the tree; its entry is shared with the cached rows (`RowCache`).
@@ -128,11 +130,11 @@ impl Drawer {
     }
     /// One frame: `span` is how far the edge can travel on screen, `full` the drawer's whole height.
     fn step(&mut self, dt: f32, span: f32, full: f32) {
-        let span = span.clamp(PITCH.min(full), full.max(0.));
+        let span = span.clamp(pitch().min(full), full.max(0.));
         let goal = if self.opening { span } else { 0. };
         let dur = *self.dur.get_or_insert_with(|| {
             self.from = self.h.min(span);
-            let open = (0.13 + 0.012 * (goal - self.from).abs() / PITCH).clamp(0.15, 0.25);
+            let open = (0.13 + 0.012 * (goal - self.from).abs() / pitch()).clamp(0.15, 0.25);
             if self.opening { open } else { open * 0.8 }
         });
         self.t += dt;
@@ -285,7 +287,7 @@ impl SidebarDrag {
         let mut spring = d.ghost;
         if let Some(b) = bounds { spring.p[0] -= f32::from(b.left()); spring.p[1] -= f32::from(b.top()); }
         spring.p[0] -= 3. * lift; spring.p[1] -= lift; spring.p[2] += 6. * lift;
-        spring.target = [depth as f32 * INDENT, index as f32 * PITCH, spring.p[2]];
+        spring.target = [depth as f32 * INDENT, index as f32 * pitch(), spring.p[2]];
         self.springs.insert(d.id.clone(), spring);
         let fx = self.fx.entry(d.id.clone()).or_insert_with(RowFx::new);
         fx.show = SHOW;
@@ -301,12 +303,12 @@ impl SidebarDrag {
 /// A row's face without its controls: the drag ghost and rows on their way out.
 fn row_face(e: &Entry, open: bool, shared: bool, cx: &App) -> Div {
     let folder = crate::sidebar::folder_glyph(e, open, !shared, cx);
-    div().h(px(crate::sidebar::ROW_H)).w_full().pl(px(6.)).flex().items_center()
+    div().h(px(crate::sidebar::row_height())).w_full().pl(px(6.)).flex().items_center()
         .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().map(|d| match &e.icon {
-            _ if let Some(glyph) = folder => d.child(icon(glyph, crate::sidebar::ROW_ICON, crate::sidebar::folder_color())),
-            _ if e.meta.named_by_file() => d.child(icon(crate::search::file_glyph(&e.meta), crate::sidebar::ROW_ICON, Theme::icon())),
+            _ if let Some(glyph) = folder => d.child(icon(glyph, crate::sidebar::row_icon(), crate::sidebar::folder_color())),
+            _ if e.meta.named_by_file() => d.child(icon(crate::search::file_glyph(&e.meta), crate::sidebar::row_icon(), Theme::icon())),
             Some(em) => d.text_size(px(13.)).line_height(px(20.)).child(em.clone()),
-            None => d.child(icon("doc", crate::sidebar::ROW_ICON, Theme::icon())),
+            None => d.child(icon("doc", crate::sidebar::row_icon(), Theme::icon())),
         }))
         .child(div().pl(px(9.)).flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.))
             .child(ui_text(crate::settings::display_title(&e.title))))
@@ -438,7 +440,7 @@ impl Workspace {
         // Hit the folder where its row is currently drawn, even while rows are making room.
         let over_folder = |i: usize, row: &Row| {
             let top = self.folder_drag.springs.get(&row.entry.id).map_or(
-                (i + usize::from(drag.slot().is_some_and(|(index, _)| i >= index))) as f32 * PITCH, |s| s.p[1]);
+                (i + usize::from(drag.slot().is_some_and(|(index, _)| i >= index))) as f32 * pitch(), |s| s.p[1]);
             row.entry.meta.folder.is_some() && f32::from(pointer.y) > top + 5.
                 && f32::from(pointer.y) < top + 26. && f32::from(pointer.x) >= row.depth as f32 * INDENT
         };
@@ -454,7 +456,7 @@ impl Workspace {
             };
             let slot = available.then(|| self.shared_sibling_slot(drag, &rows)).flatten();
             let in_slot = drag.insertion.is_some() && slot.is_some()
-                && (drag.index as f32 * PITCH..(drag.index + 1) as f32 * PITCH).contains(&f32::from(pointer.y));
+                && (drag.index as f32 * pitch()..(drag.index + 1) as f32 * pitch()).contains(&f32::from(pointer.y));
             let inside = available && self.list_scroll.bounds().contains(&drag.at) && bounds.contains(&drag.at);
             // Opening or closing a row slot can move the folder under a stationary
             // pointer. Keep the captured target until the pointer actually moves.
@@ -498,7 +500,7 @@ impl Workspace {
         let drop_folder = |row: &Row| takes_drop(&row.entry) && (!shared || row.entry.id.starts_with("collection-"));
         let folder = rows.iter().enumerate().find(|(i, row)| drop_folder(row) && over_folder(*i, row));
         let Some(d) = self.folder_drag.active.as_mut().filter(|d| d.started) else { return };
-        let y = f32::from(d.at.y - d.offset.y - bounds.top()) + crate::sidebar::ROW_H / 2.;
+        let y = f32::from(d.at.y - d.offset.y - bounds.top()) + crate::sidebar::row_height() / 2.;
         let desired = (d.initial_depth as i32 + (f32::from(d.at.x - d.start.x) / INDENT).round() as i32).max(0) as usize;
         // Hit the visible folder row with the pointer, including collapsed folders.
         // Accept immediately; the dwell timer only controls automatic expansion.
@@ -542,7 +544,7 @@ impl Workspace {
         let open = d.slot().map(|(index, _)| index);
         let visible_end = end + usize::from(open.is_some());
         let y = f32::from(d.at.y - bounds.top());
-        if y < first as f32 * PITCH - 3. || y > visible_end as f32 * PITCH + 3. { return None; }
+        if y < first as f32 * pitch() - 3. || y > visible_end as f32 * pitch() + 3. { return None; }
         let y = y - f32::from(d.offset.y) + 15.;
         let projected = projected_slot(y, open, rows.len());
         // Only the gaps between direct siblings are legal. An expanded folder
@@ -569,14 +571,14 @@ impl Workspace {
         let rows = self.drag_rows();
         let y = f32::from(at.y - b.top());
         // Below the tree: the end of 我的文档 (a 本机文件 row over its own section: nowhere).
-        if y > (rows.len() + 1) as f32 * PITCH + 6. { return (!local).then_some(SidebarDropAt { parent: None, slot: Some((rows.len(), 0)), before: None }); }
+        if y > (rows.len() + 1) as f32 * pitch() + 6. { return (!local).then_some(SidebarDropAt { parent: None, slot: Some((rows.len(), 0)), before: None }); }
         // Rows where they stand with the open slot, as for a row being moved: the hit stays put while they make room.
         let cur = self.sidebar_drop.as_ref().and_then(|t| t.slot).map(|s| s.0);
-        let top_of = |i: usize| (i + usize::from(cur.is_some_and(|c| i >= c))) as f32 * PITCH;
+        let top_of = |i: usize| (i + usize::from(cur.is_some_and(|c| i >= c))) as f32 * pitch();
         if let Some((_, r)) = rows.iter().enumerate().find(|(i, r)| takes_drop(&r.entry) && y > top_of(*i) + 5. && y < top_of(*i) + 26.) {
             return Some(SidebarDropAt { parent: Some(r.entry.id.clone()), slot: None, before: None });
         }
-        let index = rows.iter().enumerate().filter(|(i, _)| y > top_of(*i) + crate::sidebar::ROW_H / 2.).count();
+        let index = rows.iter().enumerate().filter(|(i, _)| y > top_of(*i) + crate::sidebar::row_height() / 2.).count();
         Some(match rows.get(index) {
             Some(r) => SidebarDropAt { parent: r.entry.meta.parent.clone(), slot: Some((index, r.depth)), before: Some(r.entry.id.clone()) },
             None => SidebarDropAt { parent: None, slot: Some((index, 0)), before: None },
@@ -792,6 +794,8 @@ impl Workspace {
         let now = Instant::now();
         let dt = self.folder_drag.last_frame.replace(now).map_or(1. / 120., |last| now.duration_since(last).as_secs_f32().min(0.032));
         self.project_folder_drop(cx);
+        let row_height = crate::sidebar::row_height();
+        let pitch = row_height + crate::sidebar::ROW_GAP;
         let rows = self.drag_rows();
         let width = self.sidebar_w(window) - 2. * crate::sidebar::SB_X;
         let active = self.folder_drag.active.as_ref().filter(|d| d.started);
@@ -827,7 +831,7 @@ impl Workspace {
         let fd = &mut self.folder_drag;
         let index: FxHashMap<&str, usize> = rows.iter().enumerate().map(|(i, r)| (r.entry.id.as_str(), i)).collect();
         let targets: Vec<[f32; 3]> = rows.iter().enumerate().map(|(i, r)| {
-            let y = (i + usize::from(slot.is_some_and(|(index, _)| i >= index))) as f32 * PITCH;
+            let y = (i + usize::from(slot.is_some_and(|(index, _)| i >= index))) as f32 * pitch;
             let x = r.depth as f32 * INDENT;
             let inset = if receiving.zip(receiving_end).is_some_and(|(start, end)| i >= start && i < end) { 8. } else { 0. };
             [x, y, width - x - inset]
@@ -860,7 +864,7 @@ impl Workspace {
                 let Some(i) = fd.shown.iter().position(|r| &r.entry.id == f) else { continue };
                 let gone = under(&fd.shown, i);
                 if gone.is_empty() { continue; }
-                let full = gone.len() as f32 * PITCH;
+                let full = gone.len() as f32 * pitch;
                 let h = fd.drawers.iter().position(|d| d.folder.as_ref() == Some(f)).map_or(full, |k| fd.drawers.remove(k).h);
                 // A drawer inside one that is closing goes with it.
                 let inside: HashSet<&str> = gone.iter().map(|r| r.entry.id.as_str()).collect();
@@ -878,7 +882,7 @@ impl Workspace {
             if !gone.is_empty() && !gone.iter().any(|r| index.contains_key(r.entry.id.as_str())) {
                 for r in &gone { fd.springs.remove(&r.entry.id); fd.fx.remove(&r.entry.id); }
                 // Still opening when it was picked up: close from where it got to.
-                let full = fd.drawers.iter().position(|d| d.folder.as_ref() == Some(id)).map_or(gone.len() as f32 * PITCH, |k| fd.drawers.remove(k).h);
+                let full = fd.drawers.iter().position(|d| d.folder.as_ref() == Some(id)).map_or(gone.len() as f32 * pitch, |k| fd.drawers.remove(k).h);
                 fd.drawers.push(Drawer::new(Some(id.clone()), gone, false, Some(i), full));
                 started = true;
             }
@@ -968,23 +972,23 @@ impl Workspace {
         order.sort_by_key(|&k| if fd.drawers[k].anchor.is_some() { 0 } else { fd.drawers[k].folder.as_ref().and_then(|f| index.get(f.as_str())).map_or(0, |&i| rows[i].depth + 1) });
         for k in order {
             let d = &mut fd.drawers[k];
-            let full = d.rows.len() as f32 * PITCH;
+            let full = d.rows.len() as f32 * pitch;
             if let Some(at) = d.anchor {
                 // Closing at the slot a lifted folder left (one row tall, so the edge starts below it).
-                let top = (at as f32 + 1.) * PITCH + shift.get(at).copied().unwrap_or(0.);
+                let top = (at as f32 + 1.) * pitch + shift.get(at).copied().unwrap_or(0.);
                 d.step(dt, vis_bottom - top, full);
                 moving = true;
                 let edge = (top, top + d.h.max(0.));
                 for (n, r) in d.rows.iter().enumerate() {
                     let x = r.depth as f32 * INDENT;
-                    let local = ((d.h - n as f32 * PITCH) / (PITCH * 0.7)).clamp(0., 1.);
-                    closing.push((r.clone(), [x, top + n as f32 * PITCH, width - x], edge, local * local * (3. - 2. * local)));
+                    let local = ((d.h - n as f32 * pitch) / (pitch * 0.7)).clamp(0., 1.);
+                    closing.push((r.clone(), [x, top + n as f32 * pitch, width - x], edge, local * local * (3. - 2. * local)));
                 }
                 for s in shift.iter_mut().skip(at) { *s += d.h; }
                 continue;
             }
             let fi = match &d.folder { None => None, Some(f) => match index.get(f.as_str()) { Some(&i) => Some(i), None => { d.done = true; continue } } };
-            let top = fi.map_or(0., |i| base_y(i) + shift[i] + PITCH);
+            let top = fi.map_or(0., |i| base_y(i) + shift[i] + pitch);
             d.step(dt, vis_bottom - top, full);
             moving = true;
             let edge = (top, top + d.h.max(0.));
@@ -995,7 +999,7 @@ impl Workspace {
                     let (lo, hi) = clip[i].unwrap_or((f32::MIN, f32::MAX));
                     clip[i] = Some((lo.max(edge.0), hi.min(edge.1)));
                     // Each row is fully in by the time the edge is most of the way past it.
-                    let local = ((d.h - (i - first) as f32 * PITCH) / (PITCH * 0.7)).clamp(0., 1.);
+                    let local = ((d.h - (i - first) as f32 * pitch) / (pitch * 0.7)).clamp(0., 1.);
                     reveal[i] = reveal[i].min(local * local * (3. - 2. * local));
                 }
                 for s in shift.iter_mut().skip(end) { *s += d.h - full; }
@@ -1003,21 +1007,21 @@ impl Workspace {
                 let fi = fi.unwrap_or(0);
                 for (n, r) in d.rows.iter().enumerate() {
                     let x = r.depth as f32 * INDENT;
-                    let local = ((d.h - n as f32 * PITCH) / (PITCH * 0.7)).clamp(0., 1.);
-                    closing.push((r.clone(), [x, top + n as f32 * PITCH, width - x], edge, local * local * (3. - 2. * local)));
+                    let local = ((d.h - n as f32 * pitch) / (pitch * 0.7)).clamp(0., 1.);
+                    closing.push((r.clone(), [x, top + n as f32 * pitch, width - x], edge, local * local * (3. - 2. * local)));
                 }
                 for s in shift.iter_mut().skip(fi + 1) { *s += d.h; }
             }
         }
-        let extra: f32 = fd.drawers.iter().map(|d| if d.opening { d.h - d.rows.len() as f32 * PITCH } else { d.h }).sum();
+        let extra: f32 = fd.drawers.iter().map(|d| if d.opening { d.h - d.rows.len() as f32 * pitch } else { d.h }).sum();
         fd.drawers.retain(|d| !d.done);
         let drawn: Vec<[f32; 3]> = (0..rows.len()).map(|i| { let p = fd.springs[&rows[i].entry.id].p; [p[0], p[1] + shift[i], p[2]] }).collect();
-        let on_screen = |y: f32| y + crate::sidebar::ROW_H >= vis_top && y <= vis_bottom;
+        let on_screen = |y: f32| y + row_height >= vis_top && y <= vis_bottom;
         // The receiving folder's wash springs to its subtree's bounds and fades in and out.
         let zone = receiving.zip(receiving_end).map(|(start, end)| {
             let top = drawn[start][1];
-            let mut bottom = (start..end).map(|i| drawn[i][1] + crate::sidebar::ROW_H).fold(top, f32::max);
-            if let Some((index, _)) = slot && index > start && index <= end { bottom = bottom.max(index as f32 * PITCH + crate::sidebar::ROW_H); }
+            let mut bottom = (start..end).map(|i| drawn[i][1] + row_height).fold(top, f32::max);
+            if let Some((index, _)) = slot && index > start && index <= end { bottom = bottom.max(index as f32 * pitch + row_height); }
             let x = rows[start].depth as f32 * INDENT;
             [x - 3., top - 3., width - x + 3., bottom - top + 6.]
         });
@@ -1033,7 +1037,7 @@ impl Workspace {
             if !m && a.to == 0. { fd.zone = None; }
         }
         // The slot the row will land in.
-        let slot_target = slot.map(|(index, depth)| [depth as f32 * INDENT, index as f32 * PITCH, width - depth as f32 * INDENT - if receiving.is_some() { 8. } else { 0. }]);
+        let slot_target = slot.map(|(index, depth)| [depth as f32 * INDENT, index as f32 * pitch, width - depth as f32 * INDENT - if receiving.is_some() { 8. } else { 0. }]);
         match (slot_target, &mut fd.slot) {
             (Some(t), Some((s, a))) => { if a.p < 0.02 { *s = Spring::new(t); } s.target = t; a.to = 1.; }
             (Some(t), None) => fd.slot = Some((Spring::new(t), QUICK.from(0., 1.))),
@@ -1073,7 +1077,7 @@ impl Workspace {
 
         // ---- Build the elements, back to front.
         let fd = &self.folder_drag;
-        let row_h = px(crate::sidebar::ROW_H);
+        let row_h = px(row_height);
         let radius = px(crate::sidebar::ROW_R);
         // Clip `el` (drawn at x, y, w) to a drawer's band, or draw it as is.
         let clipped = |el: Stateful<Div>, x: f32, y: f32, w: f32, band: Option<(f32, f32)>| -> AnyElement {
@@ -1083,7 +1087,7 @@ impl Workspace {
                     .child(el.absolute().left_0().top(px(y - lo)).w(px(w))).into_any_element(),
             }
         };
-        let mut container = div().id(if shared { "shared-sidebar-rows" } else { "personal-sidebar-rows" }).relative().w_full().h(px(((rows.len() + usize::from(slot.is_some())) as f32 * PITCH + extra).max(0.)))
+        let mut container = div().id(if shared { "shared-sidebar-rows" } else { "personal-sidebar-rows" }).relative().w_full().h(px(((rows.len() + usize::from(slot.is_some())) as f32 * pitch + extra).max(0.)))
             .child({ let b = fd.bounds.clone(); canvas(move |bounds, _, _| b.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0() });
         for l in fd.leaving.values() {
             let [x, y, w] = l.pos.p;
@@ -1137,7 +1141,7 @@ impl Workspace {
             let lift = fx.lift.unit();
             // A landing card is never clipped: it is still above the list.
             let band = clip[i].filter(|_| lift < 0.005);
-            if band.is_some_and(|(lo, hi)| hi - lo < 0.5 || y >= hi || y + PITCH <= lo) { continue; }
+            if band.is_some_and(|(lo, hi)| hi - lo < 0.5 || y >= hi || y + pitch <= lo) { continue; }
             if !on_screen(y) { continue; }
             let a = reveal[i];
             let hid = id.clone();
@@ -1292,7 +1296,7 @@ impl Workspace {
             let [x, y, width] = d.ghost.p;
             let l = d.lift.p.max(0.);
             let inside = d.excluded.len().saturating_sub(1);
-            layer = layer.child(div().absolute().left(px(x - 3. * l)).top(px(y - l)).w(px(width + 6. * l)).h(px(crate::sidebar::ROW_H)).pr(px(6.)).rounded(px(crate::sidebar::ROW_R))
+            layer = layer.child(div().absolute().left(px(x - 3. * l)).top(px(y - l)).w(px(width + 6. * l)).h(px(crate::sidebar::row_height())).pr(px(6.)).rounded(px(crate::sidebar::ROW_R))
                 .bg(theme::raised(Theme::bg_body())).shadow(faded(theme::shadow_panel(), l.min(1.))).flex().items_center().text_color(Theme::text())
                 .child(row_face(e, self.expanded.contains(&e.id), shared, cx).flex_1().min_w_0().pl(px(6. + 3. * l)))
                 .when(inside > 0, |g| g.child(div().flex_none().h(px(18.)).min_w(px(18.)).px(px(5.)).rounded(px(9.)).flex().items_center().justify_center()
@@ -1329,7 +1333,7 @@ impl Workspace {
         let Some(drag) = sidebar.active.as_ref().filter(|drag| drag.shared_slot && drag.id == id) else { return false; };
         let Some((gap, _)) = &sidebar.slot else { return false; };
         let Some(next) = sidebar.springs.get(before) else { return false; };
-        !sidebar.shown.iter().any(|row| row.entry.id == id) && next.target[1] - gap.target[1] >= PITCH - 0.05
+        !sidebar.shown.iter().any(|row| row.entry.id == id) && next.target[1] - gap.target[1] >= pitch() - 0.05
             && drag.insertion.as_ref().and_then(|slot| slot.before.as_deref()) == Some(before)
     }
 
@@ -1342,7 +1346,7 @@ impl Workspace {
             let bounds = w.folder_drag.bounds.get().ok_or_else(|| anyhow::anyhow!("Shared bounds missing"))?;
             let start = bounds.origin + point(px(60.), px(15.));
             w.arm_folder_drag(&rows[0], start, cx);
-            w.move_folder_drag(start + point(px(0.), px((rows.len() - 1) as f32 * PITCH + 8.)), window, cx);
+            w.move_folder_drag(start + point(px(0.), px((rows.len() - 1) as f32 * pitch() + 8.)), window, cx);
             w.end_folder_drag(false, window, cx);
             let ids = w.qa_shared_root_order(cx);
             anyhow::ensure!(ids.last() == Some(&rows[0]) && ids.len() == rows.len(), "Shared drag did not save its order");
@@ -1350,7 +1354,7 @@ impl Workspace {
             let committed = crate::store::Store::sqlite_setting(key)?.ok_or_else(|| anyhow::anyhow!("Missing saved order"))?;
             // Cancellation must not write a new order or enter the personal tree writer.
             w.arm_folder_drag(&rows[1], start, cx);
-            w.move_folder_drag(start + point(px(0.), px(PITCH)), window, cx);
+            w.move_folder_drag(start + point(px(0.), px(pitch())), window, cx);
             w.end_folder_drag(true, window, cx);
             let saved = crate::store::Store::sqlite_setting(key)?;
             anyhow::ensure!(saved == Some(committed) && !w.tree_writes_pending(), "Shared reorder crossed into personal tree persistence");

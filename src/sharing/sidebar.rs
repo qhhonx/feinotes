@@ -97,7 +97,7 @@ impl Workspace {
     pub(crate) fn shared_shortcut_row(&self, entry: &Entry, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = entry.id.clone();
         let title = display_title(&entry.title);
-        div().id(SharedString::from(format!("shared-pinned-{id}"))).group("doc-row").h(px(crate::sidebar::ROW_H)).mb(px(crate::sidebar::ROW_GAP))
+        div().id(SharedString::from(format!("shared-pinned-{id}"))).group("doc-row").h(px(crate::sidebar::row_height())).mb(px(crate::sidebar::ROW_GAP))
             .pl(px(6.)).flex().items_center().gap(px(9.)).rounded(px(crate::sidebar::ROW_R)).cursor_pointer()
             .text_size(px(crate::theme::ui_font())).text_color(crate::sidebar::text_color()).hover(|s| s.bg(crate::sidebar::hover()))
             .when(self.sidebar_row_selected(SidebarSection::Pinned, &id), |d| d.bg(crate::sidebar::selection_fill()))
@@ -343,11 +343,11 @@ impl Workspace {
             let title_reserve = if controls.is_some() && create.is_some() { 52. } else if controls.is_some() { 28. } else { 0. };
             #[cfg(target_os = "ios")]
             let title_reserve = 0.;
-            let row = div().id(SharedString::from(format!("shared-sidebar-folder-{id}"))).h(px(crate::sidebar::ROW_H)).w_full().relative().group("doc-row")
+            let row = div().id(SharedString::from(format!("shared-sidebar-folder-{id}"))).h(px(crate::sidebar::row_height())).w_full().relative().group("doc-row")
                 .flex().items_center().gap(px(0.)).pl(px(6.)).pr(px(6.)).rounded(px(crate::sidebar::ROW_R)).cursor_pointer()
                 .hover(|s| s.bg(crate::sidebar::hover()))
                 .when(batch, |d| d.child(crate::sidebar::batch_check_slot().mr(px(4.))))
-                .child(div().size(px(20.)).flex_none().relative()
+                .child(div().size(px(crate::sidebar::leading_icon_width())).flex_none().relative()
                     .child(crate::sidebar::entry_icon(entry, self.expanded.contains(&id), false, foreground, cx)
                         .when(has_children, |d| d.group_hover("doc-row", |s| s.opacity(0.))))
                     .when(has_children, |d| d.child(div().absolute().inset_0().flex().items_center().justify_center()
@@ -381,7 +381,7 @@ impl Workspace {
         let more = (!member || cfg!(target_os = "macos")) && !batch && self.sidebar_rename(&id, SidebarSection::Shared).is_none();
         let end = if more { Some(self.more_button_with_status(entry, "shared", dot, None, cx).into_any_element()) }
             else { dot.map(|dot| crate::sidebar::row_action_slot().child(dot).into_any_element()) };
-        div().id(SharedString::from(format!("shared-sidebar-{id}"))).h(px(crate::sidebar::ROW_H)).w_full().pl(px(6.)).pr(px(8.))
+        div().id(SharedString::from(format!("shared-sidebar-{id}"))).h(px(crate::sidebar::row_height())).w_full().pl(px(6.)).pr(px(8.))
             .flex().items_center().gap(px(0.)).rounded(px(crate::sidebar::ROW_R)).cursor_pointer()
             .text_size(px(crate::theme::ui_font())).text_color(crate::sidebar::text_color()).group("doc-row")
             .when(batch, |d| d.child(crate::sidebar::batch_check_slot().mr(px(4.)).when(!member, |slot|

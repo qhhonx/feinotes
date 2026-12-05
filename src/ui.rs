@@ -950,7 +950,31 @@ pub(crate) fn tilde(p: &std::path::Path) -> String {
 
 /// The breadcrumbs' size in every page header (a document's, a folder's, 主页's): shadcn's
 /// Breadcrumb, text-sm.
-pub const CRUMB_SIZE: f32 = 14.;
+const CRUMB_SIZE: f32 = 14.;
+
+pub(crate) fn navigation_font_size() -> f32 { CRUMB_SIZE + theme::navigation_offset() }
+pub(crate) fn navigation_line_height() -> f32 { 20. + theme::navigation_offset() }
+
+pub(crate) fn navigation_height(compact: bool) -> f32 {
+    let offset = theme::navigation_offset();
+    if compact { 52. + offset.max(0.) } else { crate::app::HEADER_H + offset }
+}
+
+pub(crate) fn navigation_icon_size(base: f32) -> f32 { base + theme::navigation_offset() }
+
+pub(crate) fn navigation_segments_height() -> f32 { crate::design::geo().seg_h + theme::navigation_offset() }
+
+pub(crate) fn navigation_segment(id: impl Into<ElementId>, label: impl Into<SharedString>) -> crate::design::Segment {
+    let g = crate::design::geo();
+    crate::design::Segment::new(id, label)
+        .h(px(navigation_segments_height() - 2. * g.seg_pad - 1.))
+        .text_size(px(g.text + theme::navigation_offset())).icon_size(navigation_icon_size(16.))
+}
+
+pub(crate) fn navigation_button(id: &'static str, name: &'static str, base: f32) -> crate::design::Button {
+    let offset = theme::navigation_offset();
+    crate::design::Button::ghost(id).icon(name).icon_size(navigation_icon_size(16.)).size(px(base + offset))
+}
 
 /// shadcn's Breadcrumb (the user's call, 2026-11-25): the crumbs before the page, their separators
 /// and the "…" in `muted-foreground` (BreadcrumbLink), `foreground` under the pointer; the current
@@ -958,9 +982,16 @@ pub const CRUMB_SIZE: f32 = 14.;
 pub fn crumb_ink() -> Hsla { crate::design::color::muted_foreground() }
 pub fn crumb_page() -> Hsla { crate::design::color::foreground() }
 
+/// Both document toolbar marks are anchored to the glyph, including in labelled buttons.
+pub(crate) fn status_icon(name: &'static str, size: f32, ink: Hsla, marked: bool) -> Div {
+    div().relative().size(px(size)).flex_none().child(icon(name, size, ink))
+        .when(marked, |d| d.child(div().absolute().right(px(-1.)).bottom_0().size(px(4.)).rounded_full()
+            .bg(crate::design::color::control_fill())))
+}
+
 /// A page header's icon button (search, new, more): `Button::ghost`, header-tall.
 pub fn header_icon(id: &'static str, name: &'static str) -> crate::design::Button {
-    crate::design::Button::ghost(id).icon(name).size(px(crate::app::HEADER_ACTIONS_H)).no_drag()
+    navigation_button(id, name, crate::app::HEADER_ACTIONS_H).no_drag()
 }
 
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]

@@ -481,6 +481,30 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
             ws.show_view(View::Home, cx);
             Ok(())
         })??,
+        "toolbar-dots-both" | "toolbar-dots-replies" | "toolbar-dots-read" => primary.update(cx, |ws, _, cx| -> Result<()> {
+            use fdl_core::comments::{Change, CommentEvent};
+            let note = ws.current.as_deref().context("Missing shared toolbar document")?;
+            ensure!(ws.is_shared(), "Expected isolated shared room");
+            cloud_sync::presence::qa_online(ws.store.root(), note, name == "toolbar-dots-both", cx);
+            let editor = ws.editor.as_ref().context("Missing toolbar editor")?;
+            let db = rusqlite::Connection::open(ws.store.root().join(crate::store::SQLITE_FILE))?;
+            if name == "toolbar-dots-read" {
+                db.execute("DELETE FROM shared_unread_replies WHERE note=?1", [note])?;
+            } else {
+                editor.update(cx, |ed, cx| {
+                    let events = std::sync::Arc::make_mut(&mut ed.core.doc.comments);
+                    for (key, order, change) in [("thread", 0, Change::Start { anchor: vec![], text: "Review".into() }),
+                        ("reply", 1, Change::Reply { text: "Checked".into() })] {
+                        events.insert(key.into(), CommentEvent { thread: "thread".into(), order, time: 1, author: "qa".into(), change });
+                    }
+                    cx.notify();
+                });
+                db.execute("INSERT OR IGNORE INTO shared_unread_replies VALUES (?1, 'reply')", [note])?;
+            }
+            ensure!(editor.read(cx).has_unread_replies(cx) == (name != "toolbar-dots-read"), "Incorrect toolbar receipt");
+            cx.notify();
+            Ok(())
+        })??,
         "show-toolbar-panel" | "hide-toolbar-panel" => primary.update(cx, |ws, _, cx| -> Result<()> {
             let id = ws.current.as_deref().context("Missing presence fixture")?;
             let show = name == "show-toolbar-panel";
@@ -494,8 +518,8 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
             ensure!(ws.online_collaborators(cx).is_empty(), "Expected nobody online");
             ws.sharing.permissions_only = false;
             ws.sharing.panel_open = true;
-            ensure!(ws.render_sharing_toolbar_panel(window, cx).is_none() && !ws.sharing.panel_open,
-                "The online panel should close when nobody is online");
+            ensure!(ws.render_sharing_toolbar_panel(window, cx).is_some() && ws.sharing.panel_open,
+                "Shared access should remain available after the last collaborator leaves");
             Ok(())
         })??,
         "check-toolbar-panel" => primary.update(cx, |ws, window, cx| -> Result<()> {
@@ -1317,7 +1341,7 @@ fn shared_drop(args: &str, primary: WindowHandle<Workspace>, cx: &mut App) -> Re
         "sidebar-move" | "sidebar-up" => sidebar(if target == "inner" { "inner target" } else { target })?,
         "sidebar-slot-move" | "sidebar-slot-up" => {
             let at = sidebar(target)?;
-            point(at.x, at.y - px(crate::sidebar::ROW_H / 2.) + px(2.))
+            point(at.x, at.y - px(crate::sidebar::row_height() / 2.) + px(2.))
         }
         "blank-move" | "blank-up" => point(px(450.), px(905.)),
         "cross-move" | "cross-up" => {
