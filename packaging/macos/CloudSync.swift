@@ -148,6 +148,18 @@ private struct Maintenance: Decodable {
 }
 
 private let retentionFence = "FeiNotes-retention-v1"
+private let catalogueScope = "00000000-0000-0000-0000-000000000001"
+
+private func isSharedAuxiliaryRecord(_ record: CKRecord, room: ShareScope?) -> Bool {
+    guard let room else { return false }
+    if record.recordType == CKRecord.SystemType.share || record.recordType == "QuietPresence" { return true }
+    // Web seeds a catalogue even for standalone rooms. The native client
+    // builds the standalone entry from the shared body and owns no catalogue here.
+    return room.folder != true && record.recordType == editType
+        && UUID(uuidString: record.recordID.recordName) != nil
+        && record["note"] as? String == catalogueScope
+}
+
 private struct InventoryCursor: Codable {
     let token: Data
     let generation: String?
@@ -446,7 +458,7 @@ private func exchange(_ request: Exchange, revision: UInt64, completion: SyncCom
                     generation = value
                     continue
                 }
-                if request.room != nil && (metadata.recordType == CKRecord.SystemType.share || metadata.recordType == "QuietPresence") { continue }
+                if isSharedAuxiliaryRecord(metadata, room: request.room) { continue }
                 let collaborator = request.room != nil && (metadata.creatorUserRecordID.map { creator in
                     // CloudKit can identify the current user by an alias in their private database.
                     if creator.recordName == CKCurrentUserDefaultName { return false }
@@ -486,7 +498,7 @@ private func exchange(_ request: Exchange, revision: UInt64, completion: SyncCom
                     throw SyncError.invalid
                 }
                 var editor: EditAuthor?
-                if let room = request.room, !activityOnly, note != sharedAssetScope, note != "00000000-0000-0000-0000-000000000001",
+                if let room = request.room, !activityOnly, note != sharedAssetScope, note != catalogueScope,
                    let creator = record.creatorUserRecordID?.recordName,
                    creator == record.lastModifiedUserRecordID?.recordName {
                     if editorNames == nil {
