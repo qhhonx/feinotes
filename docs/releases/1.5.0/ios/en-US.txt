@@ -1,3 +1,6 @@
+Fix from user feedback
+Fixed an issue that prevented the app from opening some documents created and shared on the web, or stopping sharing for them.
+
 Data tables
 Create a standalone data table from the New menu. Edit records and fields, and browse them in different views.
 
