@@ -216,21 +216,21 @@ fn caption(s: &str) -> crate::design::Label { field_label(label(s)) }
 /// A labelled control.
 fn block(name: &str, el: impl IntoElement) -> Div { div().flex_none().flex().flex_col().gap(px(8.)).child(caption(name)).child(el) }
 
-fn text_input(i: &Input) -> crate::design::Field { field_box(("tb-ff-input", i.0.entity_id())).child(div().flex_1().min_w_0().flex().child(i.0.clone())) }
+fn text_input(v: &TableView, i: &Input) -> crate::design::Field { v.panel_control(field_box(("tb-ff-input", i.0.entity_id()))).child(div().flex_1().min_w_0().flex().child(i.0.clone())) }
 
 
 /// A setting that is on or off: its name, then the switch.
-fn switch_row(id: &'static str, name: &str, on: bool, enabled: bool, cx: &Context<TableView>, set: impl Fn(&mut FieldForm, bool) + 'static) -> Div {
-    div().flex_none().child(div().id(id).h(px(24.)).flex().items_center().gap(px(8.))
+fn switch_row(v: &TableView, id: &'static str, name: &str, on: bool, enabled: bool, cx: &Context<TableView>, set: impl Fn(&mut FieldForm, bool) + 'static) -> Div {
+    div().flex_none().child(div().id(id).h(px(if v.touch_grid() { v.touch_height(48.) } else { 24. })).flex().items_center().gap(px(8.))
         .child(div().flex_1().min_w_0().text_color(if enabled { Theme::text() } else { Theme::text_disabled() }).child(label(name)))
         .child(switch(on, enabled))
         .when(enabled, |d| d.cursor_pointer().on_click(cx.listener(move |v, _, _, cx| with(v, cx, |f| set(f, !on))))))
 }
 
 /// A select box whose choices drop down under the pointer, the form's width.
-fn select(id: &'static str, cur: impl Into<SharedString>, items: Vec<(String, Option<&'static str>)>, on: Option<usize>, cx: &Context<TableView>, pick: impl Fn(&mut FieldForm, usize) + 'static) -> crate::design::Field {
+fn select(v: &TableView, id: &'static str, cur: impl Into<SharedString>, items: Vec<(String, Option<&'static str>)>, on: Option<usize>, cx: &Context<TableView>, pick: impl Fn(&mut FieldForm, usize) + 'static) -> crate::design::Field {
     let pick: Rc<dyn Fn(&mut FieldForm, usize)> = Rc::new(pick);
-    select_box(id, cur).on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
+    v.panel_control(select_box(id, cur)).on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
         let Some(f) = form(v) else { return };
         let pos = point(f.bounds.get().left() + px(PAD), ev.position().y + px(20.));
         let list = items.iter().enumerate().map(|(i, (name, glyph))| { let it = DropItem::new(name.clone()).on(on == Some(i)); match glyph { Some(g) => it.glyph(g), None => it } }).collect();
@@ -252,21 +252,21 @@ fn number_formats(auto: bool) -> Vec<(String, Option<u8>, NumberStyle)> {
     out
 }
 
-fn number_format(name: &str, o: &FieldOpts, cx: &Context<TableView>) -> Div {
+fn number_format(v: &TableView, name: &str, o: &FieldOpts, cx: &Context<TableView>) -> Div {
     let fmts = number_formats(true);
     // a precision the list doesn't have shows as the style's nearest entry
     let at = fmts.iter().position(|f| f.1 == o.precision && f.2 == o.style)
         .or_else(|| fmts.iter().position(|f| f.2 == o.style && f.1.is_some() && (f.1 == Some(0)) == (o.precision.unwrap_or(0) == 0)));
     let cur = at.map(|i| fmts[i].0.clone()).unwrap_or_default();
     let set: Vec<(Option<u8>, NumberStyle)> = fmts.iter().map(|f| (f.1, f.2)).collect();
-    block(name, select("tb-ff-numfmt", cur, fmts.into_iter().map(|f| (f.0, None)).collect(), at, cx, move |f, i| { f.opts.precision = set[i].0; f.opts.style = set[i].1; }))
+    block(name, select(v, "tb-ff-numfmt", cur, fmts.into_iter().map(|f| (f.0, None)).collect(), at, cx, move |f, i| { f.opts.precision = set[i].0; f.opts.style = set[i].1; }))
 }
 
 /// 小数位数: 整数, 1 位 … `max` 位, each with a sample.
-fn decimals(o: &FieldOpts, max: u8, sample: impl Fn(u8) -> String, cx: &Context<TableView>) -> Div {
+fn decimals(v: &TableView, o: &FieldOpts, max: u8, sample: impl Fn(u8) -> String, cx: &Context<TableView>) -> Div {
     let name = |p: u8| { let n = if p == 0 { label("整数") } else { format!("{p} {}", label("位")) }; let s = sample(p); if s.is_empty() { n } else { format!("{n}　{s}") } };
     let cur = o.precision.unwrap_or(0).min(max);
-    block("小数位数", select("tb-ff-decimals", name(cur), (0..=max).map(|p| (name(p), None)).collect(), Some(cur as usize), cx, |f, i| f.opts.precision = Some(i as u8)))
+    block("小数位数", select(v, "tb-ff-decimals", name(cur), (0..=max).map(|p| (name(p), None)).collect(), Some(cur as usize), cx, |f, i| f.opts.precision = Some(i as u8)))
 }
 
 /// 货币, by symbol (the symbol is all a field keeps).
@@ -275,16 +275,16 @@ const CURRENCIES: &[(&str, &str, &str)] = &[
     ("AUD", "A$", "澳大利亚元"), ("BRL", "R$", "巴西雷亚尔"), ("CAD", "C$", "加拿大元"), ("CHF", "CHF", "瑞士法郎"), ("INR", "₹", "印度卢比"), ("KRW", "₩", "韩元"), ("RUB", "₽", "俄罗斯卢布"),
 ];
 
-fn date_format(o: &FieldOpts, cx: &Context<TableView>) -> Div {
+fn date_format(v: &TableView, o: &FieldOpts, cx: &Context<TableView>) -> Div {
     let time = o.time;
     let name = move |d: DateFmt| if time { format!("{} 14:00", d.sample()) } else { d.sample().to_string() };
-    block("日期格式", select("tb-ff-datefmt", name(o.date), DateFmt::ALL.iter().map(|d| (name(*d), None)).collect(), DateFmt::ALL.iter().position(|d| *d == o.date), cx, |f, i| f.opts.date = DateFmt::ALL[i]))
+    block("日期格式", select(v, "tb-ff-datefmt", name(o.date), DateFmt::ALL.iter().map(|d| (name(*d), None)).collect(), DateFmt::ALL.iter().position(|d| *d == o.date), cx, |f, i| f.opts.date = DateFmt::ALL[i]))
 }
 
 /// 字段类型: the current type; the grouped list opens under it.
-fn type_box(f: &FieldForm, product: bool, cx: &Context<TableView>) -> Div {
+fn type_box(v: &TableView, f: &FieldForm, cx: &Context<TableView>) -> Div {
     let open = f.types_open;
-    let head = crate::design::Field::new("tb-ff-type").focused(open).cursor_pointer()
+    let head = v.panel_control(crate::design::Field::new("tb-ff-type")).focused(open).cursor_pointer()
         .child(icon(field_glyph(f.ty), 15., Theme::icon()))
         .child(div().flex_1().min_w_0().child(label(f.ty.label())))
         // (there is no chevron-up in the set: the one chevron, turned)
@@ -297,7 +297,7 @@ fn type_box(f: &FieldForm, product: bool, cx: &Context<TableView>) -> Div {
             list = list.child(menu_title(label(g.label())));
             // a file is one table: 关联 and 查找引用 (which reach into another) are not offered, only kept where a file has them
             let other_table = |ty: FieldType| matches!(ty, FieldType::Link | FieldType::Lookup) && ty != f.ty;
-            for (i, ty) in FieldType::ALL.iter().copied().enumerate().filter(|(_, ty)| ty.group() == g && !other_table(*ty) && !(product && matches!(ty, FieldType::Attachment | FieldType::Note) && *ty != f.ty)) {
+            for (i, ty) in FieldType::ALL.iter().copied().enumerate().filter(|(_, ty)| ty.group() == g && !other_table(*ty) && !(!v.state.read(cx).supports_file_cell(*ty) && *ty != f.ty)) {
                 // 笔记 needs a table that is a file of the library: greyed, with why, in one kept inside a page
                 let no_notes = ty == FieldType::Note && !f.notes_ok && ty != f.ty;
                 let ok = (!f.primary || title_ok(ty)) && !no_notes;
@@ -314,7 +314,7 @@ fn type_box(f: &FieldForm, product: bool, cx: &Context<TableView>) -> Div {
 }
 
 /// 单选 / 多选's options, 人员's members: colour, name, remove; 添加 under them.
-fn options(f: &FieldForm, cx: &Context<TableView>) -> Div {
+fn options(v: &TableView, f: &FieldForm, cx: &Context<TableView>) -> Div {
     let person = f.ty == FieldType::Person;
     let mut list = crate::design::scroll::make_room(div().id("tb-ff-opts").max_h(px(228.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-ff-opts")).flex().flex_col().gap(px(6.)), "tb-ff-opts", 0.);
     for (i, (o, row)) in f.opts.options.iter().zip(&f.rows).enumerate() {
@@ -323,14 +323,14 @@ fn options(f: &FieldForm, cx: &Context<TableView>) -> Div {
             .when(!person, |d| d.child(div().id(("tb-ff-opt-color", i)).flex_none().size(px(18.)).rounded_full().bg(bg).flex().items_center().justify_center().cursor_pointer()
                 .child(icon("triangle-down", 8., fg))
                 .on_click(cx.listener(move |v, _, _, cx| with(v, cx, |f| f.palette = if f.palette == Some(i) { None } else { Some(i) })))))
-            .child(text_input(row).flex_1().min_w_0())
+            .child(text_input(v, row).flex_1().min_w_0())
             .child(close_btn(("tb-ff-opt-del", i))
                 .on_click(cx.listener(move |v, _, _, cx| with(v, cx, |f| if i < f.rows.len() && i < f.opts.options.len() { f.opts.options.remove(i); drop(f.rows.remove(i)); f.palette = None; })))));
         if f.palette == Some(i) && !person {
             let mut swatches = div().flex_none().p(px(8.)).rounded(px(crate::design::geo().menu_row_r)).bg(Theme::bg_body()).border_1().border_color(Theme::line_border()).flex().flex_wrap().gap(px(6.));
             for slot in 0..SLOTS as u8 {
                 let (bg, fg) = tag_colors(slot);
-                swatches = swatches.child(div().id(("tb-ff-swatch", slot as usize)).size(px(20.)).rounded(px(crate::design::geo().tool_r)).bg(bg).flex().items_center().justify_center().cursor_pointer()
+                swatches = swatches.child(div().id(("tb-ff-swatch", slot as usize)).size(px(if v.touch_grid() { v.touch_height(44.) } else { 20. })).rounded(px(crate::design::geo().tool_r)).bg(bg).flex().items_center().justify_center().cursor_pointer()
                     .when(o.color == slot, |d| d.child(icon("check", 12., fg)))
                     .on_click(cx.listener(move |v, _, _, cx| with(v, cx, |f| { if let Some(o) = f.opts.options.get_mut(i) { o.color = slot; } f.palette = None; }))));
             }
@@ -345,7 +345,7 @@ fn options(f: &FieldForm, cx: &Context<TableView>) -> Div {
 }
 
 /// 公式: the source, whether it compiles, and what can go in it (fields, functions).
-fn formula_blocks(f: &FieldForm, t: &Table, problem: &Option<String>, cx: &Context<TableView>) -> Vec<Div> {
+fn formula_blocks(v: &TableView, f: &FieldForm, t: &Table, problem: &Option<String>, cx: &Context<TableView>) -> Vec<Div> {
     let entity = f.formula.0.clone();
     let append = move |v: &mut TableView, s: String, window: &mut Window, cx: &mut Context<TableView>| {
         let Some(e) = form(v).map(|f| f.formula.0.clone()) else { return };
@@ -367,7 +367,7 @@ fn formula_blocks(f: &FieldForm, t: &Table, problem: &Option<String>, cx: &Conte
     list = list.child(head(label("字段引用")));
     for (i, fld) in t.fields.iter().enumerate().filter(|(_, fld)| f.orig.as_ref().is_none_or(|o| o.id != fld.id)) {
         let (name, add) = (fld.name.clone(), append);
-        list = list.child(div().id(("tb-ff-ref-field", i)).flex_none().h(px(28.)).mx(px(4.)).px(px(6.)).flex().items_center().gap(px(6.)).rounded(px(crate::design::geo().menu_row_r)).cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
+        list = list.child(div().id(("tb-ff-ref-field", i)).flex_none().h(px(if v.touch_grid() { v.touch_height(48.) } else { 28. })).mx(px(4.)).px(px(6.)).flex().items_center().gap(px(6.)).rounded(px(crate::design::geo().menu_row_r)).cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
             .child(icon(field_glyph(fld.ty), 14., Theme::icon()))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(fld.name.clone())))
             .on_click(cx.listener(move |v, _, window, cx| add(v, format!("{{{name}}}"), window, cx))));
@@ -376,7 +376,7 @@ fn formula_blocks(f: &FieldForm, t: &Table, problem: &Option<String>, cx: &Conte
     for (i, d) in fns.iter().enumerate() {
         if d.group != group { group = d.group; list = list.child(head(format!("{}{}", label(d.group), label("函数")))); }
         let add = append;
-        list = list.child(div().id(("tb-ff-ref-fn", i)).flex_none().h(px(28.)).mx(px(4.)).px(px(6.)).flex().items_center().gap(px(8.)).rounded(px(crate::design::geo().menu_row_r)).cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
+        list = list.child(div().id(("tb-ff-ref-fn", i)).flex_none().h(px(if v.touch_grid() { v.touch_height(48.) } else { 28. })).mx(px(4.)).px(px(6.)).flex().items_center().gap(px(8.)).rounded(px(crate::design::geo().menu_row_r)).cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
             .when(f.hint == Some(i), |x| x.bg(Theme::primary_fill_1()))
             .child(div().flex_none().font_family(crate::feishu_theme::MONO_FONT).text_size(px(12.)).child(d.name))
             .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(Theme::text_caption()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(d.sig))
@@ -387,61 +387,61 @@ fn formula_blocks(f: &FieldForm, t: &Table, problem: &Option<String>, cx: &Conte
         .child(div().font_family(crate::feishu_theme::MONO_FONT).child(d.sig))
         .child(div().text_color(Theme::text_caption()).child(label(d.desc))));
     out.push(block("字段与函数", div().flex().flex_col().gap(px(6.)).child(list.child(crate::design::scroll::bar("tb-ff-ref", &crate::design::scroll::handle("tb-ff-ref"), crate::design::geo().menu_r))).children(hint)));
-    out.push(number_format("字段格式", &f.opts, cx));
+    out.push(number_format(v, "字段格式", &f.opts, cx));
     out
 }
 
 /// The chosen type's settings.
-fn settings(f: &FieldForm, base: &Base, t: &Table, problem: &Option<String>, cx: &Context<TableView>) -> Vec<Div> {
+fn settings(v: &TableView, f: &FieldForm, base: &Base, t: &Table, problem: &Option<String>, cx: &Context<TableView>) -> Vec<Div> {
     use FieldType::*;
     let o = &f.opts;
-    let default = || block("默认值", text_input(&f.default));
+    let default = || block("默认值", text_input(v, &f.default));
     match f.ty {
         Text | Phone | Email | Url | Location | Barcode => vec![default()],
         Attachment | Checkbox | Note => vec![],
-        SingleSelect | MultiSelect | Person => vec![options(f, cx)],
-        Number => vec![number_format("数字格式", o, cx), default()],
+        SingleSelect | MultiSelect | Person => vec![options(v, f, cx)],
+        Number => vec![number_format(v, "数字格式", o, cx), default()],
         Currency => {
             let cur = CURRENCIES.iter().position(|c| c.1 == o.currency);
             let name = |c: &(&str, &str, &str)| format!("{} - {} {}", c.0, c.1, label(c.2));
             let symbol = if o.currency.is_empty() { "¥".to_string() } else { o.currency.clone() };
             let sample = symbol.clone();
             vec![
-                block("货币", select("tb-ff-currency", cur.map_or(symbol, |i| name(&CURRENCIES[i])), CURRENCIES.iter().map(|c| (name(c), None)).collect(), cur, cx, |f, i| f.opts.currency = CURRENCIES[i].1.to_string())),
-                decimals(o, 4, move |p| format!("{sample}1,000{}{}", if p > 0 { "." } else { "" }, "0".repeat(p as usize)), cx),
+                block("货币", select(v, "tb-ff-currency", cur.map_or(symbol, |i| name(&CURRENCIES[i])), CURRENCIES.iter().map(|c| (name(c), None)).collect(), cur, cx, |f, i| f.opts.currency = CURRENCIES[i].1.to_string())),
+                decimals(v, o, 4, move |p| format!("{sample}1,000{}{}", if p > 0 { "." } else { "" }, "0".repeat(p as usize)), cx),
                 default(),
             ]
         }
-        Progress => vec![decimals(o, 2, |p| format!("50{}{}%", if p > 0 { "." } else { "" }, "0".repeat(p as usize)), cx)],
+        Progress => vec![decimals(v, o, 2, |p| format!("50{}{}%", if p > 0 { "." } else { "" }, "0".repeat(p as usize)), cx)],
         Rating => {
             let max = if o.max == 0 { 5 } else { o.max.min(10) };
-            vec![block("最大分值", select("tb-ff-rating", format!("{max}"), (1..=10).map(|n| (format!("{n}"), None)).collect(), Some(max as usize - 1), cx, |f, i| f.opts.max = i as u8 + 1))]
+            vec![block("最大分值", select(v, "tb-ff-rating", format!("{max}"), (1..=10).map(|n| (format!("{n}"), None)).collect(), Some(max as usize - 1), cx, |f, i| f.opts.max = i as u8 + 1))]
         }
         Date => vec![
-            date_format(o, cx),
-            switch_row("tb-ff-time", "显示时间", o.time, true, cx, |f, on| f.opts.time = on),
-            switch_row("tb-ff-now", "新记录默认填入创建日期", o.default == "now", true, cx, |f, on| f.opts.default = if on { "now".into() } else { String::new() }),
+            date_format(v, o, cx),
+            switch_row(v, "tb-ff-time", "显示时间", o.time, true, cx, |f, on| f.opts.time = on),
+            switch_row(v, "tb-ff-now", "新记录默认填入创建日期", o.default == "now", true, cx, |f, on| f.opts.default = if on { "now".into() } else { String::new() }),
         ],
-        CreatedTime | ModifiedTime => vec![date_format(o, cx), switch_row("tb-ff-time", "显示时间", o.time, true, cx, |f, on| f.opts.time = on)],
-        AutoNumber => vec![block("编号前缀", text_input(&f.prefix))],
-        Formula => formula_blocks(f, t, problem, cx),
+        CreatedTime | ModifiedTime => vec![date_format(v, o, cx), switch_row(v, "tb-ff-time", "显示时间", o.time, true, cx, |f, on| f.opts.time = on)],
+        AutoNumber => vec![block("编号前缀", text_input(v, &f.prefix))],
+        Formula => formula_blocks(v, f, t, problem, cx),
         // a file is one table now: 关联 and 查找引用 from an older file keep working, their settings shown, not changed
         Link => {
             let name = o.link_table.and_then(|id| base.table(id)).map(|x| x.name.clone()).unwrap_or_else(|| label("已删除的数据表"));
-            vec![block("关联的数据表", fixed(name)), block("允许关联多条记录", fixed(label(if o.single { "否" } else { "是" }))), legacy_note()]
+            vec![block("关联的数据表", fixed(v, name)), block("允许关联多条记录", fixed(v, label(if o.single { "否" } else { "是" }))), legacy_note()]
         }
         Lookup => {
             let via = o.via.and_then(|id| t.field(id));
             let target = via.and_then(|v| v.opts.link_table).and_then(|id| base.table(id)).zip(o.target).and_then(|(x, id)| x.field(id));
             let name = |f: Option<&Field>| f.map_or_else(|| label("已删除的字段"), |f| f.name.clone());
-            vec![block("关联字段", fixed(name(via))), block("要引用的字段", fixed(name(target))), block("计算方式", fixed(label(o.rollup.label()))), legacy_note()]
+            vec![block("关联字段", fixed(v, name(via))), block("要引用的字段", fixed(v, name(target))), block("计算方式", fixed(v, label(o.rollup.label()))), legacy_note()]
         }
     }
 }
 
 /// A setting that can no longer be changed, as text in a quiet box.
-fn fixed(value: String) -> crate::design::Field {
-    field_box(ElementId::Name(value.clone().into())).px(px(10.)).text_color(Theme::text_caption()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(value)
+fn fixed(v: &TableView, value: String) -> crate::design::Field {
+    v.panel_control(field_box(ElementId::Name(value.clone().into()))).px(px(10.)).text_color(Theme::text_caption()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(value)
 }
 
 fn legacy_note() -> Div {
@@ -451,17 +451,17 @@ fn legacy_note() -> Div {
 pub(crate) fn render(v: &TableView, base: &Base, t: &Table, form: &FieldForm, cx: &Context<TableView>) -> AnyElement {
     let problem = form.problem(base, t, cx);
     let bounds = form.bounds.clone();
-    let body = div().id("tb-ff-body").max_h(px(560.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-ff-body")).px(px(PAD)).pb(px(4.)).flex().flex_col().gap(px(crate::design::geo().popover_gap))
-        .child(block("标题", text_input(&form.name)))
-        .child(type_box(form, v.state.read(cx).path.as_os_str().is_empty(), cx))
-        .children(settings(form, base, t, &problem, cx));
+    let body = div().id("tb-ff-body").max_h(px(if v.touch_grid() { (v.popup_room() - v.touch_height(64.)).clamp(72., 560.) } else { 560. })).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-ff-body")).px(px(PAD)).pb(px(4.)).flex().flex_col().gap(px(crate::design::geo().popover_gap))
+        .child(block("标题", text_input(v, &form.name)))
+        .child(type_box(v, form, cx))
+        .children(settings(v, form, base, t, &problem, cx));
     let ok = problem.is_none();
-    crate::design::Popover::new("tb-field-form").occlude().relative().w(px(W)).pt(px(PAD)).flex().flex_col().text_size(px(text_sm()))
+    crate::design::Popover::new("tb-field-form").occlude().relative().w(px(W)).max_w_full().pt(px(PAD)).flex().flex_col().text_size(px(v.grid_font()))
         .on_mouse_down_out(cx.listener(|v, _, window, cx| if v.dropdown.is_none() { v.close_popup(window, cx) }))
         .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full())
         .child(body.child(crate::design::scroll::bar("tb-ff-body", &crate::design::scroll::handle("tb-ff-body"), 0.)))
         .child(div().flex_none().p(px(PAD)).flex().justify_end().gap(px(8.))
-            .child(plain_btn("tb-ff-cancel", label("取消")).on_click(cx.listener(|v, _, window, cx| v.close_popup(window, cx))))
-            .child(primary_btn("tb-ff-ok", label("确定")).when(!ok, |d| d.opacity(0.5).cursor_default()).when(ok, |d| d.on_click(cx.listener(|v, _, window, cx| confirm(v, window, cx))))))
+            .child(plain_btn("tb-ff-cancel", label("取消")).map(|b| v.panel_button(b)).on_click(cx.listener(|v, _, window, cx| v.close_popup(window, cx))))
+            .child(primary_btn("tb-ff-ok", label("确定")).map(|b| v.panel_button(b)).when(!ok, |d| d.opacity(0.5).cursor_default()).when(ok, |d| d.on_click(cx.listener(|v, _, window, cx| confirm(v, window, cx))))))
         .into_any_element()
 }

@@ -149,6 +149,10 @@ pub struct Preferences {
     pub theme: String,
     /// Empty in older preferences, when the document theme also chose the interface.
     pub interface_style: String,
+    pub table_keyboard_layout: bool,
+    pub table_content_size: u8,
+    pub table_dock_center: Option<[f32; 2]>,
+    pub table_dock_folded: bool,
     /// The old two-way switch, still written so older builds keep the base style.
     pub feishu: bool,
     /// Still written (true unless Chinese) so older builds show English for a language they lack.
@@ -270,7 +274,7 @@ impl Default for Preferences {
         let lang = system_lang();
         let interface_size = if crate::FEI_NOTES && (crate::WEB_LIBRARY || cfg!(target_os = "macos")) { "large" } else { "" };
         Preferences { theme: String::new(),
-            interface_style: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_home: false, browser: String::new(), opaque_window: false, hide_outline: false, sidebar_closed: false, ui_font: interface_size.into(), ui_family: String::new(), doc_family: String::new(), doc_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], quick_note_folder: String::new(), comment_author: String::new(), board_desktop_controls: false, board_dock_center: None, board_dock_folded: false }
+            table_keyboard_layout: false, table_content_size: 1, table_dock_center: None, table_dock_folded: false, interface_style: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_home: false, browser: String::new(), opaque_window: false, hide_outline: false, sidebar_closed: false, ui_font: interface_size.into(), ui_family: String::new(), doc_family: String::new(), doc_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], quick_note_folder: String::new(), comment_author: String::new(), board_desktop_controls: false, board_dock_center: None, board_dock_folded: false }
     }
 }
 

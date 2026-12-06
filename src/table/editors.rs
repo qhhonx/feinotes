@@ -19,10 +19,10 @@ pub(crate) fn edit_text(f: &Field, v: &Value) -> String {
 }
 
 pub(crate) fn open_select(v: &mut TableView, cell: CellId, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<TableView>) {
-    v.aux.update(cx, |t, cx| { t.size = text_sm(); t.line_height = 20.; t.set_placeholder(crate::settings::label("查找或创建选项"), cx); t.set_text("", cx); });
-    window.focus(&v.aux.focus_handle(cx), cx);
+    v.aux.update(cx, |t, cx| { t.size = v.grid_font(); t.line_height = 20.; t.set_placeholder(crate::settings::label("查找或创建选项"), cx); t.set_text("", cx); });
+    if !v.touch_grid() { window.focus(&v.aux.focus_handle(cx), cx); }
     v.rename = None;
-    v.open_popup(pos, Popup::Select { rec: cell.0, field: cell.1, editing: None }, cx);
+    v.open_popup(pos, Popup::Select { rec: cell.0, field: cell.1, editing: None, managing: false }, cx);
 }
 
 pub(crate) fn open_date(v: &mut TableView, cell: CellId, pos: Point<Pixels>, cx: &mut Context<TableView>) {
@@ -32,8 +32,8 @@ pub(crate) fn open_date(v: &mut TableView, cell: CellId, pos: Point<Pixels>, cx:
 }
 
 pub(crate) fn open_links(v: &mut TableView, cell: CellId, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<TableView>) {
-    v.aux.update(cx, |t, cx| { t.size = text_sm(); t.line_height = 20.; t.set_placeholder(crate::settings::label("搜索记录"), cx); t.set_text("", cx); });
-    window.focus(&v.aux.focus_handle(cx), cx);
+    v.aux.update(cx, |t, cx| { t.size = v.grid_font(); t.line_height = 20.; t.set_placeholder(crate::settings::label("搜索记录"), cx); t.set_text("", cx); });
+    if !v.touch_grid() { window.focus(&v.aux.focus_handle(cx), cx); }
     v.rename = None;
     v.open_popup(pos, Popup::Links { rec: cell.0, field: cell.1 }, cx);
 }
@@ -41,7 +41,7 @@ pub(crate) fn open_links(v: &mut TableView, cell: CellId, pos: Point<Pixels>, wi
 /// Keys in the popup's search box.
 pub(crate) fn aux_event(v: &mut TableView, ev: TextFieldEvent, window: &mut Window, cx: &mut Context<TableView>) {
     match (&v.popup, ev) {
-        (Some((_, Popup::Select { rec, field, editing: None })), TextFieldEvent::Submit) => {
+        (Some((_, Popup::Select { rec, field, editing: None, managing: false })), TextFieldEvent::Submit) => {
             let (rec, fid, name) = (*rec, *field, v.aux.read(cx).text.trim().to_string());
             if name.is_empty() { return; }
             // Enter picks the option of that name, making it first if need be
@@ -61,9 +61,12 @@ pub(crate) fn aux_event(v: &mut TableView, ev: TextFieldEvent, window: &mut Wind
 }
 
 fn back_to_options(v: &mut TableView, window: &mut Window, cx: &mut Context<TableView>) {
+    let managing = matches!(&v.popup, Some((_, Popup::Select { managing: true, .. })));
+    let placeholder = if managing { crate::settings::tr("查找选项", "Find option").to_owned() } else { crate::settings::label("查找或创建选项") };
     if let Some((_, Popup::Select { editing, .. })) = v.popup.as_mut() { *editing = None; }
-    v.aux.update(cx, |t, cx| { t.size = text_sm(); t.line_height = 20.; t.set_placeholder(crate::settings::label("查找或创建选项"), cx); t.set_text("", cx); });
-    window.focus(&v.aux.focus_handle(cx), cx);
+    v.aux.update(cx, |t, cx| { t.size = v.grid_font(); t.line_height = 20.; t.set_placeholder(placeholder, cx); t.set_text("", cx); });
+    if !v.touch_grid() { window.focus(&v.aux.focus_handle(cx), cx); }
+    else { window.focus(&v.focus, cx); }
     cx.notify();
 }
 
@@ -108,8 +111,16 @@ pub(crate) fn pick_option(v: &mut TableView, rec: RecId, fid: FieldId, opt: OptI
     if single { v.close_popup(window, cx); }
 }
 
-fn close_on_out<E: InteractiveElement>(d: E, cx: &Context<TableView>) -> E {
+pub(super) fn close_on_out<E: InteractiveElement>(d: E, docked: bool, cx: &Context<TableView>) -> E {
+    if docked { return d; }
     d.occlude().on_mouse_down_out(cx.listener(|v, _, window, cx| if v.dropdown.is_none() { v.close_popup(window, cx) }))
+}
+
+fn open_option_editor(v: &mut TableView, oid: OptId, name: &str, window: &mut Window, cx: &mut Context<TableView>) {
+    if let Some((_, Popup::Select { editing, .. })) = v.popup.as_mut() { *editing = Some(oid); }
+    v.aux.update(cx, |t, cx| { t.size = text_sm(); t.line_height = 20.; t.set_placeholder("", cx); t.set_text(name, cx); t.select_all_text(cx); });
+    window.focus(&v.aux.focus_handle(cx), cx);
+    cx.notify();
 }
 
 /// 单选 / 多选 / 人员's option list, or (after an option's ⋯) that option's name, colours and 删除.
@@ -117,7 +128,7 @@ pub(crate) fn select_popup(v: &TableView, t: &Table, rec: RecId, fid: FieldId, e
     let (Some(f), Some(r)) = (t.field(fid), t.record(rec)) else { return div().into_any_element() };
     let chosen: Vec<OptId> = match r.get(fid) { Value::Select(ids) => ids.clone(), _ => vec![] };
     let person = f.ty == FieldType::Person;
-    let shell = close_on_out(crate::design::Popover::new("tb-select").w(px(260.)).py(px(6.)), cx);
+    let shell = close_on_out(crate::design::Popover::new("tb-select").w(px(260.)).when(v.docked_picker(), |d| d.embedded().w_full()).py(px(6.)), v.docked_picker(), cx);
     if let Some(opt) = editing.and_then(|id| f.option(id)) {
         let oid = opt.id;
         let mut swatches = div().px(px(12.)).py(px(8.)).flex().flex_wrap().gap(px(8.));
@@ -128,11 +139,18 @@ pub(crate) fn select_popup(v: &TableView, t: &Table, rec: RecId, fid: FieldId, e
                 .on_click(cx.listener(move |v, _, _, cx| edit_option(v, fid, cx, |o| if let Some(o) = o.iter_mut().find(|o| o.id == oid) { o.color = slot; }))));
         }
         return shell
+            .when(v.docked_picker(), |d| d.child(div().flex().justify_between().px(px(8.))
+                .child(v.panel_button(ghost_btn("tb-opt-back", "chevron-left", crate::settings::tr("返回", "Back"))).on_click(cx.listener(|v, _, window, cx| {
+                    back_to_options(v, window, cx);
+                })))
+                .child(v.panel_button(ghost_btn("tb-opt-save", "check", crate::settings::tr("保存名称", "Save name"))).on_click(cx.listener(|v, _, window, cx| {
+                    aux_event(v, TextFieldEvent::Submit, window, cx);
+                })))))
             .child(div().px(px(12.)).pb(px(4.)).text_size(px(12.)).text_color(Theme::text_caption()).child(crate::settings::label("选项名称")))
             .child(div().px(px(12.)).child(input_box("tb-opt-name").child(div().flex_1().child(v.aux.clone()))))
             .when(!person, |d| d.child(div().px(px(12.)).pt(px(10.)).text_size(px(12.)).text_color(Theme::text_caption()).child(crate::settings::label("颜色"))).child(swatches))
             .child(menu_rule())
-            .child(menu_item("tb-opt-del", "bin", crate::settings::label("删除选项"), true).on_click(cx.listener(move |v, _, window, cx| {
+            .child(menu_item("tb-opt-del", "bin", crate::settings::label("删除选项"), true).map(|row| v.panel_control(row)).on_click(cx.listener(move |v, _, window, cx| {
                 edit_option(v, fid, cx, |o| o.retain(|o| o.id != oid));
                 back_to_options(v, window, cx);
             })))
@@ -140,51 +158,74 @@ pub(crate) fn select_popup(v: &TableView, t: &Table, rec: RecId, fid: FieldId, e
     }
     let query = v.aux.read(cx).text.trim().to_lowercase();
     let shown: Vec<&SelectOption> = f.opts.options.iter().filter(|o| query.is_empty() || o.name.to_lowercase().contains(&query)).collect();
+    let no_matches = shown.is_empty();
     let exact = f.opts.options.iter().any(|o| o.name.to_lowercase() == query);
-    let mut list = crate::design::scroll::make_room(div().id("tb-select-list").max_h(px(280.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-select-list")).flex().flex_col(), "tb-select-list", crate::design::menu::PAD);
+    let docked = v.docked_picker();
+    let managing = docked && matches!(&v.popup, Some((_, Popup::Select { managing: true, .. })));
+    // Keep order and column count stable as the search query changes. People and status values scan vertically.
+    let two_columns = docked && !managing && f.ty == FieldType::MultiSelect && f.opts.options.len() > 6
+        && f.opts.options.iter().all(|o| o.name.chars().count() <= 10);
+    #[cfg(target_os = "ios")]
+    let two_columns = two_columns && (v.compact_width == 0. || v.compact_width >= 290. * v.touch_scale());
+    let mut options = div().flex().flex_col().when(two_columns, |d| d.grid().grid_cols(2));
     for o in shown {
         let (oid, on, name) = (o.id, chosen.contains(&o.id), o.name.clone());
-        list = list.child(div().id(("tb-opt", oid)).group("tb-opt").flex_none().h(px(32.)).mx(px(4.)).px(px(8.)).flex().items_center().gap(px(8.)).rounded(px(crate::design::geo().menu_row_r)).cursor_pointer()
-            .hover(|s| s.bg(Theme::fill_hover()))
-            .child(div().flex_1().min_w_0().flex().child(if person { super::style::person(&o.name, o.color).into_any_element() } else { tag(&o.name, o.color).into_any_element() }))
-            .when(on, |d| d.child(icon("check", 14., crate::design::color::foreground())))
-            .child(div().id(("tb-opt-more", oid)).flex_none().size(px(22.)).rounded(px(4.)).flex().items_center().justify_center().invisible().group_hover("tb-opt", |s| s.visible())
-                .hover(|s| s.bg(Theme::fill_hover_strong())).child(icon("ellipsis", 14., Theme::icon()))
+        let edit_name = name.clone();
+        let row = div().id(("tb-opt", oid)).group("tb-opt").min_w_0().flex_none()
+            .h(px(if docked { v.touch_height(44.) } else if v.touch_grid() { v.touch_height(48.) } else { 32. })).mx(px(4.)).px(px(8.)).flex().items_center().gap(px(8.))
+            .rounded(px(crate::design::geo().menu_row_r)).cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
+            .child(div().flex_1().min_w_0().overflow_hidden().flex().child(if person { super::style::person(&name, o.color).into_any_element() } else { tag(&name, o.color).into_any_element() }))
+            .when(on && !managing, |d| d.child(icon("check", 16., crate::design::color::foreground())))
+            .when(managing, |d| d.child(icon("chevron-right", 14., Theme::text_caption())))
+            .when(!docked, |d| d.child(div().id(("tb-opt-more", oid)).flex_none().size(px(if v.touch_grid() { v.touch_height(44.) } else { 22. })).rounded(px(4.)).flex().items_center().justify_center()
+                .when(!v.touch_grid(), |d| d.invisible().group_hover("tb-opt", |s| s.visible())).hover(|s| s.bg(Theme::fill_hover_strong())).child(icon("ellipsis", 14., Theme::icon()))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| {
-                    cx.stop_propagation();
-                    if let Some((_, Popup::Select { editing, .. })) = v.popup.as_mut() { *editing = Some(oid); }
-                    v.aux.update(cx, |t, cx| { t.size = text_sm(); t.line_height = 20.; t.set_placeholder("", cx); t.set_text(&name, cx); t.select_all_text(cx); });
-                    window.focus(&v.aux.focus_handle(cx), cx);
-                    cx.notify();
-                })))
-            .on_click(cx.listener(move |v, _, window, cx| pick_option(v, rec, fid, oid, window, cx))));
+                    cx.stop_propagation(); open_option_editor(v, oid, &edit_name, window, cx);
+                }))))
+            .on_click(cx.listener(move |v, _, window, cx| {
+                if managing { open_option_editor(v, oid, &name, window, cx); } else { pick_option(v, rec, fid, oid, window, cx); }
+            }));
+        options = options.child(row);
     }
-    if !query.is_empty() && !exact {
+    let mut list = crate::design::scroll::make_room(div().id("tb-select-list").max_h(px(280.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-select-list")).child(options), "tb-select-list", crate::design::menu::PAD);
+    if !managing && !query.is_empty() && !exact {
         let name = v.aux.read(cx).text.trim().to_string();
         let slot = (f.opts.options.len() % 10) as u8;
-        list = list.child(list_row("tb-opt-new")
+        list = list.child(list_row("tb-opt-new").map(|row| v.panel_control(row))
             .child(icon("plus", 14., Theme::icon())).child(div().flex_none().text_color(Theme::text_caption()).child(crate::settings::label(if person { "添加人员" } else { "新建选项" })))
             .child(if person { super::style::person(&name, slot).into_any_element() } else { tag(&name, slot).into_any_element() })
             .on_click(cx.listener(move |v, _, window, cx| {
                 if let Some(id) = ensure_option(v, fid, &name, cx) { pick_option(v, rec, fid, id, window, cx); }
                 v.aux.update(cx, |t, cx| t.set_text("", cx));
             })));
+    } else if managing && no_matches {
+        list = list.child(div().px(px(12.)).py(px(10.)).text_color(Theme::text_caption()).child(crate::settings::tr("没有匹配的选项", "No matching options")));
     } else if f.opts.options.is_empty() {
         list = list.child(div().px(px(12.)).py(px(10.)).text_color(Theme::text_placeholder()).child(crate::settings::label(if person { "输入名字后回车添加" } else { "输入名称后回车新建选项" })));
     }
     shell
-        .child(div().px(px(8.)).pb(px(6.)).child(input_box("tb-opt-search").child(icon("search", 14., Theme::text_placeholder())).gap(px(6.)).child(div().flex_1().child(v.aux.clone()))))
+        .child(div().flex().items_center().gap(px(4.)).px(px(8.)).pb(px(4.))
+            .child(input_box("tb-opt-search").flex_1().min_w_0().when(v.touch_grid(), |d| d.h(px(v.touch_height(44.)))).child(icon("search", 14., Theme::text_placeholder())).gap(px(6.)).child(div().flex_1().min_w_0().child(v.aux.clone())))
+            .when(docked, |d| d.child(v.panel_button(ghost_btn("tb-opt-manage", if managing { "check" } else { "view-settings" },
+                if managing { crate::settings::tr("完成管理", "Done") } else { crate::settings::tr("管理", "Manage") })).relative().child(v.anchor("tb-opt-manage")).on_click(cx.listener(|v, _, window, cx| {
+                    if let Some((_, Popup::Select { managing, .. })) = v.popup.as_mut() {
+                        *managing = !*managing;
+                        let placeholder = if *managing { crate::settings::tr("查找选项", "Find option").to_owned() } else { crate::settings::label("查找或创建选项") };
+                        v.aux.update(cx, |t, cx| t.set_placeholder(placeholder, cx));
+                    }
+                    window.focus(&v.focus, cx); cx.notify();
+                })))))
         .child(list.child(crate::design::scroll::bar("tb-select-list", &crate::design::scroll::handle("tb-select-list"), 0.)))
         .into_any_element()
 }
 
 /// 日期's month calendar (weeks start on Monday): today ringed, the cell's day filled.
-pub(crate) fn date_popup(_v: &TableView, t: &Table, rec: RecId, fid: FieldId, year: i64, month: u32, cx: &Context<TableView>) -> AnyElement {
+pub(crate) fn date_popup(v: &TableView, t: &Table, rec: RecId, fid: FieldId, year: i64, month: u32, cx: &Context<TableView>) -> AnyElement {
     let cur = t.record(rec).and_then(|r| match r.get(fid) { Value::Date(d) => Some(*d), _ => None });
     let cur_day = cur.map(|d| { let (y, m, d, ..) = field::date_parts(d); (y, m, d) });
     let time = cur.map(|d| { let (.., h, mi) = field::date_parts(d); (h, mi) }).unwrap_or((0, 0));
     let (ty, tm, td, ..) = field::date_parts(field::today());
-    let nav = |id: &'static str, glyph: &'static str, by: i32| mini_btn(id, glyph)
+    let nav = |id: &'static str, glyph: &'static str, by: i32| mini_btn(id, glyph).when(v.touch_grid(), |b| v.panel_button(b))
         .on_click(cx.listener(move |v, _, _, cx| {
             if let Some((_, Popup::Date { year, month, .. })) = v.popup.as_mut() {
                 let m = *month as i32 - 1 + by;
@@ -198,18 +239,20 @@ pub(crate) fn date_popup(_v: &TableView, t: &Table, rec: RecId, fid: FieldId, ye
         v.edit(cx, |d| d.set_cells(tid, vec![(rec, fid, value)]));
         v.close_popup(window, cx);
     };
+    let day_size = if v.touch_grid() { v.calendar_day_size() } else { 32. };
     let first = crate::time::weekday(year, month, 1) as i64;
     let days = crate::time::days_in_month(year, month) as i64;
+    let day_column = |d: Div| d.h(px(day_size)).map(|d| if v.docked_picker() { d.flex_1().min_w_0() } else { d.w(px(day_size)) });
     let mut grid = div().px(px(12.)).flex().flex_col().gap(px(2.));
-    grid = grid.child(div().flex().children(["一", "二", "三", "四", "五", "六", "日"].into_iter().map(|w| div().size(px(32.)).flex().items_center().justify_center().text_size(px(12.)).text_color(Theme::text_placeholder()).child(w))));
+    grid = grid.child(div().flex().children(["一", "二", "三", "四", "五", "六", "日"].into_iter().map(|w| day_column(div()).flex().items_center().justify_center().text_size(px(12.)).text_color(Theme::text_placeholder()).child(w))));
     for week in 0..((first + days + 6) / 7) {
         let mut row = div().flex();
         for wd in 0..7 {
             let d = week * 7 + wd - first + 1;
-            if d < 1 || d > days { row = row.child(div().size(px(32.))); continue; }
+            if d < 1 || d > days { row = row.child(day_column(div())); continue; }
             let d = d as u32;
             let (today, on) = ((year, month, d) == (ty, tm, td), cur_day == Some((year, month, d)));
-            row = row.child(div().id(("tb-day", d as usize)).size(px(32.)).flex().items_center().justify_center().cursor_pointer()
+            row = row.child(day_column(div()).id(("tb-day", d as usize)).flex().items_center().justify_center().cursor_pointer()
                 .child(div().size(px(28.)).rounded_full().flex().items_center().justify_center()
                     .when(on, |x| x.bg(crate::design::color::primary()).text_color(crate::design::color::primary_foreground()))
                     .when(today && !on, |x| x.border_1().border_color(crate::design::color::foreground()).text_color(crate::design::color::foreground()))
@@ -219,7 +262,7 @@ pub(crate) fn date_popup(_v: &TableView, t: &Table, rec: RecId, fid: FieldId, ye
         }
         grid = grid.child(row);
     }
-    close_on_out(crate::design::Popover::new("tb-date").w(px(248.)).py(px(10.)), cx)
+    close_on_out(crate::design::Popover::new("tb-date").w(px(7. * day_size + 24.)).when(v.docked_picker(), |d| d.embedded().w_full()).py(px(10.)), v.docked_picker(), cx)
         .child(div().px(px(12.)).pb(px(6.)).flex().items_center()
             .child(div().flex_1().text_size(px(14.)).child(format!("{year}年{month}月")))
             .child(nav("tb-date-prev", "chevron-left", -1)).child(nav("tb-date-next", "chevron-right", 1)))
@@ -247,7 +290,7 @@ pub(crate) fn links_popup(v: &TableView, base: &Base, t: &Table, rec: RecId, fid
         shown += 1;
         if shown > 200 { break; }
         let (oid, on) = (o.id, linked.contains(&o.id));
-        list = list.child(list_row(("tb-link", oid as usize))
+        list = list.child(list_row(("tb-link", oid as usize)).map(|row| v.panel_control(row)).when(v.touch_grid(), |d| d.min_h(px(v.touch_height(48.))))
             .child(checkbox(on))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().when(title.is_empty(), |d| d.text_color(Theme::text_placeholder()))
                 .child(ui_text(if title.is_empty() { crate::settings::label("未命名记录") } else { title })))
@@ -263,56 +306,63 @@ pub(crate) fn links_popup(v: &TableView, base: &Base, t: &Table, rec: RecId, fid
             })));
     }
     if shown == 0 { list = list.child(div().px(px(12.)).py(px(10.)).text_color(Theme::text_placeholder()).child(crate::settings::label("没有记录"))); }
-    close_on_out(crate::design::Popover::new("tb-links").w(px(320.)).py(px(6.)), cx)
+    close_on_out(crate::design::Popover::new("tb-links").w(px(320.)).when(v.docked_picker(), |d| d.embedded().w_full()).py(px(6.)), v.docked_picker(), cx)
         .child(div().px(px(12.)).pb(px(6.)).text_size(px(12.)).text_color(Theme::text_caption()).child(format!("{}「{}」", crate::settings::label("关联到"), other.name)))
-        .child(div().px(px(8.)).pb(px(6.)).child(input_box("tb-link-search").child(icon("search", 14., Theme::text_placeholder())).gap(px(6.)).child(div().flex_1().child(v.aux.clone()))))
+        .child(div().px(px(8.)).pb(px(6.)).child(input_box("tb-link-search").when(v.touch_grid(), |d| d.h(px(v.touch_height(48.)))).child(icon("search", 14., Theme::text_placeholder())).gap(px(6.)).child(div().flex_1().child(v.aux.clone()))))
         .child(list.child(crate::design::scroll::bar("tb-links-list", &crate::design::scroll::handle("tb-links-list"), 0.)))
         .into_any_element()
 }
 
 /// 附件's list: each file (click opens it), remove, and 添加附件.
-pub(crate) fn files_popup(_v: &TableView, t: &Table, rec: RecId, fid: FieldId, cx: &Context<TableView>) -> AnyElement {
+pub(crate) fn files_popup(v: &TableView, t: &Table, rec: RecId, fid: FieldId, cx: &Context<TableView>) -> AnyElement {
     let Some(r) = t.record(rec) else { return div().into_any_element() };
     let files: Vec<Attachment> = match r.get(fid) { Value::Files(f) => f.clone(), _ => vec![] };
     let mut list = div().flex().flex_col();
     for (i, a) in files.iter().enumerate() {
         let path = a.path.clone();
-        list = list.child(div().id(("tb-file", i)).group("tb-file").h(px(34.)).mx(px(4.)).px(px(8.)).flex().items_center().gap(px(8.)).rounded(px(crate::design::geo().menu_row_r)).cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
-            .child(icon("paperclip", 14., Theme::icon()))
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(a.name.clone())))
-            .child(div().id(("tb-file-del", i)).size(px(22.)).rounded(px(4.)).flex().items_center().justify_center().invisible().group_hover("tb-file", |s| s.visible())
-                .hover(|s| s.bg(Theme::fill_hover_strong())).child(icon("x", 13., Theme::icon()))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| {
+        let removed_path = path.clone();
+        list = list.child(div().id(("tb-file", i)).group("tb-file").h(px(if v.touch_grid() { v.touch_height(48.) } else { 34. })).mx(px(4.)).px(px(8.)).flex().items_center().gap(px(8.)).rounded(px(crate::design::geo().menu_row_r)).cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
+            .child(icon("paperclip", 14. * v.touch_scale(), Theme::icon()))
+            .child(div().when(v.touch_grid(), |d| d.text_size(px(v.grid_font()))).flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(a.name.clone())))
+            .child(div().id(("tb-file-del", i)).size(px(22.)).rounded(px(4.)).flex().items_center().justify_center().when(v.touch_grid(), |d| d.size(px(v.touch_height(44.)))).when(!v.touch_grid(), |d| d.invisible().group_hover("tb-file", |s| s.visible()))
+                .hover(|s| s.bg(Theme::fill_hover_strong())).child(icon("x", 13. * v.touch_scale(), Theme::icon()))
+                .on_click(cx.listener(move |v, _, _, cx| {
                     cx.stop_propagation();
                     let tid = v.table;
                     v.edit(cx, |d| {
                         let Some(r) = d.base.table(tid).and_then(|t| t.record(rec)) else { return };
                         let mut fs = match r.get(fid) { Value::Files(f) => f.clone(), _ => vec![] };
-                        if i < fs.len() { fs.remove(i); }
+                        if let Some(index) = fs.iter().position(|file| file.path == removed_path) { fs.remove(index); }
                         d.set_cells(tid, vec![(rec, fid, Value::Files(fs))]);
                     });
                 })))
             .on_click(cx.listener(move |_, _, _, cx| {
-                let abs = crate::store::Store::active_dir().join(&path);
+                let Some(abs) = crate::store::export_path_in(&crate::store::Store::active_dir(), &path) else { return };
+                #[cfg(target_os = "ios")]
+                crate::editor::file::quick_look(&abs);
+                #[cfg(not(target_os = "ios"))]
                 cx.open_url(&format!("file://{}", abs.display()));
             })));
     }
-    close_on_out(crate::design::Popover::new("tb-files").w(px(300.)).py(px(6.)), cx)
+    close_on_out(crate::design::Popover::new("tb-files").w(px(300.)).when(v.docked_picker(), |d| d.embedded().w_full()).py(px(6.)), v.docked_picker(), cx)
         .when(files.is_empty(), |d| d.child(div().px(px(12.)).py(px(8.)).text_color(Theme::text_placeholder()).child(crate::settings::label("还没有附件"))))
         .child(list)
         .child(menu_rule())
-        .child(menu_item("tb-file-add", "plus", crate::settings::label("添加附件"), false).on_click(cx.listener(move |v, _, window, cx| add_files(v, rec, fid, window, cx))))
+        .child(menu_item("tb-file-add", "plus", crate::settings::label("添加附件"), false).map(|row| v.panel_control(row)).on_click(cx.listener(move |v, _, window, cx| add_files(v, rec, fid, window, cx))))
         .into_any_element()
 }
 
 /// Pick files and copy them into the library's assets, then append them to the cell.
-fn add_files(_v: &mut TableView, rec: RecId, fid: FieldId, window: &mut Window, cx: &mut Context<TableView>) {
+fn add_files(v: &mut TableView, rec: RecId, fid: FieldId, window: &mut Window, cx: &mut Context<TableView>) {
+    let tid = v.table;
     let picked = crate::devtools::take_pick();
     let prompt = picked.is_none().then(|| cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(crate::settings::text("添加").into()), #[cfg(not(target_os = "ios"))] extensions: None }));
     cx.spawn_in(window, async move |this, cx| {
         let paths = match prompt { Some(p) => p.await.ok().and_then(Result::ok).flatten(), None => picked };
         let Some(paths) = paths else { return };
         let _ = this.update(cx, |v, cx| {
+            let state = v.state.read(cx);
+            if state.read_only || state.doc.base.table(tid).is_none_or(|t| t.record(rec).is_none() || t.field(fid).is_none_or(|f| f.ty != FieldType::Attachment)) { return; }
             let root = crate::store::Store::active_dir();
             let mut added = vec![];
             for p in paths {
@@ -323,7 +373,6 @@ fn add_files(_v: &mut TableView, rec: RecId, fid: FieldId, window: &mut Window, 
                 added.push(Attachment { path: rel, name });
             }
             if added.is_empty() { return; }
-            let tid = v.table;
             v.edit(cx, |d| {
                 let Some(r) = d.base.table(tid).and_then(|t| t.record(rec)) else { return };
                 let mut fs = match r.get(fid) { Value::Files(f) => f.clone(), _ => vec![] };

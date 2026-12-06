@@ -22,6 +22,10 @@ mod fields;
 mod grid;
 mod keys;
 mod menus;
+mod touch_cell;
+mod touch_dock;
+mod touch_selection;
+use touch_selection::TouchMode;
 mod notes;
 mod panels;
 mod record;
@@ -67,6 +71,16 @@ impl BaseState {
     /// document transaction. No file is opened or scheduled for writing.
     pub fn product(base: Base, read_only: bool) -> Self {
         Self { doc: Doc::new(base), path: PathBuf::new(), error: None, stamp: None, save: None, read_only }
+    }
+
+    /// Product tables on iOS keep attachment bytes in the active document library.
+    /// Note links still need the location of a standalone file.
+    fn supports_file_cell(&self, ty: FieldType) -> bool {
+        match ty {
+            FieldType::Attachment => !self.path.as_os_str().is_empty() || cfg!(target_os = "ios") && crate::FEI_NOTES,
+            FieldType::Note => !self.path.as_os_str().is_empty(),
+            _ => true,
+        }
     }
 
     /// The state of the file at `path`, read now if no view has it open.
@@ -221,13 +235,14 @@ pub(crate) enum Popup {
     FieldMenu(FieldId),
     FieldForm(fields::FieldForm),
     CellMenu(RecId),
-    Select { rec: RecId, field: FieldId, editing: Option<OptId> },
+    Select { rec: RecId, field: FieldId, editing: Option<OptId>, managing: bool },
     Date { rec: RecId, field: FieldId, year: i64, month: u32 },
     Links { rec: RecId, field: FieldId },
     Files { rec: RecId, field: FieldId },
     /// 指向已有笔记: the library's documents, searched.
     NotePick { rec: RecId, field: FieldId },
     Panel(panels::Panel),
+    ViewTools,
     /// The 「…」 menu: export, copy as Markdown.
     More,
 }
@@ -263,6 +278,12 @@ pub(crate) enum Rename { Table(TableId), Field(FieldId) }
 pub(crate) struct SlideFx { pub rows: HashMap<RecId, crate::sidebar_drag::Spring<1>>, pub cols: HashMap<FieldId, crate::sidebar_drag::Spring<1>>, pub gap: Option<crate::sidebar_drag::Spring<1>>, pub last: Option<web_time::Instant> }
 
 pub struct TableView {
+    touch_layout: bool,
+    content_size: u8,
+    touch_mode: TouchMode,
+    dock: touch_dock::Dock,
+    cell_dock: Option<CellId>,
+    cell_tools: bool,
     #[cfg(target_os = "ios")]
     compact_width: f32,
     pub state: Entity<BaseState>,
@@ -282,7 +303,7 @@ pub struct TableView {
     /// Each shown record's place in `result.records`, and that place's row in `result.rows` (`usize::MAX`: folded away).
     pub(crate) order: Rc<HashMap<RecId, usize>>,
     pub(crate) row_of: Rc<Vec<usize>>,
-    result_key: (u64, TableId, ViewId, i64, u64),
+    result_key: (u64, TableId, ViewId, i64, u64, u8),
     pub(crate) sel: Option<Sel>,
     pub(crate) rows_sel: HashSet<RecId>,
     /// Selected columns (header clicks; ⇧ extends, ⌘ adds or takes away), in the order picked.
@@ -347,6 +368,8 @@ impl TableView {
         let mut subs = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.subscribe_in(&input, window, |v, _, ev: &TextFieldEvent, window, cx| match ev {
+                TextFieldEvent::Submit if v.cell_dock.is_some() => v.leave_cell(true, window, cx),
+                TextFieldEvent::Cancel if v.cell_dock.is_some() => v.leave_cell(false, window, cx),
                 TextFieldEvent::Submit => { v.commit_edit(true, window, cx); v.step(1, 0, false, window, cx); }
                 TextFieldEvent::Tab => { v.commit_edit(true, window, cx); v.step(0, 1, false, window, cx); }
                 TextFieldEvent::ShiftTab => { v.commit_edit(true, window, cx); v.step(0, -1, false, window, cx); }
@@ -379,13 +402,31 @@ impl TableView {
         TableView {
             #[cfg(target_os = "ios")]
             compact_width: 0.,
+            content_size: if cfg!(target_os = "ios") && crate::FEI_NOTES { crate::settings::prefs().table_content_size.min(2) } else { 0 },
+            cell_dock: None, cell_tools: false, touch_mode: TouchMode::Browse, dock: Default::default(),
+            touch_layout: cfg!(target_os = "ios") && crate::FEI_NOTES && !crate::settings::prefs().table_keyboard_layout,
             state, focus: cx.focus_handle(), table, view, full, standalone, height: shown.height,
-            result: Default::default(), tops: Default::default(), order: Default::default(), row_of: Default::default(), result_key: (u64::MAX, 0, 0, 0, 0),
+            result: Default::default(), tops: Default::default(), order: Default::default(), row_of: Default::default(), result_key: (u64::MAX, 0, 0, 0, 0, 0),
             sel: None, rows_sel: HashSet::new(), col_sel: vec![], editing: None, input, aux, scroll: point(0., 0.),
             body: Rc::new(Cell::new(Bounds::default())), lanes: Cell::new((0., 0.)), drag: None, popup: None, dropdown: None, rename: None,
             expanded: None, record: Default::default(), notes: Default::default(), find: None, find_input,
             grip_hover: None, slide: Default::default(), fit_lines: HashMap::new(), anchors: Default::default(), popup_corner: None, bar_fades: Default::default(), _refresh: refresh, _subs: subs,
         }
+    }
+
+    fn touch_grid(&self) -> bool { self.touch_layout && self.full }
+
+    fn grid_row_height(&self, height: RowHeight) -> f32 {
+        row_px(height) + [0., 12., 20.][self.content_size as usize]
+    }
+
+    fn grid_font(&self) -> f32 { [text_sm(), 17., 20.][self.content_size as usize] }
+
+    fn focus_search(&self, input: &Entity<TextField>, window: &mut Window, cx: &mut Context<Self>) {
+        input.update(cx, |t, _| t.size = self.grid_font());
+        window.focus(&input.focus_handle(cx), cx);
+        #[cfg(target_os = "ios")]
+        if self.touch_grid() { gpui_mobile::show_keyboard(); }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) { window.focus(&self.focus, cx); }
@@ -425,15 +466,19 @@ impl TableView {
         // 适应内容: the rows are laid out again when a column's width changes too (as saved: not while dragged)
         let fit = v.opts.row_height == RowHeight::Fit;
         let widths = if fit { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); for f in t.visible_fields(v) { f.id.hash(&mut h); t.width(v, f.id).to_bits().hash(&mut h); } h.finish() | 1 } else { 0 };
-        let key = (st.doc.rev, self.table, self.view, today, widths);
+        let key = (st.doc.rev, self.table, self.view, today, widths, self.content_size);
         if key != self.result_key {
             let result = query::run(base, t, v);
             let mut tops = Vec::with_capacity(result.rows.len() + 1);
-            let (mut y, h) = (0., row_px(v.opts.row_height));
-            let fitted = fit.then(|| grid::fit_heights(&mut self.fit_lines, base, t, v, &result, cx));
+            let (mut y, h) = (0., self.grid_row_height(v.opts.row_height));
+            let font = self.grid_font();
+            let fitted = fit.then(|| {
+                let cols = self.cols(t, v);
+                grid::fit_heights(&mut self.fit_lines, base, t, v, &result, &cols, font, h, cx)
+            });
             for (ri, r) in result.rows.iter().enumerate() {
                 tops.push(y);
-                y += match r { query::Row::Group(_) => group_h(), query::Row::Record(_) => fitted.as_ref().map_or(h, |f| f[ri]) };
+                y += match r { query::Row::Group(_) => self.group_height(), query::Row::Record(_) => fitted.as_ref().map_or(h, |f| f[ri]) };
             }
             tops.push(y);
             let order: HashMap<RecId, usize> = result.records.iter().enumerate().map(|(p, i)| (t.records[*i].id, p)).collect();
@@ -458,6 +503,7 @@ impl TableView {
     pub(crate) fn sync_now(&mut self, cx: &mut Context<Self>) { self.sync(cx); }
 
     pub(crate) fn clear_selection(&mut self) {
+        self.touch_mode = TouchMode::Browse;
         self.sel = None;
         self.rows_sel.clear();
         self.col_sel.clear();
@@ -492,6 +538,8 @@ impl TableView {
     }
 
     pub(crate) fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "ios")]
+        if self.touch_grid() && (self.aux.read(cx).is_focused(window) || matches!(self.popup.as_ref(), Some((_, Popup::Panel(panel))) if panel.search_focused(window, cx))) { gpui_mobile::hide_keyboard(); }
         panels::closing(self, cx);
         if self.popup.take().is_some() || self.dropdown.take().is_some() {
             if !self.input.read(cx).is_focused(window) { window.focus(&self.focus, cx); }
@@ -583,13 +631,17 @@ impl TableView {
     }
 
     pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_edit(true, window, cx);
+        self.close_popup(window, cx);
         if self.find.is_none() { self.find = Some(Find { hits: vec![], at: 0 }); }
         self.find_input.update(cx, |t, cx| t.select_all_text(cx));
-        window.focus(&self.find_input.focus_handle(cx), cx);
+        self.focus_search(&self.find_input, window, cx);
         self.run_find(cx);
     }
 
     pub(crate) fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "ios")]
+        if self.touch_grid() { gpui_mobile::hide_keyboard(); }
         self.find = None;
         window.focus(&self.focus, cx);
         cx.notify();
@@ -665,7 +717,7 @@ impl TableView {
         let state = self.state.clone();
         if let Some(t) = state.read(cx).doc.base.table(tid) && let Some(view) = t.view(self.view) {
             let cols = self.cols(t, view);
-            self.clamp_scroll(&cols, row_px(view.opts.row_height));
+            self.clamp_scroll(&cols, self.grid_row_height(view.opts.row_height));
         }
         self.begin_rename(Rename::Field(fid), window, cx);
     }
@@ -692,14 +744,21 @@ impl TableView {
 
 impl Render for TableView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.anchors.borrow_mut().clear();
+        crate::design::menu::set_viewport(window);
         let compact = cfg!(target_os = "ios") && self.full && window.viewport_size().width < px(650.);
         #[cfg(target_os = "ios")]
-        { self.compact_width = if compact { window.viewport_size().width.into() } else { 0. }; }
+        { let width = if compact { window.viewport_size().width.into() } else { 0. };
+          if self.compact_width != width { self.compact_width = width; self.result_key.0 = u64::MAX; } }
         self.sync(cx);
         let state = self.state.clone();
         let st = state.read(cx);
+        if !self.touch_grid() || self.expanded.is_some() || self.cell_dock != self.sel.map(|s| s.head) {
+            self.cell_dock = None;
+            self.cell_tools = false;
+        }
         let root = div().id("table-view").key_context("Table").track_focus(&self.focus).relative().w_full().when(self.full, |d| d.h_full()).flex().flex_col()
-            .bg(Theme::bg_body()).font_family(crate::theme::DOC_UI_FONT).text_size(px(text_sm())).text_color(Theme::text())
+            .bg(Theme::bg_body()).font_family(crate::theme::DOC_UI_FONT).text_size(px(self.grid_font())).text_color(Theme::text())
             .when(!st.read_only, |d| d.on_key_down(cx.listener(keys::key_down)))
             // a selected cell takes typed text (keys.rs, EntityInputHandler)
             .when(!st.read_only && self.sel.is_some() && self.editing.is_none() && self.focus.is_focused(window), |d| {
@@ -728,17 +787,34 @@ impl Render for TableView {
             let rows = self.tops.last().copied().unwrap_or(0.) + add_row_h();
             self.scroll.y = self.scroll.y.min((rows - rows.min(INLINE_MAX_ROWS_H)).max(0.));
         }
+        if !self.touch_grid() || self.expanded.is_some() || match self.touch_mode {
+            TouchMode::Range => self.sel_rect(&self.cols(t, v)).is_none(),
+            TouchMode::Column(fid) => self.cols(t, v).index(fid).is_none() || st.read_only,
+            _ => false,
+        } { self.touch_mode = TouchMode::Browse; }
+        if self.touch_mode == TouchMode::Rows { self.rows_sel.retain(|id| self.order.contains_key(id)); }
         // one view, a 表格 (a file's old 看板 or other kinds show as one too)
         let main = grid::render(self, base, t, v, window, cx);
         let side = self.expanded.and_then(|r| t.record(r)).map(|r| record::render(self, base, t, v, r, window, cx));
         let body = div().relative().flex_1().min_h_0().flex()
-            .child(div().relative().flex_1().min_w_0().h_full().flex().flex_col().child(main).children(menus::find_bar(self, cx)).children(menus::selection_bar(self, t, cx)))
+            .child(div().relative().flex_1().min_w_0().h_full().flex().flex_col().child(main).when(!self.touch_grid(), |d| d.children(menus::find_bar(self, cx))).children(menus::selection_bar(self, t, cx)))
             .children(side.map(|panel| if compact { div().absolute().inset_0().occlude().child(panel).into_any_element() } else { panel }))
             .children(notes::ask(self, window, cx));
         // In a page, as 飞书 docx embeds a base: one quiet header line (the table's
         // name; its tools only while the pointer is over the table), no frame
         // around the block, and as tall as its rows. Full pane: the whole chrome.
-        let root = if self.full {
+        let root = if self.full && self.touch_layout {
+            if let Some(find) = menus::find_bar(self, cx) { root.child(body).child(find) }
+            else if self.expanded.is_some() { root.child(body) }
+            else {
+                let (panel, commands) = if let Some(commands) = touch_selection::render(self, t, v, cx) { (None, commands) }
+                    else if let Some((panel, commands)) = touch_cell::render(self, base, t, window, cx) { (Some(panel), commands) }
+                    else { (None, menus::bar(self, t, v, compact, cx)) };
+                root.child(body).children(panel)
+                    .child(div().flex_none().h(px(if self.dock.reserves_space() { self.touch_height(48.) + 12. } else { 0. })))
+                    .child(touch_dock::render(self, commands, window, cx))
+            }
+        } else if self.full {
             // a sheet of its own under the page's header: squircle corners and a 0.5pt hairline
             // (as Home's cards), set in from the pane's edges by the header's own margin round
             // its buttons (8pt): below them on top, so the sheet starts at the header's foot
@@ -759,8 +835,9 @@ impl Render for TableView {
                 .child(menus::inline_header(self, t, v, cx))
                 .child(body)
         };
-        root
-            .children(menus::popup(self, base, t, v, window, cx))
+        // A tap outside a touch popover dismisses it without also editing the cell underneath.
+        root.when(self.touch_grid() && self.popup.is_some() && !self.docked_picker(), |d| d.child(div().absolute().inset_0().occlude()))
+            .when(!self.docked_picker(), |d| d.children(menus::popup(self, base, t, v, window, cx)))
             .children(menus::dropdown(self, cx))
             .into_any_element()
     }

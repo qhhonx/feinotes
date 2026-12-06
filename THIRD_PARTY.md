@@ -853,6 +853,8 @@ clipboard, URL-opening, software-Return and asynchronous gallery adaptations are
 staged sources. Touch selection uses GPUI gesture events and the existing Fei
 Notes Core; UIKit supplies the system edit menu.
 
+`assets/icons/paste.svg` is original Fei Notes artwork (MIT) for the paste action.
+
 `notes-todo-check.svg` in both icon directories is original Fei Notes artwork (MIT), drawn for the Notes circular task control.
 
 `clip-inbox.svg` and `clip-inbox-open.svg` combine Quiet.md folder outlines with original Fei Notes scissors artwork, under MIT.

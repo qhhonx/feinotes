@@ -87,6 +87,17 @@ impl R<'_> {
 use gpui::prelude::FluentBuilder;
 
 impl Editor {
+    #[cfg(all(target_os = "ios", feature = "mobile-qa"))]
+    pub(crate) fn mobile_table_viewport_probe(&self, cx: &App) -> Option<serde_json::Value> {
+        let tables = &self.datatables;
+        let table = tables.database.as_ref().or_else(|| tables.open.and_then(|id| tables.views.get(&id)))?.0.read(cx);
+        let controls: std::collections::BTreeMap<_,_> = table.anchors.borrow().iter().map(|(id,b)| (id.to_string(),
+            [f32::from(b.center().x), f32::from(b.center().y), f32::from(b.size.width), f32::from(b.size.height)])).collect();
+        let grid = table.state.read(cx).doc.base.table(table.table)?;
+        let value = table.sel.and_then(|s| grid.record(s.head.0).map(|r| r.get(s.head.1)));
+        Some(serde_json::json!({"tableControls":controls,"selectedValue":value}))
+    }
+
     pub(crate) fn database_writable(&self) -> bool {
         self.personal_database && !self.database_locked && !self.database_reading && !self.preview
     }

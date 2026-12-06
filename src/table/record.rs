@@ -101,7 +101,7 @@ pub(super) fn finish_text(v: &mut TableView, save: bool, cx: &mut Context<TableV
 fn activate(v: &mut TableView, cell: CellId, at: Point<Pixels>, window: &mut Window, cx: &mut Context<TableView>) {
     commit(v, true, window, cx);
     let Some(ty) = v.state.read(cx).doc.base.table(v.table).and_then(|t| t.field(cell.1)).map(|f| f.ty) else { return };
-    if ty.computed() || (v.state.read(cx).path.as_os_str().is_empty() && matches!(ty, FieldType::Attachment | FieldType::Note)) { return; }
+    if ty.computed() || !v.state.read(cx).supports_file_cell(ty) { return; }
     let under = point(at.x - px(16.), at.y + px(16.));
     match ty {
         FieldType::Checkbox => v.toggle_check(cell, cx),

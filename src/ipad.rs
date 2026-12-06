@@ -89,7 +89,40 @@ fn open_editor(cx: &mut App) -> anyhow::Result<()> {
     #[cfg(feature = "mobile-qa")]
     if let Ok(title) = std::env::var("FEI_MOBILE_QA_READING_LIST")
         && !store.list().iter().any(|entry| entry.title == title) {
-        store.create_table_in(&title, &crate::table::document::reading_list()?, None)?;
+        if std::env::var_os("FEI_MOBILE_QA_RESET_TABLE_LAYOUT").is_some() {
+            let mut prefs = crate::settings::prefs();
+            prefs.table_keyboard_layout = false;
+            prefs.table_content_size = 1;
+            prefs.table_dock_center = None;
+            prefs.table_dock_folded = false;
+            crate::settings::save(&prefs)?;
+        }
+        let mut sample = crate::table::document::reading_list()?;
+        if let Ok(field) = std::env::var("FEI_MOBILE_QA_TABLE_FIELD") {
+            let t = &mut sample.tables[0];
+            if let Some(id) = t.field_named(&field).map(|f| f.id) { t.views[0].opts.order = vec![t.fields[0].id, id]; }
+        }
+        if std::env::var_os("FEI_MOBILE_QA_GROUP_ATTACHMENT").is_some() {
+            use crate::table::{Attachment, SortBy, Value};
+            let t = &mut sample.tables[0];
+            t.records.truncate(3);
+            let file = t.field_named("附件").unwrap().id;
+            let status = t.field_named("状态").unwrap().id;
+            let path = crate::store::Store::assets_in(store.root()).join("touch-qa.txt");
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(&path, b"Touch attachment preview")?;
+            if let Some(home) = std::env::var_os("HOME") {
+                let documents = std::path::PathBuf::from(home).join("Documents");
+                std::fs::create_dir_all(&documents)?;
+                std::fs::write(documents.join("TouchImportQA.txt"), b"Imported from the system picker")?;
+            }
+            t.records[0].cells.insert(file, Value::Files(vec![Attachment {
+                path: path.strip_prefix(store.root())?.to_string_lossy().into_owned(), name: "touch-qa.txt".into()
+            }]));
+            t.views[0].opts.order = vec![t.fields[0].id, file, status];
+            t.views[0].opts.groups = vec![SortBy { field: status, desc: false }];
+        }
+        store.create_table_in(&title, &sample, None)?;
     }
     #[cfg(feature = "mobile-qa")]
     if let Ok(path) = std::env::var("FEI_MOBILE_QA_FIXTURES") {
@@ -828,7 +861,7 @@ pub unsafe extern "C" fn fei_ios_qa_viewport(out: *mut u8, capacity: usize) -> u
             let Some(root) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) else { return 0; };
             root.update(cx, |workspace, _, cx| {
                 let Some(editor) = workspace.editor.as_ref().map(|ed| ed.read(cx)) else { return 0; };
-                let probe = editor.mobile_board_viewport_probe(cx).unwrap_or_else(|| editor.mobile_document_viewport_probe());
+                let probe = editor.mobile_table_viewport_probe(cx).or_else(|| editor.mobile_board_viewport_probe(cx)).unwrap_or_else(|| editor.mobile_document_viewport_probe());
                 let Ok(bytes) = serde_json::to_vec(&probe) else { return 0; };
                 if bytes.len() > capacity { return 0; }
                 unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()); }

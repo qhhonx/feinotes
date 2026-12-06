@@ -42,11 +42,26 @@ pub(crate) fn value_view(base: &Base, f: &Field, v: &Value, wrap: bool) -> AnyEl
     }
 }
 
+pub(super) fn rating_star(on: bool, size: f32) -> Div {
+    div().text_size(px(size)).line_height(px(size + 2.)).text_color(if on { star() } else { Theme::text_caption() })
+        .child(if on { "★" } else { "☆" })
+}
+
 /// A grid cell's content: `value_view`, with the checkbox and the stars taking clicks.
 pub(crate) fn content(v: &TableView, base: &Base, _t: &Table, f: &Field, r: &Record, row_h: f32, cx: &Context<TableView>) -> AnyElement {
     let val = r.get(f.id);
     let cell: CellId = (r.id, f.id);
+    let direct = v.touch_grid() && v.touch_mode == TouchMode::Browse && (v.popup.is_none() || v.docked_picker());
     match f.ty {
+        FieldType::Checkbox if v.touch_grid() => div().w_full().flex().justify_center()
+            .child(div().id(("tb-touch-check", (cell.0 as usize) << 12 | cell.1 as usize)).size(px(v.touch_height(44.))).flex().items_center().justify_center()
+                .when(cfg!(feature = "mobile-qa") && v.order.get(&r.id) == Some(&0), |d| d.relative().child(v.anchor("qa-grid-check")))
+                .child(checkbox(matches!(val, Value::Bool(true))))
+                .when(direct, |d| d.on_click(cx.listener(move |v, _, window, cx| {
+                    cx.stop_propagation();
+                    v.open_touch_cell(cell, window, cx);
+                    v.toggle_check(cell, cx);
+                })))).into_any_element(),
         FieldType::Checkbox => div().w_full().flex().justify_center().child(div().id(("tb-chk", r.id as usize)).cursor_pointer().p(px(4.)).child(checkbox(matches!(val, Value::Bool(true))))
             .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| {
                 cx.stop_propagation();
@@ -54,15 +69,18 @@ pub(crate) fn content(v: &TableView, base: &Base, _t: &Table, f: &Field, r: &Rec
                 v.sel = Some(Sel { anchor: cell, head: cell });
                 v.toggle_check(cell, cx);
             }))).into_any_element(),
+        FieldType::Rating if v.touch_grid() && !direct => value_view(base, f, val, false),
         FieldType::Rating => {
             let n = val.as_number().unwrap_or(0.);
-            div().group("tb-stars").flex().items_center().gap(px(2.)).children((1..=f.stars()).map(|s| {
+            div().group("tb-stars").flex().items_center().when(!direct, |d| d.gap(px(2.))).children((1..=f.stars()).map(|s| {
                 let on = (s as f64) <= n;
-                div().id(("tb-star", (r.id as usize) << 4 | s as usize)).cursor_pointer().when(!on, |d| d.invisible().group_hover("tb-row", |s| s.visible()))
-                    .child(icon("star", 15., if on { star() } else { crate::design::color::border() }))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| {
+                div().id(("tb-star", (r.id as usize) << 4 | s as usize)).cursor_pointer().when(!on && !v.touch_grid(), |d| d.invisible().group_hover("tb-row", |s| s.visible()))
+                    .when(direct, |d| d.flex_1().min_w_0().max_w(px(26. * v.touch_scale())).h(px(v.touch_height(44.))).flex().justify_center().items_center())
+                    .when(cfg!(feature = "mobile-qa") && direct && v.order.get(&r.id) == Some(&0), |d| d.relative().child(v.anchor(format!("qa-grid-star-{s}"))))
+                    .child(if direct { rating_star(on, 18. * v.touch_scale()).into_any_element() } else { icon("star", 15., if on { star() } else { crate::design::color::border() }).into_any_element() })
+                    .on_click(cx.listener(move |v, _, window, cx| {
                         cx.stop_propagation();
-                        v.commit_edit(true, window, cx);
+                        if direct { v.open_touch_cell(cell, window, cx); } else { v.commit_edit(true, window, cx); }
                         v.sel = Some(Sel { anchor: cell, head: cell });
                         let tid = v.table;
                         // the same star again clears it
@@ -71,6 +89,6 @@ pub(crate) fn content(v: &TableView, base: &Base, _t: &Table, f: &Field, r: &Rec
             })).into_any_element()
         }
         FieldType::Note => match val { Value::Text(href) => notes::cell_view(v, href), _ => div().into_any_element() },
-        _ => value_view(base, f, val, row_h > one_line_h()),
+        _ => value_view(base, f, val, row_h > v.grid_row_height(RowHeight::Medium)),
     }
 }

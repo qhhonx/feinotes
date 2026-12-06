@@ -1220,6 +1220,7 @@ impl Document {
     pub fn map_sources(&mut self, mut f: impl FnMut(&str) -> Option<String>) {
         fn walk(blocks: &mut [Block], f: &mut dyn FnMut(&str) -> Option<String>) {
             for b in blocks {
+                if let Some(kind) = crate::table::document::map_file_sources(&b.kind, f) { b.kind = kind; }
                 match &mut b.kind {
                     BlockKind::DataTable(t) if crate::table::asset_reference(&t.src) => if let Some(new) = f(&t.src) { t.src = new },
                     BlockKind::Image { src, .. } => if let Some(new) = f(src) { *src = new },
@@ -1252,6 +1253,7 @@ impl Document {
     pub fn asset_sources(&self) -> Vec<String> {
         let mut out = vec![];
         self.for_each_block(|b| {
+            crate::table::document::map_file_sources(&b.kind, &mut |path| { out.push(path.to_owned()); None });
             match &b.kind {
                 BlockKind::DataTable(t) if crate::table::asset_reference(&t.src) => out.push(t.src.clone()),
                 BlockKind::Board(board) => out.extend(board.files.values().filter_map(|f| f.path.clone())),

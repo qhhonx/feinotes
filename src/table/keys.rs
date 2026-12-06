@@ -19,6 +19,7 @@ pub(crate) fn key_down(v: &mut TableView, ev: &KeyDownEvent, window: &mut Window
         "z" if cmd => v.undo(cx),
         "y" if cmd => v.redo(cx),
         "f" if cmd => v.open_find(window, cx),
+        "escape" if v.cell_dock.is_some() => v.leave_cell(false, window, cx),
         "escape" if v.popup.is_some() || v.dropdown.is_some() => v.close_popup(window, cx),
         "escape" if v.find.is_some() => v.close_find(window, cx),
         "escape" if v.expanded.is_some() => { notes::close(v, cx); v.expanded = None; cx.notify(); }
@@ -151,7 +152,7 @@ pub(crate) fn paste(v: &mut TableView, cx: &mut Context<TableView>) {
     let state = v.state.read(cx);
     if state.path.as_os_str().is_empty() {
         let width = plan.2.iter().map(Vec::len).max().unwrap_or(0);
-        if plan.1.iter().take(width).any(|id| state.doc.base.table(tid).and_then(|t| t.field(*id)).is_some_and(|f| matches!(f.ty, FieldType::Attachment | FieldType::Note))) { return; }
+        if plan.1.iter().take(width).any(|id| state.doc.base.table(tid).and_then(|t| t.field(*id)).is_some_and(|f| !state.supports_file_cell(f.ty))) { return; }
     }
     v.edit(cx, |d| d.paste(tid, &plan.0, &plan.1, &plan.2));
 }

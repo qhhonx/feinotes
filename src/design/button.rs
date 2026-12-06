@@ -32,6 +32,8 @@ pub enum ButtonVariant {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ButtonSize {
+    /// Finger-sized action with a larger glyph.
+    Touch,
     /// h-9: dialogs and forms.
     Default,
     /// h-8: panels.
@@ -45,16 +47,16 @@ pub enum ButtonSize {
 }
 
 impl ButtonSize {
-    fn h(self) -> f32 { let g = geo(); match self { ButtonSize::Default => g.button_h, ButtonSize::Sm => g.button_sm_h, ButtonSize::Tool => g.tool_h, ButtonSize::Xs => 24., ButtonSize::Lg => 40. } }
+    fn h(self) -> f32 { let g = geo(); match self { ButtonSize::Default => g.button_h, ButtonSize::Sm => g.button_sm_h, ButtonSize::Tool => g.tool_h, ButtonSize::Xs => 24., ButtonSize::Lg => 40., ButtonSize::Touch => 48. } }
     /// `[&_svg]:size-4`, `size-3` at xs beside a label. An icon-only xs button keeps the 16pt glyph
     /// (maintainer 2026-11-24: shadcn's 12 read thin and small where the app had 15–16).
-    fn icon(self, square: bool) -> f32 { match self { ButtonSize::Xs if !square => 12., _ => 16. } }
+    fn icon(self, square: bool) -> f32 { match self { ButtonSize::Touch => 21., ButtonSize::Xs if !square => 12., _ => 16. } }
     /// px-2.5, px-2 at xs.
-    fn px(self) -> f32 { match self { ButtonSize::Default | ButtonSize::Sm | ButtonSize::Lg => geo().button_px, ButtonSize::Tool | ButtonSize::Xs => 8. } }
+    fn px(self) -> f32 { match self { ButtonSize::Default | ButtonSize::Sm | ButtonSize::Lg | ButtonSize::Touch => geo().button_px, ButtonSize::Tool | ButtonSize::Xs => 8. } }
     /// The side a glyph is on (`has-data-[icon=inline-start]`): pl-2, pl-1.5 at sm and xs.
-    fn px_icon(self) -> f32 { match self { ButtonSize::Default | ButtonSize::Lg => 8., _ => 6. } }
+    fn px_icon(self) -> f32 { match self { ButtonSize::Default | ButtonSize::Lg | ButtonSize::Touch => 8., _ => 6. } }
     /// gap-1.5, gap-1 at sm and xs.
-    fn gap(self) -> f32 { match self { ButtonSize::Default | ButtonSize::Lg => 6., _ => 4. } }
+    fn gap(self) -> f32 { match self { ButtonSize::Default | ButtonSize::Lg | ButtonSize::Touch => 6., _ => 4. } }
 }
 
 #[derive(IntoElement)]
@@ -62,6 +64,7 @@ pub struct Button {
     base: Stateful<Div>,
     variant: ButtonVariant,
     size: ButtonSize,
+    scale: f32,
     icon: Option<SharedString>,
     icon_size: Option<f32>,
     editor: bool,
@@ -77,7 +80,7 @@ element!(Button, parent);
 
 impl Button {
     pub fn new(id: impl Into<ElementId>, variant: ButtonVariant) -> Self {
-        Button { base: div().id(id), variant, size: ButtonSize::Default, icon: None, icon_size: None, editor: false, icon_end: None, label: None, selected: false, disabled: false, on_wash: false, still: false, accent: None }
+        Button { base: div().id(id), variant, size: ButtonSize::Default, scale: 1., icon: None, icon_size: None, editor: false, icon_end: None, label: None, selected: false, disabled: false, on_wash: false, still: false, accent: None }
     }
     pub fn primary(id: impl Into<ElementId>) -> Self { Self::new(id, ButtonVariant::Primary) }
     pub fn outline(id: impl Into<ElementId>) -> Self { Self::new(id, ButtonVariant::Outline) }
@@ -92,6 +95,8 @@ impl Button {
     pub fn link(id: impl Into<ElementId>) -> Self { Self::new(id, ButtonVariant::Link) }
 
     pub fn sized(mut self, s: ButtonSize) -> Self { self.size = s; self }
+    /// Scales the glyph, label, padding and hit area together.
+    pub fn scaled(mut self, scale: f32) -> Self { self.scale = scale; self }
     /// Another look for a button built elsewhere (a shared ⋯ button floating on a tile).
     pub fn variant(mut self, v: ButtonVariant) -> Self { self.variant = v; self }
     pub fn label(mut self, s: impl Into<SharedString>) -> Self { self.label = Some(s.into()); self }
@@ -138,15 +143,18 @@ impl RenderOnce for Button {
         // `rounded-md`; `rounded-[min(var(--radius-md),8px)]` at xs and `…10px` at sm: 8 either way at R = 10
         let r = g.button_r.min(if sz == ButtonSize::Xs { 8. } else { 10. });
         let (icon_l, icon_r, label_s, disabled, selected, editor) = (self.icon, self.icon_end, self.label, self.disabled, self.selected, self.editor);
-        let icon_size = self.icon_size.unwrap_or_else(|| sz.icon(square));
         let still = self.still;
+        let scale = self.scale;
+        let side = px(sz.h() * scale);
+        let glyph = self.icon_size.unwrap_or_else(|| sz.icon(square)) * scale;
+        let text = if sz == ButtonSize::Xs { g.text_xs } else { g.text };
         // a ghost's fills: `muted` (`muted/50` under the pointer in the dark); on a raised surface in the dark, a step up
         let (ghost_hover, ghost_on) = if self.on_wash { (color::background(), color::background()) } else { super::toolbar::ghost_fills(false) };
         under(self.base, |d| {
-            let d = d.flex_none().h(px(sz.h())).flex().items_center().justify_center().gap(px(sz.gap())).rounded(px(r))
-                .text_size(px(if sz == ButtonSize::Xs { g.text_xs } else { g.text })).text_color(fg).whitespace_nowrap()
-                .when(square, |d| d.w(px(sz.h())))
-                .when(!square, |d| d.pl(px(if icon_l.is_some() { sz.px_icon() } else { sz.px() })).pr(px(if icon_r.is_some() { sz.px_icon() } else { sz.px() })))
+            let d = d.flex_none().h(side).flex().items_center().justify_center().gap(px(sz.gap() * scale)).rounded(px(r))
+                .text_size(px(text * scale)).text_color(fg).whitespace_nowrap()
+                .when(square, |d| d.w(side))
+                .when(!square, |d| d.pl(px(scale * if icon_l.is_some() { sz.px_icon() } else { sz.px() })).pr(px(scale * if icon_r.is_some() { sz.px_icon() } else { sz.px() })))
                 .when(!disabled, |d| d.cursor_pointer()).when(disabled, |d| d.opacity(0.5));
             let d = match v {
                 ButtonVariant::Primary => {
@@ -179,9 +187,9 @@ impl RenderOnce for Button {
             };
             // `active:translate-y-px`, not on a menu's trigger (`aria-haspopup`): those come `selected` while open
             let d = d.when(!disabled && !selected && !placed, |d| d.relative().active(|s| s.top(px(1.))));
-            d.when_some(icon_l, |d, n| d.child(if editor { crate::editor_ui::icon(&n, icon_size, fg) } else { icon(&n, icon_size, fg) }))
+            d.when_some(icon_l, |d, n| d.child(if editor { crate::editor_ui::icon(&n, glyph, fg) } else { icon(&n, glyph, fg) }))
                 .when_some(label_s, |d, s| d.child(label(s)))
-                .when_some(icon_r, |d, n| d.child(icon(&n, icon_size, fg)))
+                .when_some(icon_r, |d, n| d.child(icon(&n, glyph, fg)))
         })
     }
 }

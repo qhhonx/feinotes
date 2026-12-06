@@ -34,7 +34,7 @@ impl TableView {
             #[cfg(target_os = "ios")]
             if self.compact_width > 0. && !v.opts.widths.contains_key(id) {
                 // Keep neighbours visible without writing a device-specific column width to the view.
-                return width.min(((self.compact_width - GUTTER_W) / 2.85).clamp(96., 148.));
+                return width.min(((self.compact_width - GUTTER_W) / 2.4 * self.grid_font() / 17.).clamp(96., 190.));
             }
             width
         }).collect();
@@ -88,7 +88,7 @@ impl TableView {
         let Some(t) = st.doc.base.table(self.table) else { return };
         let Some(v) = t.view(self.view) else { return };
         let cols = self.cols(t, v);
-        let row_h = row_px(v.opts.row_height);
+        let row_h = self.grid_row_height(v.opts.row_height);
         let s = self.view_size();
         if let Some(row) = self.order.get(&cell.0).and_then(|p| self.row_of.get(*p)).filter(|r| **r != usize::MAX) {
             let (top, h) = (self.tops[*row], self.row_h_at(*row));
@@ -184,8 +184,8 @@ impl TableView {
             (f.ty, editors::edit_text(f, r.get(f.id)))
         };
         self.sel = Some(Sel { anchor: cell, head: cell });
-        if ty.computed() || (self.state.read(cx).path.as_os_str().is_empty() && matches!(ty, FieldType::Attachment | FieldType::Note)) { return; }
-        let under = self.cell_origin(cell, cx).map(|(p, _, h)| point(p.x, p.y + px(h + 2.)));
+        if ty.computed() || !self.state.read(cx).supports_file_cell(ty) { return; }
+        let under = if self.cell_dock == Some(cell) { Some(Point::default()) } else { self.cell_origin(cell, cx).map(|(p, _, h)| point(p.x, p.y + px(h + 2.))) };
         match ty {
             FieldType::Checkbox => { self.toggle_check(cell, cx); }
             FieldType::SingleSelect | FieldType::MultiSelect | FieldType::Person => if let Some(p) = under { editors::open_select(self, cell, p, window, cx); },
@@ -199,7 +199,8 @@ impl TableView {
                 let text = typed.map_or(text, str::to_string);
                 // text wraps in the cell, which grows down while it is edited (`edit_overlay`), ⇧⏎ breaking
                 // the line; a number stays on its line, right-aligned
-                self.input.update(cx, |t, cx| { t.align = if ty.numeric() { crate::model::Align::Right } else { crate::model::Align::Left }; t.wrap = ty.textual(); t.shift_newline = ty == FieldType::Text; t.font = Some(crate::theme::DOC_UI_FONT); t.set_text(&text, cx); });
+                let size = self.grid_font();
+                self.input.update(cx, |t, cx| { t.size = size; t.align = if ty.numeric() { crate::model::Align::Right } else { crate::model::Align::Left }; t.wrap = ty.textual(); t.shift_newline = ty == FieldType::Text; t.font = Some(crate::theme::DOC_UI_FONT); t.set_text(&text, cx); });
                 window.focus(&self.input.focus_handle(cx), cx);
                 self.editing = Some(cell);
                 #[cfg(target_os = "ios")]
@@ -249,7 +250,7 @@ impl TableView {
         let tid = self.table;
         let state = self.state.read(cx);
         if state.path.as_os_str().is_empty() && let Some(t) = state.doc.base.table(tid) {
-            cells.retain(|(_, fid, _)| t.field(*fid).is_some_and(|f| !matches!(f.ty, FieldType::Attachment | FieldType::Note)));
+            cells.retain(|(_, fid, _)| t.field(*fid).is_some_and(|f| state.supports_file_cell(f.ty)));
         }
         self.edit(cx, |d| d.set_cells(tid, cells));
     }
@@ -310,7 +311,7 @@ pub(crate) fn mouse_move(v: &mut TableView, ev: &MouseMoveEvent, window: &mut Wi
             if py_ < top + 12. { v.scroll.y -= 16.; } else if py_ > bottom - 12. { v.scroll.y += 16.; }
             let (left, right) = (f32::from(body.origin.x) + cols.frozen_w, f32::from(body.origin.x + body.size.width));
             if px_ > right - 12. { v.scroll.x += 16.; } else if px_ < left + 12. && px_ > left - 40. { v.scroll.x -= 16.; }
-            v.clamp_scroll(&cols, row_px(view.opts.row_height));
+            v.clamp_scroll(&cols, v.grid_row_height(view.opts.row_height));
         }
         Drag::ColMove { x0, x, to, .. } => {
             *x = px_;
@@ -327,7 +328,7 @@ pub(crate) fn mouse_move(v: &mut TableView, ev: &MouseMoveEvent, window: &mut Wi
         }
         Drag::Thumb { across, p0, s0, per } => {
             if *across { v.scroll.x = *s0 + (px_ - *p0) * *per; } else { v.scroll.y = *s0 + (py_ - *p0) * *per; }
-            v.clamp_scroll(&cols, row_px(view.opts.row_height));
+            v.clamp_scroll(&cols, v.grid_row_height(view.opts.row_height));
         }
         Drag::ColSelect { from } => {
             let lx = px_ - f32::from(body.origin.x);
@@ -419,7 +420,7 @@ fn mouse_up_inner(v: &mut TableView, window: &mut Window, cx: &mut Context<Table
 pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window: &mut Window, cx: &Context<TableView>) -> AnyElement {
     let cols = v.cols(t, view);
     let mut fields = t.visible_fields(view);
-    let row_h = row_px(view.opts.row_height);
+    let row_h = v.grid_row_height(view.opts.row_height);
     let (sx, sy) = (v.scroll.x, v.scroll.y);
     // a column being dragged (as rows are): laid out at the gap it would land in, its place there
     // left empty, itself riding the pointer over the rest (`ghost`, from the list's left)
@@ -470,6 +471,13 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
     let hdr_cell = |ci: usize| {
         let f = fields[ci];
         let fid = f.id;
+        if v.touch_grid() && !read_only {
+            return div().id(("tb-hdr", fid)).flex_none().w(px(cols.w[ci])).h_full().flex().items_center().gap(px(4.)).px(px(cell_pad_x()))
+                .border_r_1().border_color(line()).when(v.touch_mode == TouchMode::Column(fid), |d| d.bg(sel_header()))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(f.name.clone())))
+                .child(icon("chevron-down", 14. * v.touch_scale(), Theme::text_caption()))
+                .on_click(cx.listener(move |v, _, window, cx| v.enter_touch_mode(TouchMode::Column(fid), window, cx)));
+        }
         if read_only {
             return div().id(("tb-hdr", fid)).flex_none().w(px(cols.w[ci])).h_full().flex().items_center().gap(px(6.)).px(px(cell_pad_x())).border_r_1().border_color(line()).overflow_hidden()
                 .child(icon(field_glyph(f.ty), 14., Theme::icon())).child(ui_text(f.name.clone()));
@@ -569,7 +577,8 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
         .when(read_only, |d| d.child(div().w(px(GUTTER_W)).flex_none()))
         .when(!read_only, |d| d.child(div().id("tb-hdr-check").relative().flex_none().w(px(GUTTER_W)).h_full().border_r_1().border_color(line()).cursor_pointer()
             .child(div().absolute().left(px(CHECK_X)).top_0().bottom_0().w(px(NUM_W)).flex().items_center().justify_center().child(checkbox(all_sel)))
-            .on_click(cx.listener(|v, _, _, cx| {
+            .on_click(cx.listener(|v, _, window, cx| {
+                if v.touch_grid() && v.touch_mode != TouchMode::Rows { v.enter_touch_mode(TouchMode::Rows, window, cx); return; }
                 let ids: Vec<RecId> = { let st = v.state.read(cx); st.doc.base.table(v.table).map(|t| v.result.records.iter().map(|i| t.records[*i].id).collect()).unwrap_or_default() };
                 if v.rows_sel.len() == ids.len() { v.rows_sel.clear(); } else { v.rows_sel = ids.into_iter().collect(); }
                 v.sel = None;
@@ -591,10 +600,24 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
         .children(dragged_col.map(|c| ghost_col(hdr_cell(c).into_any_element(), ghost, hdr_bg)));
 
     // ---- rows in sight ----
-    let first = v.tops.partition_point(|y| *y + group_h().max(row_h) <= sy).min(v.result.rows.len());
+    let first = v.tops.partition_point(|y| *y + v.group_height().max(row_h) <= sy).min(v.result.rows.len());
     let last = v.tops.partition_point(|y| *y < sy + vs.height).min(v.result.rows.len());
     let mut body = div().id("tb-body").relative().flex_1().min_h_0().overflow_hidden()
-        .child({ let b = v.body.clone(); canvas(move |bounds, _, _| b.set(bounds), |_, _, _, _| {}).absolute().size_full() });
+        .child({
+            let body = v.body.clone();
+            let view = cx.weak_entity();
+            let mobile = cfg!(target_os = "ios") && v.full;
+            canvas(move |bounds, _, cx| {
+                let previous = body.replace(bounds);
+                if mobile && bounds.size.height > px(0.) && previous.size.height > bounds.size.height {
+                    // The keyboard or a resized window can cover the active cell after it received focus.
+                    let view = view.clone();
+                    cx.defer(move |cx| { let _ = view.update(cx, |v, cx| {
+                        if let Some(cell) = v.editing.or_else(|| v.sel.map(|s| s.head)) { v.reveal(cell, cx); }
+                    }); });
+                }
+            }, |_, _, _, _| {}).absolute().size_full()
+        });
     let rec_pos = |i: usize| v.order.get(&t.records[i].id).copied();
     // rows being dragged: each left row's place counting the gap, the dragged ones over the rest at the pointer
     // rows being dragged (only in the table's own order: no groups, a row is its record's place):
@@ -722,7 +745,11 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                             .hover(|s| s.bg(Theme::fill_hover_strong())).child(icon("expand", 13., Theme::icon())).tip(&crate::settings::label("查看详情"), None) }
                             // a toggle: this record's panel open, the same press shuts it
                             .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| { cx.stop_propagation(); v.commit_edit(true, window, cx); if v.expanded == Some(rid) { record::close(v, window, cx) } else { record::open(v, rid, window, cx) } }))));
-                let gutter = if read_only || cfg!(target_os = "ios") && v.full {
+                let gutter = if v.touch_mode == TouchMode::Rows {
+                    div().id(("tb-pick-record", rid as usize)).flex_none().w(px(GUTTER_W)).h_full().border_b_1().border_color(line())
+                        .flex().items_center().justify_center().child(checkbox(checked))
+                        .on_click(cx.listener(move |v, _, window, cx| v.tick_row(rid, false, window, cx)))
+                } else if read_only || cfg!(target_os = "ios") && v.full {
                     div().id(("tb-open-record", rid as usize)).relative().flex_none().w(px(GUTTER_W)).h_full()
                         .border_r_1().border_b_1().border_color(line()).flex().items_center().justify_center().gap(px(4.))
                         .text_size(px(12.)).text_color(Theme::text_caption()).child(format!("{number}"))
@@ -734,24 +761,28 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                     let id: CellId = (rid, f.id);
                     let in_sel = sel.is_some_and(|(r0, r1, c0, c1)| pos >= r0 && pos <= r1 && ci >= c0 && ci <= c1);
                     let multi = sel.is_some_and(|(r0, r1, c0, c1)| r0 != r1 || c0 != c1);
-                    let editing = v.editing == Some(id);
+                    let editing = v.editing == Some(id) && v.cell_dock != Some(id);
                     let found = hits.contains(&id);
                     // a link's cell: ⌘-click opens it (in the browser 设置 picks), as a link in a page does
                     let link = match r.get(f.id) { Value::Text(s) if matches!(f.ty, FieldType::Url | FieldType::Email) && !s.trim().is_empty() => Some(href(f.ty, s.trim())), _ => None };
                     // text is edited in the cell grown to fit it (`edit_overlay`), the cell left blank under it
-                    let content: AnyElement = if read_only { cell::value_view(base, f, r.get(f.id), row_h > one_line_h()) } else if editing && f.ty.textual() { div().into_any_element() } else if editing { div().w_full().child(v.input.clone()).into_any_element() } else { cell::content(v, base, t, f, r, row_h, cx) };
+                    let content: AnyElement = if read_only { cell::value_view(base, f, r.get(f.id), row_h > v.grid_row_height(RowHeight::Medium)) } else if editing && f.ty.textual() { div().into_any_element() } else if editing { div().w_full().child(v.input.clone()).into_any_element() } else { cell::content(v, base, t, f, r, row_h, cx) };
                     div().id(("tb-cell", (rid as usize) << 12 | (f.id as usize & 0xfff))).relative().flex_none().w(px(cols.w[ci])).h_full().flex().items_start().px(px(cell_pad_x())).overflow_hidden()
                         .border_b_1().border_r_1().border_color(line())
                         .when(v.col_sel.contains(&f.id), |d| d.bg(sel_bg()))
                         .when(found, |d| d.bg(if hit_now == Some(id) { found_current() } else { found_bg() }))
                         // a range is filled, all of it, and not framed (`cursor_ring`)
-                        .when(in_sel && multi, |d| d.bg(range_bg()))
+                        .when(in_sel && multi, |d| d.bg(if v.touch_mode == TouchMode::Range { ring().opacity(0.14) } else { range_bg() }))
                         .when(editing, |d| d.bg(Theme::bg_body()))
-                        .child(div().w_full().h(px(row_h.min(one_line_h()) - 1.)).flex().items_center().when(row_h > one_line_h(), |d| d.h_full().items_start().py(px(10.)))
+                        .child(div().w_full().h(px(row_h.min(v.grid_row_height(RowHeight::Medium)) - 1.)).flex().items_center().when(row_h > v.grid_row_height(RowHeight::Medium), |d| d.h_full().items_start().py(px(10.)))
                             // a taller row shows whole lines only, the rest cut at a line's end (not halfway through the next)
-                            .child(div().w_full().when(row_h > one_line_h(), |d| d.max_h(px(((row_h - 20.) / 20.).floor() * 20.)).overflow_hidden()).child(content)))
+                            .child(div().w_full().when(row_h > v.grid_row_height(RowHeight::Medium), |d| d.max_h(px(((row_h - 20.) / 20.).floor() * 20.)).overflow_hidden()).child(content)))
+                        .when(read_only && v.touch_grid(), |d| d.on_click(cx.listener(move |v, _, window, cx| {
+                            if !v.select_touch_cell(id, window, cx) { v.open_touch_cell(id, window, cx); }
+                        })))
                         .when(!read_only, |d| d.when(link.is_some(), |d| { use crate::ui::TipExt; d.tip("打开链接", Some(&crate::settings::label("⌘ + 点击"))) })
                         .on_mouse_down(MouseButton::Left, cx.listener(move |v, ev: &MouseDownEvent, window, cx| {
+                            if v.touch_grid() && !ev.modifiers.modified() { return; }
                             if ev.modifiers.platform && let Some(url) = &link { crate::editor::open_link(cx, url); return; }
                             if v.editing == Some(id) { return; }
                             v.commit_edit(true, window, cx);
@@ -769,6 +800,17 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                             window.prevent_default();
                             cx.notify();
                         }))
+                        .when(v.touch_grid(), |d| d.on_click(cx.listener(move |v, ev: &ClickEvent, window, cx| {
+                            if v.select_touch_cell(id, window, cx) { return; }
+                            if ev.modifiers().modified() || v.cell_dock == Some(id) || (v.popup.is_some() && !v.docked_picker()) { return; }
+                            v.commit_edit(true, window, cx);
+                            if v.find.is_some() { v.close_find(window, cx); }
+                            v.rows_sel.clear();
+                            v.col_sel.clear();
+                            v.drag = None;
+                            window.focus(&v.focus, cx);
+                            v.open_touch_cell(id, window, cx);
+                        })))
                         .on_mouse_down(MouseButton::Right, cx.listener(move |v, ev: &MouseDownEvent, window, cx| {
                             v.commit_edit(true, window, cx);
                             if !v.rows_sel.contains(&rid) {
@@ -848,13 +890,13 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
             .child(body.when(empty, |d| d.child(div().absolute().left_0().right_0().top(px(48.)).flex().justify_center().text_color(Theme::text_placeholder()).child(crate::settings::label("没有符合筛选条件的记录")))))
             // the frame only while the grid has the keys (or a cell, menu or list of its own is open):
             // with the record panel, a note or another pane in front, no cell is about to take them
-            .children(cursor_ring(v, &cols).filter(|_| v.focus.is_focused(window) || v.editing.is_some() || v.popup.is_some() || v.dropdown.is_some()))
+            .children(cursor_ring(v, &cols).filter(|_| v.touch_mode == TouchMode::Range || v.focus.is_focused(window) || v.editing.is_some() || v.popup.is_some() || v.dropdown.is_some()))
             // scrolled sideways: the frozen columns cast a shadow over the ones passing under them
             .when(sx > 0.5, |d| d.child(div().absolute().top_0().bottom_0().left(px(cols.frozen_w)).right_0().overflow_hidden()
                 // cast by a block just inside the edge, only what falls past it shown
                 .child(div().absolute().top_0().bottom_0().left(px(-24.)).w(px(24.)).bg(Theme::bg_body()).shadow(crate::design::shadow::sticky()))))
             .children(col_edge(v, &cols))
-            .when(!read_only, |d| d.children(col_grips(v, &cols, &fields, cx)))
+            .when(!read_only && !v.touch_grid(), |d| d.children(col_grips(v, &cols, &fields, cx)))
             .children(edit_overlay(v, &cols, &fields)))
             .children(scrollbars(v, max_x, max_y, size(fw, header_h() + fh), (lx, ly), corner, cols.frozen_w, cx)))
         .on_scroll(cx.listener(move |v, ev: &ScrollEvent, _, cx| {
@@ -933,15 +975,15 @@ fn group_row(v: &TableView, t: &Table, g: &query::Group, top: f32, frozen_w: f32
     };
     let group = g.clone();
     let writable = !v.state.read(cx).read_only;
-    div().id(SharedString::from(format!("tb-group-{}", g.key))).group("tb-group").absolute().left_0().right_0().top(px(top)).h(px(group_h())).flex().items_center().gap(px(6.))
+    div().id(SharedString::from(format!("tb-group-{}", g.key))).group("tb-group").absolute().left_0().right_0().top(px(top)).h(px(v.group_height())).flex().items_center().gap(px(6.))
         .pl(px(12. + g.level as f32 * GROUP_INDENT)).bg(if g.level == 0 { header_bg() } else { Theme::bg_body() }).border_b_1().border_color(line()).when(writable, |d| d.cursor_pointer())
         .child(div().flex_none().size(px(16.)).flex().items_center().justify_center().child(icon(if g.folded { "triangle-right" } else { "triangle-down" }, 10., Theme::text_caption())))
         .child(div().flex_none().text_size(px(12.)).text_color(Theme::text_caption()).child(ui_text(f.map(|f| f.name.clone()).unwrap_or_default())))
         .child(label)
         .child(div().flex_none().text_size(px(12.)).text_color(Theme::text_placeholder()).child(format!("{}", g.count)))
         .when(writable, |d| d.child(div().id(SharedString::from(format!("tb-group-add-{}", g.key))).flex_none().size(px(22.)).rounded(px(4.)).flex().items_center().justify_center()
-            .invisible().group_hover("tb-group", |s| s.visible()).hover(|s| s.bg(Theme::fill_hover_strong())).child(icon("plus", 13., Theme::icon()))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| { cx.stop_propagation(); v.add_record(Some(&group), window, cx); }))))
+            .when(v.touch_grid(), |d| d.size(px(v.touch_height(44.))).ml_auto().mr(px(4.))).when(!v.touch_grid(), |d| d.invisible().group_hover("tb-group", |s| s.visible())).hover(|s| s.bg(Theme::fill_hover_strong())).child(icon("plus", 13., Theme::icon()))
+            .on_click(cx.listener(move |v, _, window, cx| { cx.stop_propagation(); v.add_record(Some(&group), window, cx); }))))
         .child(div().w(px(frozen_w.min(0.))))
         .when(writable, |d| d.on_click(cx.listener(move |v, _, _, cx| v.toggle_fold(&key, cx))))
         .into_any_element()
@@ -964,7 +1006,7 @@ fn cursor_ring(v: &TableView, cols: &Cols) -> Option<AnyElement> {
         .border(px(w)).border_color(ring());
     let y = |r: usize| header_h() + v.tops[r] - v.scroll.y;
     // a range is shown by its fill alone; only a cell picked by itself is framed
-    if r0 != r1 || c0 != c1 || s.anchor != s.head { return None }
+    if v.touch_mode != TouchMode::Range && (r0 != r1 || c0 != c1 || s.anchor != s.head) { return None }
     Some(div().absolute().left(px(cx0)).top(px(cy0)).right_0().bottom_0().overflow_hidden()
         .child(ring_at(left(c0), left(c1) + cols.w[c1], y(top), y(bottom) + v.row_h_at(bottom), RING_W)).into_any_element())
 }
@@ -973,6 +1015,7 @@ fn cursor_ring(v: &TableView, cols: &Cols) -> Option<AnyElement> {
 /// rows below as the text needs (to `EDIT_MAX_H`, then scrolling), and back to its row's height once
 /// saved. Framed as the active cell is.
 fn edit_overlay(v: &TableView, cols: &Cols, fields: &[&Field]) -> Option<AnyElement> {
+    if v.cell_dock.is_some() { return None; }
     let cell = v.editing?;
     let ci = cols.index(cell.1)?;
     if !fields.get(ci).is_some_and(|f| f.ty.textual()) { return None }
@@ -987,7 +1030,7 @@ fn edit_overlay(v: &TableView, cols: &Cols, fields: &[&Field]) -> Option<AnyElem
     Some(div().id("tb-cell-editor").absolute().left(px(x - RING_W)).top(px(y - RING_W)).w(px(cols.w[ci] + 2. * RING_W - 1.)).min_h(px(row_h + 2. * RING_W - 1.)).max_h(px(EDIT_MAX_H))
         .overflow_y_scroll().bg(Theme::bg_body()).border(px(RING_W)).border_color(ring())
         // the text exactly where the cell shows it: centred in a one-line row, 10 from the top of a taller one
-        .pl(px(cell_pad_x())).pr(px(cell_pad_x() - 1.)).py(px(if row_h > one_line_h() { 10. } else { (row_h - 21.) / 2. })).child(v.input.clone())
+        .pl(px(cell_pad_x())).pr(px(cell_pad_x() - 1.)).py(px(if row_h > v.grid_row_height(RowHeight::Medium) { 10. } else { (row_h - 21.) / 2. })).child(v.input.clone())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .into_any_element())
 }
@@ -1022,7 +1065,7 @@ fn col_grips(v: &TableView, cols: &Cols, fields: &[&Field], cx: &Context<TableVi
 }
 
 /// A link cell's address as a browser takes it: a mail address as `mailto:`, a bare host over https.
-fn href(ty: FieldType, s: &str) -> String {
+pub(super) fn href(ty: FieldType, s: &str) -> String {
     if ty == FieldType::Email { if s.starts_with("mailto:") { s.to_string() } else { format!("mailto:{s}") } }
     else if s.contains("://") || s.starts_with("mailto:") { s.to_string() } else { format!("https://{s}") }
 }
@@ -1031,11 +1074,10 @@ fn href(ty: FieldType, s: &str) -> String {
 /// needs wrapped at its column's width: 20 a line and 10 above and below, at least one line's row,
 /// at most `FIT_LINES` lines. A cell's lines are kept by its text and width (`cache`), so only cells
 /// whose text or column changed are measured again.
-pub(crate) fn fit_heights(cache: &mut HashMap<CellId, (u64, u32, u8)>, base: &Base, t: &Table, view: &View, result: &query::ViewResult, cx: &App) -> Vec<f32> {
+pub(crate) fn fit_heights(cache: &mut HashMap<CellId, (u64, u32, u8)>, base: &Base, t: &Table, view: &View, result: &query::ViewResult, cols: &Cols, font_size: f32, one: f32, cx: &App) -> Vec<f32> {
     use std::hash::{Hash, Hasher};
-    let fields: Vec<(&Field, f32)> = t.visible_fields(view).into_iter().filter(|f| f.ty.textual()).map(|f| (f, (t.width(view, f.id) - 2. * cell_pad_x()).max(8.))).collect();
-    let mut wrap = cx.text_system().line_wrapper(font(crate::theme::DOC_UI_FONT), px(text_sm()));
-    let one = row_px(RowHeight::Fit);
+    let fields: Vec<(&Field, f32)> = t.visible_fields(view).into_iter().filter(|f| f.ty.textual()).filter_map(|f| cols.index(f.id).map(|i| (f, (cols.w[i] - 2. * cell_pad_x()).max(8.)))).collect();
+    let mut wrap = cx.text_system().line_wrapper(font(crate::theme::DOC_UI_FONT), px(font_size));
     result.rows.iter().map(|r| {
         let query::Row::Record(i) = r else { return 0. };
         let rec = &t.records[*i];
@@ -1045,6 +1087,7 @@ pub(crate) fn fit_heights(cache: &mut HashMap<CellId, (u64, u32, u8)>, base: &Ba
             if text.is_empty() { continue }
             let mut h = std::collections::hash_map::DefaultHasher::new();
             text.hash(&mut h);
+            font_size.to_bits().hash(&mut h);
             let (hash, wb) = (h.finish(), w.to_bits());
             let n = match cache.get(&(rec.id, f.id)) {
                 Some((th, cw, n)) if *th == hash && *cw == wb => *n,

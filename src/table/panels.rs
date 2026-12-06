@@ -47,14 +47,21 @@ impl Render for FieldDrag {
 
 fn label(s: &str) -> String { crate::settings::label(s) }
 
+#[cfg(target_os = "ios")]
+impl Panel {
+    pub(super) fn search_focused(&self, window: &Window, cx: &App) -> bool {
+        self.search.as_ref().is_some_and(|(field, _)| field.read(cx).is_focused(window))
+    }
+}
+
 pub(crate) fn open(v: &mut TableView, kind: Kind, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<TableView>) {
     let search = (kind == Kind::Fields).then(|| {
-        let input = cx.new(|cx| { let mut t = TextField::new("搜索", cx); t.size = text_sm(); t });
+        let input = cx.new(|cx| { let mut t = TextField::new(crate::settings::label("搜索"), cx); t.size = v.grid_font(); t });
         let sub = cx.subscribe_in(&input, window, |v, _, ev: &TextFieldEvent, window, cx| match ev {
             TextFieldEvent::Cancel => v.close_popup(window, cx),
             _ => cx.notify(),
         });
-        window.focus(&input.focus_handle(cx), cx);
+        v.focus_search(&input, window, cx);
         (input, sub)
     });
     v.open_popup(pos, Popup::Panel(Panel { kind, search, inputs: vec![], palette: None, drop_at: None }), cx);
@@ -85,15 +92,20 @@ pub(crate) fn closing(v: &mut TableView, cx: &mut Context<TableView>) {
     v.edit_view(cx, |view| { for i in empty.into_iter().rev() { if i < view.opts.colors.len() { view.opts.colors.remove(i); } } });
 }
 
-pub(crate) fn render(v: &TableView, _base: &Base, t: &Table, view: &View, panel: &Panel, cx: &Context<TableView>) -> AnyElement {
+pub(crate) fn render(v: &TableView, _base: &Base, t: &Table, view: &View, panel: &Panel, window: &Window, cx: &Context<TableView>) -> AnyElement {
     // the panel's height kept to the window's room under (or over) its button
-    let room = v.popup_room();
+    let room = if v.touch_grid() { v.popup_room().min((f32::from(window.viewport_size().height) - 16.).max(48.)) } else { v.popup_room() };
+    #[cfg(target_os = "ios")]
+    let width = v.compact_width;
+    #[cfg(not(target_os = "ios"))]
+    let width: f32 = 0.;
+    let available = if width > 0. { (width - 16.).max(1.) } else { f32::INFINITY };
     match panel.kind {
-        Kind::Fields => field_list(t, view, panel, room, cx),
-        Kind::Filter => filter_panel(t, view, panel, room, cx),
-        Kind::Group | Kind::Sort => order_panel(t, view, panel.kind, room, cx),
-        Kind::RowHeight => height_panel(view, room, cx),
-        Kind::Color => color_panel(t, view, panel, room, cx),
+        Kind::Fields => field_list(v, t, view, panel, room, available, cx),
+        Kind::Filter => filter_panel(v, t, view, panel, room, available, cx),
+        Kind::Group | Kind::Sort => order_panel(v, t, view, panel.kind, room, available, cx),
+        Kind::RowHeight => height_panel(v, view, room, cx),
+        Kind::Color => color_panel(v, t, view, panel, room, available, cx),
     }
 }
 
@@ -162,7 +174,7 @@ fn sync_inputs(v: &mut TableView, window: &mut Window, cx: &mut Context<TableVie
     let mut inputs = panel_mut(v).map(|p| std::mem::take(&mut p.inputs)).unwrap_or_default();
     inputs.truncate(want.len());
     while inputs.len() < want.len() {
-        let input = cx.new(|cx| { let mut t = TextField::new("", cx); t.size = text_sm(); t });
+        let input = cx.new(|cx| { let mut t = TextField::new("", cx); t.size = v.grid_font(); t });
         let sub = cx.subscribe_in(&input, window, input_event);
         inputs.push((input, sub));
     }
@@ -192,7 +204,7 @@ fn sorts_mut(view: &mut View, kind: Kind) -> &mut Vec<SortBy> { if kind == Kind:
 
 /// A 字段配置 row dropped on another: it takes that row's place (the title stays first).
 /// 字段配置: `src` to place `to` among the other fields (the title column staying first).
-fn move_field(v: &mut TableView, src: FieldId, to: usize, cx: &mut Context<TableView>) {
+pub(super) fn move_field(v: &mut TableView, src: FieldId, to: usize, cx: &mut Context<TableView>) {
     let Some(mut ids) = peek(v, cx, |t, view| t.ordered_fields(view).iter().skip(1).map(|f| f.id).collect::<Vec<_>>()) else { return };
     let Some(a) = ids.iter().position(|f| *f == src) else { return };
     if a == to { return; }
@@ -274,23 +286,23 @@ fn order_words(ty: Option<FieldType>) -> (&'static str, &'static str) {
 }
 
 /// A condition's controls: field, operator, value by the field's type. 筛选's lines and 填色's rules are both this.
-fn cond_controls(t: &Table, kind: Kind, i: usize, c: &Cond, panel: &Panel, field_w: f32, cx: &Context<TableView>) -> Div {
+fn cond_controls(v: &TableView, t: &Table, kind: Kind, i: usize, c: &Cond, panel: &Panel, field_w: f32, stacked: bool, cx: &Context<TableView>) -> Div {
     let f = t.field(c.field);
-    let row = div().flex_1().min_w_0().flex().items_center().gap(px(8.))
-        .child(pick_box(("tb-pc-field", i), field_body(f)).flex_none().w(px(field_w)).on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
+    let row = div().flex_1().min_w_0().flex().items_center().gap(px(8.)).when(stacked, |d| d.flex_col())
+        .child(pick_box(("tb-pc-field", i), field_body(f)).map(|control| v.panel_control(control)).flex_none().w(px(field_w)).when(stacked, |d| d.w_full()).on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
             let cur = peek(v, cx, |_, view| cond(view, kind, i).map(|c| c.field)).flatten();
             pick_field(v, below(ev), cur, vec![], cx, move |v, fid, window, cx| set_cond_field(v, kind, i, fid, window, cx));
         })));
     let Some(f) = f else { return row };
-    let typed = |row: Div| row.child(input_box(("tb-pc-input", i)).flex_1().min_w_0().children(panel.inputs.get(i).map(|(e, _)| div().flex_1().min_w_0().child(e.clone()))));
+    let typed = |row: Div| row.child(input_box(("tb-pc-input", i)).map(|control| v.panel_control(control)).flex_1().min_w_0().when(stacked, |d| d.flex_none().w_full()).children(panel.inputs.get(i).map(|(e, _)| div().flex_1().min_w_0().child(e.clone()))));
     if f.ty == FieldType::Checkbox {
         let on = !field::parse(f, &c.value).is_empty();
-        return row.child(select_box(("tb-pc-check", i), label(if on { "已勾选" } else { "未勾选" })).flex_1().min_w_0().on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
+        return row.child(select_box(("tb-pc-check", i), label(if on { "已勾选" } else { "未勾选" })).map(|control| v.panel_control(control)).flex_1().min_w_0().when(stacked, |d| d.flex_none().w_full()).on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
             let items = vec![DropItem::new(label("已勾选")).on(on), DropItem::new(label("未勾选")).on(!on)];
             v.open_dropdown(below(ev), 140., items, move |v, k, window, cx| set_cond(v, kind, i, window, cx, |c| { c.op = FilterOp::Is; c.value = if k == 0 { "true" } else { "false" }.into(); }), cx);
         })));
     }
-    let row = row.child(select_box(("tb-pc-op", i), op_label(c.op)).flex_none().w(px(108.)).on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
+    let row = row.child(select_box(("tb-pc-op", i), op_label(c.op)).map(|control| v.panel_control(control)).flex_none().w(px(108.)).when(stacked, |d| d.w_full()).on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
         let Some((ops, cur)) = peek(v, cx, |t, view| { let c = cond(view, kind, i)?; Some((query::ops_for(t.field(c.field)?.ty), c.op)) }).flatten() else { return };
         let items = ops.iter().map(|o| DropItem::new(op_label(*o)).on(*o == cur)).collect();
         v.open_dropdown(below(ev), 140., items, move |v, k, window, cx| if let Some(op) = ops.get(k).copied() {
@@ -307,11 +319,11 @@ fn cond_controls(t: &Table, kind: Kind, i: usize, c: &Cond, panel: &Panel, field
         let mut body = div().flex().items_center().gap(px(4.));
         if names.is_empty() { body = body.text_color(Theme::text_placeholder()).child(label("请选择选项")); }
         for n in &names { body = body.child(tag(n, f.option_named(n).map_or(9, |o| o.color))); }
-        return row.child(pick_box(("tb-pc-opts", i), body).flex_1().min_w_0().on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| pick_options(v, kind, i, below(ev), cx))));
+        return row.child(pick_box(("tb-pc-opts", i), body).map(|control| v.panel_control(control)).flex_1().min_w_0().when(stacked, |d| d.flex_none().w_full()).on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| pick_options(v, kind, i, below(ev), cx))));
     }
     if f.ty.is_date() {
         let (cur, exact, near) = (c.date, c.date == DateRef::Exact, matches!(c.op, FilterOp::Before | FilterOp::After));
-        let row = row.child(select_box(("tb-pc-date", i), label(cur.label())).map(|d| if exact { d.flex_none().w(px(104.)) } else { d.flex_1().min_w_0() }).on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
+        let row = row.child(select_box(("tb-pc-date", i), label(cur.label())).map(|control| v.panel_control(control)).map(|d| if exact { d.flex_none().w(px(104.)) } else { d.flex_1().min_w_0() }).when(stacked, |d| d.flex_none().w_full()).on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
             let refs: &'static [DateRef] = if near { &DateRef::ALL[..4] } else { DateRef::ALL };
             let items = refs.iter().map(|r| DropItem::new(label(r.label())).on(*r == cur)).collect();
             v.open_dropdown(below(ev), 160., items, move |v, k, window, cx| if let Some(r) = refs.get(k).copied() { set_cond(v, kind, i, window, cx, |c| c.date = r) }, cx);
@@ -323,10 +335,13 @@ fn cond_controls(t: &Table, kind: Kind, i: usize, c: &Cond, panel: &Panel, field
 
 // ---- 字段配置 ----
 
-fn field_list(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<TableView>) -> AnyElement {
+fn field_list(v: &TableView, t: &Table, view: &View, panel: &Panel, room: f32, available: f32, cx: &Context<TableView>) -> AnyElement {
+    let short = v.touch_grid() && room < 360.;
     let query = panel.search.as_ref().map(|(e, _)| e.read(cx).text.trim().to_lowercase()).unwrap_or_default();
     let primary = t.fields.first().map(|f| f.id);
-    let mut list = crate::design::scroll::make_room(div().id("tb-pl-list").max_h(px(420.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-pl-list")).flex().flex_col(), "tb-pl-list", crate::design::menu::PAD)
+    let mut list = crate::design::scroll::make_room(div().id("tb-pl-list").max_h(px(420.))
+        .when(short, |d| d.flex_none().min_h(px(48.)).max_h(px((room - 66.).max(48.))))
+        .overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-pl-list")).flex().flex_col(), "tb-pl-list", crate::design::menu::PAD)
         // let go anywhere over the list: where the gap is
         .on_drop(cx.listener(|v, d: &FieldDrag, _, cx| {
             let to = panel_mut(v).and_then(|p| p.drop_at.take()).filter(|(id, _)| *id == d.id).map(|(_, to)| to);
@@ -337,7 +352,7 @@ fn field_list(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<Tab
     // a row being dragged (only with no search): taken out, a gap of its size where it would land
     let carried = panel.drop_at.filter(|_| cx.has_active_drag() && query.is_empty());
     let others: Vec<&&Field> = fields.iter().filter(|f| Some(f.id) != primary && carried.is_none_or(|(id, _)| f.id != id)).collect();
-    let gap = || div().flex_none().h(px(34.)).mx(px(4.)).rounded(px(crate::design::geo().menu_row_r)).bg(Theme::fill_hover());
+    let gap = || div().flex_none().h(px(if v.touch_grid() { v.touch_height(48.) } else { 34. })).mx(px(4.)).rounded(px(crate::design::geo().menu_row_r)).bg(Theme::fill_hover());
     for f in fields.iter() {
         if !query.is_empty() && !f.name.to_lowercase().contains(&query) { continue; }
         any = true;
@@ -346,16 +361,22 @@ fn field_list(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<Tab
         // its place among the rest (the title column and the carried row left out)
         let place = others.iter().position(|o| o.id == fid).unwrap_or(0);
         if let Some((_, to)) = carried && !first && to == place { list = list.child(gap()); }
-        let row = div().id(("tb-pl", fid)).flex_none().h(px(34.)).mx(px(4.)).px(px(8.)).flex().items_center().gap(px(6.)).rounded(px(crate::design::geo().menu_row_r)).hover(|s| s.bg(Theme::fill_hover()))
-            .when(!first, |d| d.child(icon("grip-vertical", 14., Theme::text_placeholder())))
+        let row = div().id(("tb-pl", fid)).flex_none().h(px(if v.touch_grid() { v.touch_height(48.) } else { 34. })).mx(px(4.)).px(px(8.)).flex().items_center().gap(px(6.)).rounded(px(crate::design::geo().menu_row_r)).hover(|s| s.bg(Theme::fill_hover()))
+            .when(!first && !v.touch_grid(), |d| d.child(icon("grip-vertical", 14., Theme::text_placeholder())))
             .child(icon(field_glyph(f.ty), 15., if hidden { Theme::text_disabled() } else { Theme::icon() }))
-            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(if hidden { Theme::text_disabled() } else { Theme::text() }).child(ui_text(f.name.clone())))
+            .child(div().when(v.touch_grid() && !first, |d| d.flex_1()).min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(if hidden { Theme::text_disabled() } else { Theme::text() }).child(ui_text(f.name.clone())))
             // the title column stays, and stays first
             .when(first, |d| d.child(icon("ft-lock", 14., Theme::text_caption())))
-            .child(div().flex_1());
+            .when(first || !v.touch_grid(), |d| d.child(div().flex_1()));
         if first { list = list.child(row).when(query.is_empty(), |d| d.child(menu_rule())); continue; }
         list = list.child(row
-            .child(div().id(("tb-pl-show", fid)).flex_none().h(px(24.)).px(px(4.)).flex().items_center().cursor_pointer().child(switch(!hidden, true))
+            .when(v.touch_grid(), |d| {
+                let arrow = |id, icon, to: Option<usize>| v.panel_button(crate::design::Button::ghost((id, fid)).icon(icon)).disabled(to.is_none())
+                    .on_click(cx.listener(move |v, _, _, cx| { if let Some(to) = to { move_field(v, fid, to, cx); } }));
+                d.child(arrow("tb-field-earlier", "caret-up", place.checked_sub(1)))
+                    .child(arrow("tb-field-later", "chevron-down", (place + 1 < others.len()).then_some(place + 1)))
+            })
+            .child(div().id(("tb-pl-show", fid)).flex_none().h(px(if v.touch_grid() { v.touch_height(48.) } else { 24. })).px(px(4.)).flex().items_center().cursor_pointer().child(switch(!hidden, true))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     v.edit_view(cx, |view| if !view.opts.hidden.remove(&fid) { view.opts.hidden.insert(fid); });
                     v.col_sel.retain(|f| *f != fid);
@@ -370,20 +391,20 @@ fn field_list(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<Tab
             })));
     }
     if let Some((_, to)) = carried && to >= others.len() { list = list.child(gap()); }
-    if !any { list = list.child(div().px(px(12.)).py(px(10.)).text_color(Theme::text_placeholder()).child(label("无结果"))); }
-    let every = |id: &'static str, text: &str, hide: bool| text_btn(id, "", text).on_click(cx.listener(move |v, _, _, cx| {
+    if !any { list = list.child(div().flex_none().px(px(12.)).py(px(10.)).text_color(Theme::text_placeholder()).child(label("无结果"))); }
+    let every = |id: &'static str, text: &str, hide: bool| text_btn(id, "", text).map(|b| v.panel_button(b)).on_click(cx.listener(move |v, _, _, cx| {
         let ids: Vec<FieldId> = if hide { peek(v, cx, |t, _| t.fields.iter().skip(1).map(|f| f.id).collect()).unwrap_or_default() } else { vec![] };
         v.edit_view(cx, |view| view.opts.hidden = ids.into_iter().collect());
         if hide { v.col_sel.clear(); }
     }));
-    shell("tb-panel-fields", 280., room, cx).py(px(6.))
-        .children(panel.search.as_ref().map(|(e, _)| div().flex_none().h(px(36.)).px(px(12.)).mb(px(4.)).flex().items_center().gap(px(6.)).border_b_1().border_color(Theme::line_divider())
+    shell("tb-panel-fields", if v.touch_grid() { available.min(440. * v.touch_scale()) } else { 280. }, room, cx).when(v.touch_grid(), |d| d.text_size(px(v.grid_font()))).py(px(6.))
+        .children(panel.search.as_ref().map(|(e, _)| div().flex_none().h(px(if v.touch_grid() { v.touch_height(48.) } else { 36. })).px(px(12.)).mb(px(4.)).flex().items_center().gap(px(6.)).border_b_1().border_color(Theme::line_divider())
             .child(icon("search", 14., Theme::text_placeholder())).child(div().flex_1().min_w_0().child(e.clone()))))
         .child(list.child(crate::design::scroll::bar("tb-pl-list", &crate::design::scroll::handle("tb-pl-list"), 0.)))
         .child(menu_rule())
         .child(div().flex_none().px(px(6.)).flex().items_center().gap(px(4.)).child(every("tb-pl-all", "全部显示", false)).child(every("tb-pl-none", "全部隐藏", true)))
         .child(menu_rule())
-        .child(menu_item("tb-pl-add", "plus", label("新增字段"), false).on_click(cx.listener(|v, _, window, cx| {
+        .child(menu_item("tb-pl-add", "plus", label("新增字段"), false).map(|control| v.panel_control(control)).on_click(cx.listener(|v, _, window, cx| {
             let Some((pos, _)) = v.popup.take() else { return };
             let form = fields::FieldForm::add(v, None, window, cx);
             v.open_popup(pos, Popup::FieldForm(form), cx);
@@ -396,9 +417,9 @@ fn field_list(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<Tab
 /// A condition panel with nothing in it yet: only its title and an add button, so narrow.
 const EMPTY_W: f32 = 280.;
 
-fn filter_panel(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<TableView>) -> AnyElement {
+fn filter_panel(v: &TableView, t: &Table, view: &View, panel: &Panel, room: f32, available: f32, cx: &Context<TableView>) -> AnyElement {
     let f = &view.opts.filter;
-    let mut p = shell("tb-panel-filter", if f.conds.is_empty() { EMPTY_W } else { 560. }, room, cx).p(px(crate::design::geo().popover_pad)).gap(px(crate::design::geo().panel_gap)).child(title("设置筛选条件"));
+    let mut p = shell("tb-panel-filter", available.min(if f.conds.is_empty() { EMPTY_W } else { 560. }), room, cx).text_size(px(v.grid_font())).p(px(crate::design::geo().popover_pad)).gap(px(crate::design::geo().panel_gap)).child(title("设置筛选条件"));
     if f.conds.len() >= 2 {
         let all = f.all;
         // One sentence with the 所有/任一 box where its placeholder falls.
@@ -407,7 +428,7 @@ fn filter_panel(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<T
         let (before, after) = (before.trim().to_string(), after.trim().to_string());
         p = p.child(div().flex().items_center().gap(px(8.)).text_color(Theme::text_caption())
             .when(!before.is_empty(), |d| d.child(before))
-            .child(select_box("tb-pf-all", label(if all { "所有" } else { "任一" })).flex_none().w(px(76.)).on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
+            .child(select_box("tb-pf-all", label(if all { "所有" } else { "任一" })).map(|control| v.panel_control(control)).flex_none().w(px(76.)).on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
                 let items = vec![DropItem::new(label("所有")).on(all), DropItem::new(label("任一")).on(!all)];
                 v.open_dropdown(below(ev), 96., items, |v, k, _, cx| v.edit_view(cx, |view| view.opts.filter.all = k == 0), cx);
             })))
@@ -415,10 +436,10 @@ fn filter_panel(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<T
     }
     for (i, c) in f.conds.iter().enumerate() {
         p = p.child(div().flex().items_center().gap(px(8.))
-            .child(cond_controls(t, Kind::Filter, i, c, panel, 148., cx))
-            .child(x_btn(("tb-pf-del", i)).on_click(cx.listener(move |v, _, window, cx| remove_cond(v, Kind::Filter, i, window, cx)))));
+            .child(cond_controls(v, t, Kind::Filter, i, c, panel, 148., available < 560., cx))
+            .child(x_btn(("tb-pf-del", i)).map(|b| v.panel_button(b)).on_click(cx.listener(move |v, _, window, cx| remove_cond(v, Kind::Filter, i, window, cx)))));
     }
-    p.child(div().flex().child(text_btn("tb-pf-add", "plus", "添加条件").on_click(cx.listener(|v, _, window, cx| {
+    p.child(div().flex().child(text_btn("tb-pf-add", "plus", "添加条件").map(|b| v.panel_button(b)).on_click(cx.listener(|v, _, window, cx| {
         let Some(c) = new_cond(v, cx) else { return };
         v.edit_view(cx, |view| view.opts.filter.conds.push(c));
         sync_inputs(v, window, cx);
@@ -432,16 +453,16 @@ fn filter_panel(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<T
 /// 分组 nests this deep.
 const GROUP_LEVELS: usize = 3;
 
-fn order_panel(t: &Table, view: &View, kind: Kind, room: f32, cx: &Context<TableView>) -> AnyElement {
+fn order_panel(v: &TableView, t: &Table, view: &View, kind: Kind, room: f32, available: f32, cx: &Context<TableView>) -> AnyElement {
     let (list, group) = (sorts(view, kind), kind == Kind::Group);
-    let mut p = shell(if group { "tb-panel-group" } else { "tb-panel-sort" }, if list.is_empty() { EMPTY_W } else { 400. }, room, cx).p(px(crate::design::geo().popover_pad)).gap(px(crate::design::geo().panel_gap)).child(title(if group { "设置分组条件" } else { "设置排序条件" }));
+    let mut p = shell(if group { "tb-panel-group" } else { "tb-panel-sort" }, available.min(if list.is_empty() { EMPTY_W } else { 400. }), room, cx).text_size(px(v.grid_font())).p(px(crate::design::geo().popover_pad)).gap(px(crate::design::geo().panel_gap)).child(title(if group { "设置分组条件" } else { "设置排序条件" }));
     for (i, s) in list.iter().enumerate() {
         let f = t.field(s.field);
         let (asc, desc) = order_words(f.map(|f| f.ty));
-        let seg = |k: usize, text: &str, on: bool| segment(("tb-po-seg", i * 2 + k), on, label(text))
+        let seg = |k: usize, text: &str, on: bool| segment(("tb-po-seg", i * 2 + k), on, label(text)).map(|control| v.panel_control(control))
             .on_click(cx.listener(move |v, _, _, cx| v.edit_view(cx, |view| if let Some(s) = sorts_mut(view, kind).get_mut(i) { s.desc = k == 1; })));
         p = p.child(div().flex().items_center().gap(px(8.))
-            .child(pick_box(("tb-po-field", i), field_body(f)).flex_none().w(px(140.)).on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
+            .child(pick_box(("tb-po-field", i), field_body(f)).map(|control| v.panel_control(control)).flex_none().w(px(140.)).on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
                 // a field sorts (groups) once
                 let Some((cur, used)) = peek(v, cx, |_, view| { let l = sorts(view, kind); (l.get(i).map(|s| s.field), l.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, s)| s.field).collect::<Vec<_>>()) }) else { return };
                 pick_field(v, below(ev), cur, used, cx, move |v, fid, _, cx| v.edit_view(cx, |view| {
@@ -450,7 +471,7 @@ fn order_panel(t: &Table, view: &View, kind: Kind, room: f32, cx: &Context<Table
                 }));
             })))
             .child(seg_track().flex_1().min_w_0().child(seg(0, asc, !s.desc)).child(seg(1, desc, s.desc)))
-            .child(x_btn(("tb-po-del", i)).on_click(cx.listener(move |v, _, _, cx| v.edit_view(cx, |view| {
+            .child(x_btn(("tb-po-del", i)).map(|b| v.panel_button(b)).on_click(cx.listener(move |v, _, _, cx| v.edit_view(cx, |view| {
                 let l = sorts_mut(view, kind);
                 if i < l.len() { l.remove(i); }
                 if kind == Kind::Group { view.opts.folded.clear(); }
@@ -458,7 +479,7 @@ fn order_panel(t: &Table, view: &View, kind: Kind, room: f32, cx: &Context<Table
     }
     // 飞书's last line is an empty picker: choosing a field adds the next level
     if t.fields.iter().any(|f| !list.iter().any(|s| s.field == f.id)) && (!group || list.len() < GROUP_LEVELS) {
-        p = p.child(div().flex().child(pick_box("tb-po-add", div().text_color(Theme::text_placeholder()).child(label("选择条件"))).flex_none().w(px(140.)).on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
+        p = p.child(div().flex().child(pick_box("tb-po-add", div().text_color(Theme::text_placeholder()).child(label("选择条件"))).map(|control| v.panel_control(control)).flex_none().w(px(140.)).on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
             let used = peek(v, cx, |_, view| sorts(view, kind).iter().map(|s| s.field).collect::<Vec<_>>()).unwrap_or_default();
             pick_field(v, below(ev), None, used, cx, move |v, fid, _, cx| v.edit_view(cx, |view| {
                 let l = sorts_mut(view, kind);
@@ -467,7 +488,7 @@ fn order_panel(t: &Table, view: &View, kind: Kind, room: f32, cx: &Context<Table
         }))));
     }
     if group && !list.is_empty() {
-        let fold = |id: &'static str, text: &str, shut: bool| text_btn(id, "", text).on_click(cx.listener(move |v, _, _, cx| {
+        let fold = |id: &'static str, text: &str, shut: bool| text_btn(id, "", text).map(|b| v.panel_button(b)).on_click(cx.listener(move |v, _, _, cx| {
             // what is under a folded group is not listed: the headers in sight are the ones to shut
             let keys: Vec<String> = if shut { v.result.rows.iter().filter_map(|r| match r { query::Row::Group(g) => Some(g.key.clone()), _ => None }).collect() } else { vec![] };
             v.edit_view(cx, |view| if shut { view.opts.folded.extend(keys) } else { view.opts.folded.clear() });
@@ -480,12 +501,12 @@ fn order_panel(t: &Table, view: &View, kind: Kind, room: f32, cx: &Context<Table
 
 // ---- 行高 ----
 
-fn height_panel(view: &View, room: f32, cx: &Context<TableView>) -> AnyElement {
+fn height_panel(v: &TableView, view: &View, room: f32, cx: &Context<TableView>) -> AnyElement {
     let cur = view.opts.row_height;
     // the menu's heading, not one of its rows: shadcn's DropdownMenuLabel (text-xs, muted)
     let mut p = shell("tb-panel-height", 140., room, cx).py(px(8.)).child(crate::design::MenuLabel::new(label("设置行高")));
     for (i, h) in RowHeight::ALL.iter().copied().enumerate() {
-        p = p.child(menu_item(("tb-ph", i), "", label(h.label()), false).when(h == cur, |d| d.text_color(crate::design::color::foreground()).child(icon("check", 14., crate::design::color::foreground())))
+        p = p.child(menu_item(("tb-ph", i), "", label(h.label()), false).map(|control| v.panel_control(control)).when(h == cur, |d| d.text_color(crate::design::color::foreground()).child(icon("check", 14., crate::design::color::foreground())))
             .on_click(cx.listener(move |v, _, window, cx| { v.edit_view(cx, |view| view.opts.row_height = h); v.close_popup(window, cx); })));
     }
     p.into_any_element()
@@ -493,8 +514,8 @@ fn height_panel(view: &View, room: f32, cx: &Context<TableView>) -> AnyElement {
 
 // ---- 填色 ----
 
-fn color_panel(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<TableView>) -> AnyElement {
-    let mut p = shell("tb-panel-color", 560., room, cx).p(px(crate::design::geo().popover_pad)).gap(px(crate::design::geo().panel_gap)).child(title("设置填色条件"));
+fn color_panel(v: &TableView, t: &Table, view: &View, panel: &Panel, room: f32, available: f32, cx: &Context<TableView>) -> AnyElement {
+    let mut p = shell("tb-panel-color", available.min(560.), room, cx).text_size(px(v.grid_font())).p(px(crate::design::geo().popover_pad)).gap(px(crate::design::geo().panel_gap)).child(title("设置填色条件"));
     for (i, rule) in view.opts.colors.iter().enumerate() {
         let cur = rule.color % 10;
         p = p.child(div().flex().items_center().gap(px(8.))
@@ -503,10 +524,10 @@ fn color_panel(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<Ta
                     if let Some(p) = panel_mut(v) { p.palette = if p.palette == Some(i) { None } else { Some(i) }; }
                     cx.notify();
                 })))
-            .child(match rule.filter.conds.first() { Some(c) => cond_controls(t, Kind::Color, i, c, panel, 120., cx), None => div().flex_1() })
-            .child(x_btn(("tb-pk-del", i)).on_click(cx.listener(move |v, _, window, cx| remove_cond(v, Kind::Color, i, window, cx)))));
+            .child(match rule.filter.conds.first() { Some(c) => cond_controls(v, t, Kind::Color, i, c, panel, 120., available < 560., cx), None => div().flex_1() })
+            .child(x_btn(("tb-pk-del", i)).map(|b| v.panel_button(b)).on_click(cx.listener(move |v, _, window, cx| remove_cond(v, Kind::Color, i, window, cx)))));
         if panel.palette != Some(i) { continue; }
-        let mut row = div().flex().items_center().gap(px(8.));
+        let mut row = div().flex().when(available < 560., |d| d.flex_wrap()).items_center().gap(px(8.));
         for slot in 0..10u8 {
             let (bg, fg) = tag_colors(slot);
             row = row.child(swatch(("tb-pk-color", slot as usize), bg, 22., slot == cur).flex().items_center().justify_center()
@@ -519,5 +540,5 @@ fn color_panel(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<Ta
         }
         p = p.child(row);
     }
-    p.child(div().flex().child(text_btn("tb-pk-add", "plus", "添加条件").on_click(cx.listener(|v, _, window, cx| add_color_rule(v, window, cx))))).into_any_element()
+    p.child(div().flex().child(text_btn("tb-pk-add", "plus", "添加条件").map(|b| v.panel_button(b)).on_click(cx.listener(|v, _, window, cx| add_color_rule(v, window, cx))))).into_any_element()
 }

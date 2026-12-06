@@ -28,12 +28,14 @@ pub(crate) fn clear_scroll_hitboxes() {
     DOCUMENT_SCROLL_HITBOX.set(None);
     MEDIA_GRIPS.set(None);
     CATALOGUE.set(None);
+    DATABASE_DOCK_GRIP.set(None);
     TABLE_CONTROLS.with_borrow_mut(Vec::clear);
 }
 
 thread_local! {
     static NATIVE_SCROLL: Cell<bool> = const { Cell::new(false) };
     static SCROLL_METRICS: Cell<Option<[f32; 2]>> = const { Cell::new(None) };
+    static DATABASE_DOCK_GRIP: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
     static CATALOGUE: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
     static MEDIA_GRIPS: Cell<Option<[Bounds<Pixels>; 4]>> = const { Cell::new(None) };
     static ACTIVE_DRAG: Cell<bool> = const { Cell::new(false) };
@@ -54,6 +56,7 @@ pub(super) fn clear_native_scroll_layout() {
     DOCUMENT_SCROLL_HITBOX.set(None);
     MEDIA_GRIPS.set(None);
     CATALOGUE.set(None);
+    DATABASE_DOCK_GRIP.set(None);
     TABLE_CONTROLS.with_borrow_mut(Vec::clear);
 }
 
@@ -157,8 +160,13 @@ pub(super) fn catalogue_bounds() -> Option<[f32; 4]> {
     CATALOGUE.get().map(|r| [r.left(), r.top(), r.size.width, r.size.height].map(f32::from))
 }
 
+/// The floating grip receives its own touch stream even when it sits on the navigation edge.
+pub(crate) fn record_database_dock_grip(bounds: Bounds<Pixels>, window: &Window) {
+    DATABASE_DOCK_GRIP.set(Some(bounds.intersect(&window.content_mask().bounds)));
+}
+
 fn direct_control_at(p: Point<Pixels>) -> bool {
-    CATALOGUE.get().is_some_and(|bounds| bounds.contains(&p)) || table_at(p).is_some() || MEDIA_GRIPS.get().is_some_and(|grips| grips.iter().any(|b| b.size.width > px(0.) && b.size.height > px(0.) && b.contains(&p)))
+    DATABASE_DOCK_GRIP.get().is_some_and(|b| b.contains(&p)) || CATALOGUE.get().is_some_and(|bounds| bounds.contains(&p)) || table_at(p).is_some() || MEDIA_GRIPS.get().is_some_and(|grips| grips.iter().any(|b| b.size.width > px(0.) && b.size.height > px(0.) && b.contains(&p)))
 }
 
 #[unsafe(no_mangle)]

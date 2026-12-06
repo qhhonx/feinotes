@@ -87,11 +87,13 @@ pub(crate) fn width_for_font(base: f32) -> f32 {
 /// It has an opaque ground, which the shadow-drawn edge needs. `menu()` makes it a column of rows
 /// (`DropdownMenuContent`: p-1, at least 128 wide).
 #[derive(IntoElement)]
-pub struct Popover { id: ElementId, base: Stateful<Div>, menu: bool, padded: bool, fit: Option<f32>, handle: Option<ScrollHandle>, inset: Option<f32> }
+pub struct Popover { id: ElementId, base: Stateful<Div>, embedded: bool, menu: bool, padded: bool, fit: Option<f32>, handle: Option<ScrollHandle>, inset: Option<f32> }
 element!(Popover, parent);
 
 impl Popover {
-    pub fn new(id: impl Into<ElementId>) -> Self { let id = id.into(); Popover { base: div().id(id.clone()), id, menu: false, padded: false, fit: None, handle: None, inset: None } }
+    pub fn new(id: impl Into<ElementId>) -> Self { let id = id.into(); Popover { base: div().id(id.clone()), id, embedded: false, menu: false, padded: false, fit: None, handle: None, inset: None } }
+    /// The parent panel supplies the surface for an embedded picker.
+    pub fn embedded(mut self) -> Self { self.embedded = true; self }
     /// A column of menu rows, `PAD` above and below them (rows keep `PAD` from the sides), `min-w-32`.
     pub fn menu(mut self) -> Self { self.menu = true; self }
     /// A popover holding a form: padded 16 (p-4), a column with 16 between its fields (gap-4).
@@ -122,7 +124,7 @@ impl RenderOnce for Popover {
         let mut base = self.base;
         let own_right = super::scroll::widen(base.style(), room);
         let d = under(base, |d| {
-            d.occlude().bg(color::popover()).rounded(px(g.menu_r)).shadow(shadow::popover()).font_family(crate::theme::ui_family())
+            d.occlude().when(!self.embedded, |d| d.bg(color::popover()).rounded(px(g.menu_r)).shadow(shadow::popover())).font_family(crate::theme::ui_family())
                 .text_size(px(g.text)).line_height(px(super::text::SM_LINE)).text_color(color::foreground())
                 .when(menu, |d| d.min_w(px(width_for_font(MIN_W))).py(px(PAD)).flex().flex_col())
                 .when(padded, |d| d.p(px(g.popover_pad)).flex().flex_col().gap(px(g.popover_gap)))

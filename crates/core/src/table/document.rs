@@ -32,6 +32,10 @@ impl Part {
     pub fn read(block: &Block) -> Result<Self> {
         let BlockKind::Raw { tag, xml } = &block.kind else { anyhow::bail!("Unexpected database content") };
         ensure!(tag == TAG && block.children.is_empty(), "Unsupported database version");
+        Self::from_xml(xml)
+    }
+
+    fn from_xml(xml: &str) -> Result<Self> {
         let data = xml.strip_prefix("<fei-database-v1>").and_then(|s| s.strip_suffix("</fei-database-v1>"))
             .context("Invalid database element")?;
         Self::unpack(data)
@@ -56,6 +60,47 @@ impl Part {
     pub fn block(&self) -> Result<Block> {
         let data = self.pack()?;
         Ok(Block::new(BlockKind::Raw { tag: TAG.into(), xml: format!("<{TAG}>{data}</{TAG}>") }, RichText::default()))
+    }
+}
+
+/// Visit file references without changing block identities or re-encoding untouched cells.
+/// Returning a replacement is used by import/export. A read-only visitor returns None.
+pub(crate) fn map_file_sources(kind: &BlockKind, f: &mut dyn FnMut(&str) -> Option<String>) -> Option<BlockKind> {
+    fn rewrite(payload: &str, f: &mut dyn FnMut(&str) -> Option<String>) -> Option<String> {
+        let mut part: Part = serde_json::from_slice(&STANDARD.decode(payload).ok()?).ok()?;
+        let mut changed = false;
+        let mut visit = |value: &mut Value| {
+            if let Value::Files(files) = value {
+                for file in files {
+                    if let Some(path) = f(&file.path) && path != file.path { file.path = path; changed = true; }
+                }
+            }
+        };
+        match &mut part {
+            Part::Cell(_, _, _, value) => visit(value),
+            Part::Row(_, row) => row.cells.values_mut().for_each(visit),
+            _ => return None,
+        }
+        if !changed { return None; }
+        Some(STANDARD.encode(serde_json::to_vec(&part).ok()?))
+    }
+    match kind {
+        BlockKind::Raw { tag, xml } if tag == TAG => {
+            let payload = xml.strip_prefix("<fei-database-v1>")?.strip_suffix("</fei-database-v1>")?;
+            rewrite(payload, f).map(|new| BlockKind::Raw { tag: tag.clone(), xml: format!("<{TAG}>{new}</{TAG}>") })
+        }
+        BlockKind::DataTable(table) if table.src.starts_with(INLINE) => {
+            let mut parts = unpack_inline(&table.src).ok()?;
+            let mut changed = false;
+            for (_, payload) in &mut parts {
+                if let Some(new) = rewrite(payload, f) { *payload = new; changed = true; }
+            }
+            if !changed { return None; }
+            let mut table = table.clone();
+            table.src = pack_inline(&parts).ok()?;
+            Some(BlockKind::DataTable(table))
+        }
+        _ => None,
     }
 }
 
@@ -258,6 +303,37 @@ pub fn reading_list() -> Result<Base> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_attachments_follow_document_asset_rewrites() -> Result<()> {
+        use crate::table::{Attachment, TableRef};
+        let mut base = reading_list()?;
+        let table = &mut base.tables[0];
+        let field = table.field_named("附件").unwrap().id;
+        let before = ".assets/touch-test.pdf";
+        let after = ".assets/imported.pdf";
+        table.records[0].cells.insert(field, Value::Files(vec![Attachment {
+            path: before.into(), name: "Receipt.pdf".into()
+        }]));
+        let inline = BlockKind::DataTable(TableRef::new(inline_source(&base, None)?));
+        let embedded = Document { blocks: vec![Block::new(inline, RichText::default())], ..Default::default() };
+        for mut doc in [encode(&base, None, "Database")?, embedded] {
+            assert!(doc.asset_sources().iter().any(|s| s == before));
+            let ids: Vec<_> = doc.blocks.iter().map(|b| b.id).collect();
+            doc.map_sources(|path| (path == before).then(|| after.to_owned()));
+            assert_eq!(doc.blocks.iter().map(|b| b.id).collect::<Vec<_>>(), ids);
+            assert!(!doc.asset_sources().iter().any(|s| s == before));
+            assert!(doc.asset_sources().iter().any(|s| s == after));
+            let data = match &doc.blocks[0].kind {
+                BlockKind::DataTable(t) => inline_base(&t.src)?,
+                _ => decode(&doc)?,
+            };
+            let Value::Files(files) = data.tables[0].records[0].get(field) else { panic!("Missing files") };
+            assert_eq!(files[0].path, after);
+            assert_eq!(files[0].name, "Receipt.pdf");
+        }
+        Ok(())
+    }
 
     #[test]
     fn missing_intersection_gets_one_identity_on_both_replicas() -> Result<()> {

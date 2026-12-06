@@ -384,8 +384,7 @@ pub(crate) fn pick_popup(v: &TableView, rec: RecId, fid: FieldId, cx: &Context<T
             })));
     }
     if none { list = list.child(div().px(px(12.)).py(px(10.)).text_color(Theme::text_placeholder()).child(label("没有笔记"))); }
-    crate::design::Popover::new("tb-note-pick").occlude().w(px(320.)).py(px(6.))
-        .on_mouse_down_out(cx.listener(|v, _, window, cx| v.close_popup(window, cx)))
+    editors::close_on_out(crate::design::Popover::new("tb-note-pick").occlude().w(px(320.)).when(v.docked_picker(), |d| d.embedded().w_full()).py(px(6.)), v.docked_picker(), cx)
         .child(div().px(px(12.)).pb(px(6.)).text_size(px(12.)).text_color(Theme::text_caption()).child(label("指向已有笔记")))
         .child(div().px(px(8.)).pb(px(6.)).child(input_box("tb-note-search").child(icon("search", 14., Theme::text_placeholder())).gap(px(6.)).child(div().flex_1().child(v.aux.clone()))))
         .child(list.child(crate::design::scroll::bar("tb-note-list", &crate::design::scroll::handle("tb-note-list"), 0.)))
