@@ -3,6 +3,7 @@ Open in your browser at https://feinotes.app/w/
 Connect iCloud to open and edit documents. If you see Open in App, choose it to open the current document or folder in Fei Notes.
 
 Mac updates
+• Choose the default save location from the clipper menu. Clipping reuses the existing inbox. Its default name follows the app language, and custom names are preserved.
 • Use Typewriter Mode in the document’s … menu to center the current line, or Paragraph Focus to dim other paragraphs.
 • Open the outline from the document edge and select a heading to jump to it. In wider windows, the pinned outline adjusts its width to fit the headings.
 • Find content within a table. The active cell is marked within a multi-cell selection.

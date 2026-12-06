@@ -3,12 +3,14 @@ Open in your browser at https://feinotes.app/w/
 Connect iCloud to open and edit documents. If you see Open in App, choose it to open the current document or folder in Fei Notes.
 
 iPhone and iPad updates
+• The default Clip Inbox name follows the app language. Custom names are preserved.
 • Databases support row-wide option selection, a cell editor, batch actions on a range, and three sizes. Tap rating stars directly in cells in narrow iPad windows.
 • Open the outline from the document edge and select a heading to jump to it. In wider windows, the pinned outline adjusts its width to fit the headings.
 • Use the editor’s quick controls to change code languages, switch Mermaid views, and preview callout colors. Body text has even side margins.
 
 Fixes from your feedback
 Thanks for reporting failed saves and missing images in shared documents.
+• Editing a title on iPhone or iPad no longer inserts a row for the icon, cover and properties, so the body text stays in place.
 • Recover a draft from local version history if a shared document fails to save.
 • Other documents in a shared folder can keep updating while some images are still downloading.
 
