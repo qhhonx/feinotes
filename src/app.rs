@@ -71,8 +71,10 @@ fn menu_bar(markdown: bool) -> Vec<Menu> {
             items: vec![
                 MenuItem::action(tr("新建文档", "New Document"), NewDoc),
                 MenuItem::action(tr("新建文档窗口", "New Document Window"), crate::quick_note::QuickNew),
+            ].into_iter().chain((!crate::FEI_NOTES).then(|| [
                 MenuItem::action(tr("打开 Markdown 文件…", "Open Markdown File…"), OpenFile),
-            ].into_iter().chain((!crate::FEI_NOTES).then(|| MenuItem::action(tr("添加文件夹…", "Add Folder…"), OpenFolder))).chain([
+                MenuItem::action(tr("添加文件夹…", "Add Folder…"), OpenFolder),
+            ]).into_iter().flatten()).chain([
                 MenuItem::separator(),
                 MenuItem::action(tr("导入为文档…", "Import as Document…"), ImportDoc),
                 MenuItem::action(tr("导入文件夹…", "Import Folder…"), ImportFolder),
@@ -219,7 +221,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(crate::shortcuts::NEW_DOC, NewDoc, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-shift-i", ImportDoc, None),
-        KeyBinding::new("cmd-o", OpenFile, None),
         KeyBinding::new("cmd-shift-o", OpenFolder, None),
         KeyBinding::new("cmd-alt-home", GoHome, None),
         KeyBinding::new(if crate::FEI_NOTES { "cmd-]" } else { "cmd-alt-b" }, ToggleSidebar, None),
@@ -236,7 +237,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", ConfirmCancel, Some("Confirm")),
     ];
     // The web opens no file alone and copies no path (its paths are the browser's own): ⌘O stays the browser's.
-    if cfg!(target_family = "wasm") { keys.retain(|b| !matches!(b.action().name(), "workspace::OpenFile" | "workspace::CopyPath" | "workspace::CopyRelativePath")); }
+    if cfg!(target_family = "wasm") {
+        keys.retain(|b| !matches!(b.action().name(), "workspace::CopyPath" | "workspace::CopyRelativePath"));
+    } else if !crate::FEI_NOTES {
+        keys.push(KeyBinding::new("cmd-o", OpenFile, None));
+    }
     cx.bind_keys(keys);
     // Windows of their own, and quitting: the browser's keys on the web (it keeps ⌘W, ⇧⌘N and ⌘Q for itself).
     #[cfg(not(target_family = "wasm"))]
@@ -4665,7 +4670,7 @@ impl Workspace {
             .on_action(cx.listener(|w, _: &GoHome, _, cx| { if !w.is_shared() { w.show_view(View::Home, cx); } }))
             .on_action(cx.listener(|w, _: &NewDoc, window, cx| w.new_doc(window, cx)))
             .on_action(cx.listener(|w, _: &ImportDoc, window, cx| { if !w.is_shared() { w.open_import(window, cx); } }))
-            .on_action(cx.listener(|w, _: &OpenFile, window, cx| { if !crate::WEB_LIBRARY && !w.is_shared() { w.open_file_dialog(window, cx); } }))
+            .on_action(cx.listener(|w, _: &OpenFile, window, cx| { if !crate::FEI_NOTES && !cfg!(target_family = "wasm") && !w.is_shared() { w.open_file_dialog(window, cx); } }))
             .on_action(cx.listener(|w, _: &OpenFolder, window, cx| { if !crate::FEI_NOTES && !w.is_shared() { w.open_folder_dialog(window, cx); } }))
             .on_action(cx.listener(|w, _: &ImportFolder, window, cx| { if !w.is_shared() { w.open_import_folder(window, cx); } }))
             .on_action(cx.listener(|w, _: &ImportFromApps, window, cx| { if !w.is_shared() { w.open_import_apps(None, window, cx); } }))
@@ -4853,6 +4858,7 @@ mod menu_tests {
     #[test]
     fn the_file_menu_imports_from_other_apps() {
         let file = names(&menu_bar(false));
+        assert_eq!(file.iter().any(|d| d == tr("打开 Markdown 文件…", "Open Markdown File…")), !crate::FEI_NOTES);
         let at = |n: &str| file.iter().position(|d| d == n).unwrap_or_else(|| panic!("{n}"));
         assert_eq!(at(tr("从其他应用导入…", "Import from Another App…")), at(tr("导入文件夹…", "Import Folder…")) + 1);
         assert!(!file.iter().any(|d| d == "导入思源笔记…" || d == "Import from SiYuan…"), "思源笔记 is one of the apps now");

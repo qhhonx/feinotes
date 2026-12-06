@@ -64,7 +64,7 @@ impl Workspace {
     /// folders in a window of its own, one inside them here; anything else is imported as before.
     pub fn open_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let (dirs, files): (Vec<PathBuf>, Vec<PathBuf>) = paths.iter().cloned().partition(|p| p.fs_is_dir());
-        let (md, other): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|p| is_markdown_path(p));
+        let (md, other): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|p| !crate::FEI_NOTES && is_markdown_path(p));
         if !other.is_empty() { self.import_paths(&other, None, true, window, cx); }
         if !dirs.is_empty() { self.add_folders(&dirs, window, cx); }
         let (mut last, mut failed) = (None, false);
@@ -201,7 +201,7 @@ impl Workspace {
         if let Some(id) = folder { self.open_folder(&id, window, cx); return; }
         let existing = self.entries.iter().find(|e| self.store.file_path(&e.id)
             .is_some_and(|p| p.file_name() == path.file_name() && p.fs_canonicalize().is_ok_and(|p| p == path))).map(|e| e.id.clone());
-        if existing.is_none() && !(is_markdown_path(&path) && path.fs_is_file()) {
+        if existing.is_none() && (crate::FEI_NOTES || !(is_markdown_path(&path) && path.fs_is_file())) {
             if path.fs_is_file() && !runs_program(&path) { cx.open_with_system(&path); } else { cx.reveal_path(&path); }
             return;
         }
@@ -222,7 +222,7 @@ impl Workspace {
 fn is_link(s: &str) -> bool { s.get(..fdl_core::app_url::SCHEME.len() + 3).is_some_and(|p| p.eq_ignore_ascii_case(&format!("{}://", fdl_core::app_url::SCHEME))) }
 
 fn incoming_path(path: &std::path::Path) -> bool {
-    ((is_markdown_path(path) || crate::web_clip::is_clip_path(path)) && path.fs_is_file())
+    ((crate::web_clip::is_clip_path(path) || (!crate::FEI_NOTES && is_markdown_path(path))) && path.fs_is_file())
         || (!crate::FEI_NOTES && path.fs_is_dir())
 }
 
@@ -400,6 +400,21 @@ fn next_arrival() -> impl std::future::Future<Output = ()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn incoming_markdown_respects_the_product_default() {
+        let dir = std::env::temp_dir().join(format!("incoming-file-types-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let markdown = dir.join("example.md");
+        let clip = dir.join("example.feinotesclip");
+        std::fs::write(&markdown, "# Example").unwrap();
+        std::fs::write(&clip, b"").unwrap();
+        assert_eq!(super::incoming_path(&markdown), !crate::FEI_NOTES);
+        assert!(super::incoming_path(&clip));
+        std::fs::remove_file(markdown).unwrap();
+        std::fs::remove_file(clip).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
     /// #468: 单独打开的文件收起侧栏 keeps the main window's size but not its sidebar.
     #[test]
     fn files_opened_alone_can_leave_the_sidebar() {
