@@ -1,3 +1,5 @@
+const startupHomeDelayMs=1500;
+
 const connectionLabels={
   disconnected:['连接 iCloud','Connect iCloud'],
   restoring:['正在连接 iCloud…','Connecting to iCloud…'],
@@ -58,14 +60,17 @@ export function showStartupHome({catalogue,english,openAccount,openItem}){
   }
   search.oninput=render;
   render();
-  home.hidden=false;
+  const reveal=setTimeout(()=>{home.hidden=false;},startupHomeDelayMs);
   return {
     setConnection,
     ready(){
-      if(!opening&&!search.value){home.remove();return;}
+      clearTimeout(reveal);
+      if(home.hidden||(!opening&&!search.value)){home.remove();return;}
       workspace.hidden=false;
     },
     failed(){
+      clearTimeout(reveal);
+      home.hidden=false;
       if(!opening)status.textContent=text('无法打开工作区，请刷新后重试。','Could not open the workspace. Reload to try again.');
     },
   };
