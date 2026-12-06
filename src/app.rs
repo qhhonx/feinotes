@@ -1410,7 +1410,7 @@ impl Workspace {
             e.board_file = meta.as_ref().is_some_and(|m| m.kind == crate::store::DocKind::Board);
             e.table_file = meta.as_ref().is_some_and(|m| m.kind == crate::store::DocKind::Table);
             e.personal_database |= meta.as_ref().is_some_and(|m| m.database);
-            e.database_locked = crate::WEB_LIBRARY || self.is_shared() || meta.as_ref().is_none_or(|m| m.share_root.is_some());
+            e.database_locked = (crate::WEB_LIBRARY && (e.personal_database || e.table_file || crate::web_shared_route(id))) || self.is_shared() || meta.as_ref().is_none_or(|m| m.share_root.is_some());
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             if self.is_shared() && e.personal_database && crate::cloud_sync::shared::scope(&self.store, cx)
                 .is_some_and(|scope| !scope.folder && scope.note == id) {

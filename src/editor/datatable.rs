@@ -216,7 +216,7 @@ impl Editor {
                 let store = self.embedded_store.as_ref().filter(|s| !self.database_locked && !s.is_shared() && s.root() == root);
                 let modified = target.and_then(|doc| store.and_then(|s| s.with(Some(doc), |s| Ok(s.personal_database_modified(doc))).ok().flatten()));
                 let owned = t.src.starts_with(crate::table::document::INLINE);
-                let writable = owned && !crate::WEB_LIBRARY && !self.read_only && !self.preview && !self.database_locked;
+                let writable = owned && !self.read_only && !self.preview && !self.database_locked;
                 let key = (t.src.clone(), if owned { Some(u64::from(writable)) } else { modified });
                 if self.datatables.sources.get(&id) == Some(&key) { continue; }
                 self.datatables.sources.insert(id, key);

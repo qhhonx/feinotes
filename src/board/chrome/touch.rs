@@ -1,9 +1,10 @@
 //! Touch presentation for the same board tools, property controls and contextual actions.
 use super::tip::ExTip;
+use web_time::Instant;
 use super::*;
 use crate::board::action::{BoardAction, Tool};
 use crate::settings::tr;
-use std::{cell::Cell, rc::Rc, time::{Duration, Instant}};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TouchPanel {
@@ -51,7 +52,7 @@ fn peek_from_edge(me: &mut BoardView, cx: &mut Context<BoardView>) {
                 let busy = me.touch_dock.drag.is_some() || me.gesture.is_some() || me.touch_panel.is_some()
                     || me.menu.is_some() || pop(cx).is_some() || me.sliding() || me.help_open()
                     || me.text.is_some() || me.frame_name.is_some() || me.multi.is_some() || me.app.cropping_element_id.is_some();
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", target_family = "wasm"))]
                 let busy = busy || me.has_board_contact();
                 if busy { return Some(IDLE_DELAY); }
                 let remaining = IDLE_DELAY.saturating_sub(peek.activity.get().elapsed());
@@ -76,7 +77,7 @@ struct DockDrag {
     delta: Point<Pixels>,
     moved: bool,
     width: f32,
-    sample: std::time::Instant,
+    sample: Instant,
     velocity: Point<Pixels>,
 }
 
@@ -84,7 +85,7 @@ struct DockDrag {
 struct DockSettle {
     from: DockGeometry,
     velocity: Point<Pixels>,
-    start: std::time::Instant,
+    start: Instant,
 }
 
 #[derive(Clone, Copy)]
@@ -179,7 +180,7 @@ fn settle(me: &BoardView, from: DockGeometry, velocity: Point<Pixels>, cx: &Cont
 }
 
 fn move_grip(me: &mut BoardView, pos: Point<Pixels>, phase: TouchPhase, cx: &mut Context<BoardView>) {
-    let now = std::time::Instant::now();
+    let now = Instant::now();
     if phase == TouchPhase::Started {
         let g = DockGeometry::new(me);
         me.touch_dock.settling.set(None);

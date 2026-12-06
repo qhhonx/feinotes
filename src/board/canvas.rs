@@ -20,7 +20,7 @@ use super::viewport::{Viewport, get_normalized_zoom, get_viewport_for_zoom, zoom
 use gpui::*;
 use rustc_hash::FxHashMap;
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_family = "wasm"))]
 #[derive(Default)]
 pub(super) struct BoardTouch {
     active: bool,
@@ -28,7 +28,7 @@ pub(super) struct BoardTouch {
     pending_down: Option<Point<Pixels>>,
     navigating: bool,
     double_tap_candidate: bool,
-    tap: Option<(std::time::Instant, Point<Pixels>)>,
+    tap: Option<(web_time::Instant, Point<Pixels>)>,
 }
 
 /// The gesture in progress, from pointer down to up (`PointerDownState`
@@ -91,15 +91,15 @@ pub fn canvas_element(me: &BoardView, cx: &mut Context<BoardView>) -> impl IntoE
                     });
                 }
             }
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_family = "wasm"))]
             return _window.insert_hitbox(b, HitboxBehavior::Normal);
         },
         move |b, _hitbox, window, cx| {
             let Some(e) = entity.upgrade() else { return };
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_family = "wasm"))]
             {
-                use crate::editor::touch::{HorizontalScroll, record_pan_region};
-                record_pan_region(HorizontalScroll::Board, b, px(e.read(cx).viewport().scroll_x as f32), window);
+                #[cfg(target_os = "ios")]
+                crate::editor::touch::record_pan_region(crate::editor::touch::HorizontalScroll::Board, b, px(e.read(cx).viewport().scroll_x as f32), window);
                 let hitbox = _hitbox.clone();
                 let board = e.downgrade();
                 window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
@@ -169,7 +169,7 @@ pub fn css_cursor(s: &str) -> CursorStyle {
 /// element, so the layer listens to the window instead. The release reaches
 /// the board as `on_mouse_up_out` (the layer hides it); the wheel still scrolls.
 pub fn capture_layer(me: &BoardView, cx: &mut Context<BoardView>) -> Option<Div> {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_family = "wasm"))]
     if me.touch.active { return None; }
     me.gesture.as_ref()?;
     let view = cx.entity().downgrade();
@@ -183,7 +183,7 @@ pub fn capture_layer(me: &BoardView, cx: &mut Context<BoardView>) -> Option<Div>
 
 /// Claim touches that start on the drawing surface. Chrome and text fields
 /// occlude this hitbox and keep GPUI's ordinary tap and scroll handling.
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_family = "wasm"))]
 fn touch_drag(me: &mut BoardView, ev: &TouchDragEvent, hitbox: &Hitbox, window: &mut Window, cx: &mut Context<BoardView>) {
     if me.touch.navigating { return; }
     match ev.phase {
@@ -213,7 +213,7 @@ fn touch_drag(me: &mut BoardView, ev: &TouchDragEvent, hitbox: &Hitbox, window: 
                 let p = me.scene_point(ev.position);
                 tools::selection::double_click(me, p, Mods::default(), window, cx);
             } else if tapped {
-                me.touch.tap = Some((std::time::Instant::now(), ev.position));
+                me.touch.tap = Some((web_time::Instant::now(), ev.position));
             }
         }
         TouchPhase::Cancelled if me.touch.active => {
@@ -228,14 +228,14 @@ fn touch_drag(me: &mut BoardView, ev: &TouchDragEvent, hitbox: &Hitbox, window: 
     cx.stop_propagation();
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_family = "wasm"))]
 fn begin_single_touch(me: &mut BoardView, window: &mut Window, cx: &mut Context<BoardView>) {
     if let Some(position) = me.touch.pending_down.take() {
         down(me, &MouseDownEvent { position, click_count: 1, ..Default::default() }, window, cx);
     }
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_family = "wasm"))]
 impl BoardView {
     pub(crate) fn has_board_contact(&self) -> bool { self.touch.active || self.touch.navigating }
 

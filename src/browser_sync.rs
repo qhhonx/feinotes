@@ -41,6 +41,8 @@ pub(crate) enum BrowserSavePhase {
 
 #[wasm_bindgen(module = "/packaging/web/www/bridge.js")]
 extern "C" {
+    #[wasm_bindgen(js_name = installBoardNavigation)]
+    fn install_board_navigation(callback: JsValue);
     fn notify(kind: &str, data: &str);
     #[wasm_bindgen(js_name = copyBoardPng)]
     fn copy_board_png(bytes: &[u8], denied_message: &str);
@@ -858,6 +860,21 @@ pub fn set_document_touch_layout(touch: bool) {
     let _ = with_workspace(|_, _, cx| cx.notify());
 }
 
+fn board_navigation(phase: u8, x: f64, y: f64, next_x: f64, next_y: f64, scale: f64) -> bool {
+    with_workspace(|ws, window, cx| {
+        let Some(board) = ws.editor.as_ref().and_then(|editor| editor.read(cx).board_view()) else { return false };
+        board.update(cx, |board, cx| {
+            match phase {
+                0 => return board.begin_two_finger_navigation(window, cx),
+                1 => board.update_two_finger_navigation([x, y], [next_x, next_y], scale, cx),
+                2 => board.end_two_finger_navigation(),
+                _ => return false,
+            }
+            true
+        })
+    }).unwrap_or(false)
+}
+
 #[wasm_bindgen]
 pub fn start(raw: &str, writable: bool, preferences: Option<String>, invitation_preview: Option<bool>, initial_shares: Option<String>, shared_edit_preview: Option<bool>, restored_library: Option<String>, restore_shared: Option<bool>) -> Result<(), JsValue> {
     WRITE_ACCESS.with(|slot| slot.set(writable));
@@ -866,6 +883,8 @@ pub fn start(raw: &str, writable: bool, preferences: Option<String>, invitation_
     SHARED_EDIT_PREVIEW.with(|slot| slot.set(shared_edit_preview.unwrap_or(false) && initial_shares.is_some()));
     console_error_panic_hook::set_once(); gpui_web::init_logging();
     let journal = parse_library(raw)?;
+    let navigation = Closure::<dyn FnMut(u8, f64, f64, f64, f64, f64) -> bool>::new(board_navigation);
+    install_board_navigation(navigation.into_js_value());
     JOURNAL.with(|slot| *slot.borrow_mut() = Some(journal));
     if let Some(raw) = initial_shares {
         replace_room_data(&raw)?;

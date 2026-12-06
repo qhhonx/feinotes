@@ -50,3 +50,43 @@ export async function writeDocumentClipboard(text, xml, cut) {
     [richClipboardType]: rich,
   })]);
 }
+
+// GPUI handles the first finger. Only a board that claimed that contact can
+// switch to two-finger navigation. Other canvas surfaces retain their gestures.
+export function installBoardNavigation(navigate) {
+  let pair;
+  const end = () => {
+    if (pair) navigate(2, 0, 0, 0, 0, 1);
+    pair = undefined;
+  };
+  const sample = (a, b, rect) => ({
+    x: (a.clientX + b.clientX) / 2 - rect.left,
+    y: (a.clientY + b.clientY) / 2 - rect.top,
+    span: Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY),
+  });
+  document.addEventListener('touchstart', event => {
+    if (event.touches.length !== 2 || pair) return;
+    const [a, b] = event.touches;
+    if (!(a.target instanceof HTMLCanvasElement) || a.target !== b.target) return;
+    if (navigate(0, 0, 0, 0, 0, 1)) {
+      pair = {ids: [a.identifier, b.identifier], canvas: a.target, last: sample(a, b, a.target.getBoundingClientRect())};
+      if (event.cancelable) event.preventDefault();
+    }
+  }, {passive: false});
+  document.addEventListener('touchmove', event => {
+    if (!pair) return;
+    const [a, b] = pair.ids.map(id => Array.from(event.touches).find(t => t.identifier === id));
+    if (!a || !b) return end();
+    const next = sample(a, b, pair.canvas.getBoundingClientRect());
+    const last = pair.last;
+    navigate(1, last.x, last.y, next.x, next.y, last.span && next.span ? next.span / last.span : 1);
+    pair.last = next;
+    if (event.cancelable) event.preventDefault();
+  }, {passive: false});
+  const released = event => {
+    if (pair && Array.from(event.changedTouches).some(t => pair.ids.includes(t.identifier))) end();
+  };
+  document.addEventListener('touchend', released);
+  document.addEventListener('touchcancel', released);
+  window.addEventListener('blur', end);
+}

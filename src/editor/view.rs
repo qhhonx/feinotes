@@ -1228,7 +1228,7 @@ impl Editor {
     }
 
     pub(super) fn can_insert_database(&self) -> bool {
-        !crate::WEB_LIBRARY && !self.read_only && !self.preview && (crate::DATATABLE || crate::FEI_NOTES && !self.database_locked && self.embedded_store.is_some())
+        !self.read_only && !self.preview && (crate::DATATABLE || crate::FEI_NOTES && !self.database_locked && (crate::WEB_LIBRARY || self.embedded_store.is_some()))
     }
 
     fn new_embedded_table(&mut self) -> anyhow::Result<String> {
