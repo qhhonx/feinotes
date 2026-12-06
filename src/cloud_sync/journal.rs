@@ -5,7 +5,7 @@
 
 use anyhow::{Context, Result, ensure};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
-use loro::{ExportMode, LoroDoc, VersionVector};
+use loro::{EncodedBlobMode, ExportMode, LoroDoc, VersionVector};
 use crate::cloud_checkpoint::{RECENT_VERSIONS, archive_frontiers};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use rusqlite::types::{Value, ValueRef};
@@ -178,7 +178,7 @@ fn put_state(db: &Connection, key: &str, data: &[u8]) -> Result<()> {
 }
 
 const CATALOGUE_PAUSED: &str = "catalogue_replay_paused";
-const CATALOGUE_REPLAY_UPGRADE: &str = "catalogue_replay_attempted_loro_1_18";
+const CATALOGUE_REPLAY_UPGRADE: &str = "catalogue_replay_attempted_covering_checkpoint";
 const DOCUMENT_REPLAY_UPGRADE: &str = "table_alias_projection_v2";
 const SHARED_BOARD: &str = "shared_standalone_board";
 
@@ -227,6 +227,36 @@ fn open_replay_snapshot(snapshot: &[u8]) -> Result<LoroDoc, ReplayFailure> {
     with_replay_candidate(doc, |doc| doc.import(snapshot)).map(|(doc, _)| doc)
 }
 
+fn replay_catalogue_from_checkpoint(
+    edits: &[Vec<u8>],
+    local: &VersionVector,
+    peer: u64,
+) -> Option<(LoroDoc, bool)> {
+    // Replaying an overlapping snapshot as an incremental edit can panic.
+    // Start from a complete checkpoint only if it contains every local change,
+    // including any edits staged for upload during this merge.
+    for (index, checkpoint) in edits.iter().enumerate() {
+        let Ok(meta) = LoroDoc::decode_import_blob_meta(checkpoint, true) else { continue };
+        if meta.mode != EncodedBlobMode::Snapshot || !meta.partial_end_vv.includes_vv(local) {
+            continue;
+        }
+        let replay = with_replay_candidate(LoroDoc::new(), |doc| {
+            if doc.import(checkpoint)?.pending.is_some() || !doc.oplog_vv().includes_vv(local) {
+                return Ok(None);
+            }
+            let remaining: Vec<_> = edits.iter().enumerate()
+                .filter(|(other, _)| *other != index)
+                .map(|(_, edit)| edit.clone())
+                .collect();
+            let pending = doc.import_batch(&remaining)?.pending.is_some();
+            doc.set_peer_id(peer)?;
+            Ok(Some(pending))
+        });
+        if let Ok((doc, Some(pending))) = replay { return Some((doc, pending)); }
+    }
+    None
+}
+
 fn stage_catalogue(db: &Connection, peer: u64, personal: bool, writable: bool, paused: bool,
     local: &catalogue::Catalogue, seen: &catalogue::Catalogue, awaiting_predecessor: &mut bool) -> Result<Option<(LoroDoc, VersionVector)>>
 {
@@ -251,15 +281,23 @@ fn stage_catalogue(db: &Connection, peer: u64, personal: bool, writable: bool, p
         return Ok(Some((catalogue, before)));
     }
     let snapshot = catalogue.export(ExportMode::Snapshot)?;
-    let (candidate, pending) = with_replay_candidate(LoroDoc::new(), |doc| {
+    let (candidate, pending, recovered_from_checkpoint) = match with_replay_candidate(LoroDoc::new(), |doc| {
         doc.import(&snapshot)?;
         let pending = doc.import_batch(&edits)?.pending.is_some();
         doc.set_peer_id(peer)?;
         Ok(pending)
-    })?;
+    }) {
+        Ok((candidate, pending)) => (candidate, pending, false),
+        Err(error) => {
+            let Some((candidate, pending)) = replay_catalogue_from_checkpoint(&edits, &catalogue.oplog_vv(), peer) else {
+                return Err(error.into());
+            };
+            (candidate, pending, true)
+        }
+    };
     if pending {
         *awaiting_predecessor = true;
-        if paused { return Ok(None); }
+        if paused && !recovered_from_checkpoint { return Ok(None); }
         // Keep records with missing history byte-for-byte. Persist the causally
         // complete changes from this batch with the catalogue projection so a
         // lone gap cannot prevent unrelated folders and lists from updating.
@@ -1436,7 +1474,7 @@ impl Journal {
         // decode the entire library index again just to fetch a CloudKit page.
         let version: i64 = self.db.pragma_query_value(None, "data_version", |row| row.get(0))?;
         let paused = self.catalogue_paused()?;
-        // Retry an existing pause once after the Loro upgrade. Keep the
+        // Retry an existing pause once with checkpoint recovery. Keep the
         // durable pause if its original records still cannot be applied.
         let upgraded = paused && get_state(&self.db, CATALOGUE_REPLAY_UPGRADE)?.is_none();
         let document_recovery_available = get_state(&self.db, DOCUMENT_REPLAY_UPGRADE)?.is_none();
@@ -2031,6 +2069,46 @@ fn stalled_apply_refetches_a_missing_predecessor_without_discarding_queues() -> 
     assert_eq!(journal.counts()?.0, prior.0);
     assert_eq!(journal.text_state(&id)?.unwrap().oplog_vv(), state.oplog_vv());
     assert!(store.list().iter().any(|entry| entry.id == new_local));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn covering_checkpoint_recovers_catalogue_without_discarding_pending_or_local_history() -> Result<()> {
+    let local = LoroDoc::new();
+    local.set_peer_id(50)?;
+    local.get_map("entries").insert("local", true)?;
+    local.get_map("purged-entries").insert("purged", true)?;
+    let local_version = local.oplog_vv();
+
+    let cloud = local.fork();
+    cloud.set_peer_id(51)?;
+    cloud.get_map("entries").insert("checkpoint", true)?;
+    let checkpoint = cloud.export(ExportMode::Snapshot)?;
+    let checkpoint_version = cloud.oplog_vv();
+    cloud.get_map("entries").insert("ready", true)?;
+    let ready = cloud.export(ExportMode::updates(&checkpoint_version))?;
+    let missing_version = cloud.oplog_vv();
+    cloud.get_map("entries").insert("predecessor", true)?;
+    let predecessor = cloud.export(ExportMode::updates(&missing_version))?;
+    let after_predecessor = cloud.oplog_vv();
+    cloud.get_map("entries").insert("pending", true)?;
+    let pending = cloud.export(ExportMode::updates(&after_predecessor))?;
+
+    let (recovered, awaiting) = replay_catalogue_from_checkpoint(
+        &[checkpoint.clone(), pending.clone(), ready], &local_version, 50,
+    ).context("Missing recovery from covering checkpoint")?;
+    assert!(awaiting);
+    assert!(recovered.oplog_vv().includes_vv(&local_version));
+    for entry in ["local", "checkpoint", "ready"] {
+        assert!(recovered.get_map("entries").get(entry).is_some());
+    }
+    assert!(recovered.get_map("purged-entries").get("purged").is_some());
+    recovered.import_batch(&[predecessor, pending])?;
+    assert_eq!(recovered.get_deep_value(), cloud.get_deep_value());
+
+    local.get_map("entries").insert("outbox-only", true)?;
+    assert!(replay_catalogue_from_checkpoint(&[checkpoint], &local.oplog_vv(), 50).is_none());
     Ok(())
 }
 
