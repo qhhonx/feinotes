@@ -5,7 +5,12 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-pub(crate) const PREFIX: &str = "https://feinotes.app/o/?id=";
+const PREFIX: &str = "https://feinotes.app/o/?id=";
+const APP_PREFIX: &str = "feinotes://o/?id=";
+
+pub(crate) fn incoming(url: &str) -> bool {
+    url.starts_with("https://feinotes.app/o/") || url.starts_with("feinotes://o/")
+}
 const V1: u8 = 0x10;
 const DOMAIN: &[u8] = b"feinotes-object-scope-v1\0";
 
@@ -53,7 +58,7 @@ impl Link {
     }
 
     pub(crate) fn parse(url: &str) -> Option<Self> {
-        let encoded = url.strip_prefix(PREFIX)?;
+        let encoded = url.strip_prefix(PREFIX).or_else(|| url.strip_prefix(APP_PREFIX))?;
         if encoded.len() != 44 { return None; }
         let mut bytes = [0; 33];
         if URL_SAFE_NO_PAD.decode_slice(encoded, &mut bytes).ok()? != bytes.len() { return None; }
@@ -119,6 +124,11 @@ mod tests {
             let url = link.url();
             assert_eq!(url, format!("{PREFIX}{expected}"));
             assert_eq!(Link::parse(&url), Some(link));
+            let app_url = format!("{APP_PREFIX}{expected}");
+            assert!(incoming(&app_url));
+            assert_eq!(Link::parse(&app_url), Some(link));
+            assert!(Link::parse(&format!("{app_url}#document")).is_none());
+            assert!(Link::parse(&app_url.replace("feinotes://o/", "feinotes://o.example/")).is_none());
             assert!(Link::parse(&format!("{url}&type=folder")).is_none());
             assert!(Link::parse(&url.replace("feinotes.app", "feinotes.app.example")).is_none());
         }

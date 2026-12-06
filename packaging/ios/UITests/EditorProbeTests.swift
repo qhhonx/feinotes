@@ -1179,7 +1179,7 @@ final class EditorProbeTests: XCTestCase {
 
         let field = app.textFields["fei.share.invitation-link"]
         XCTAssertTrue(field.waitForExistence(timeout: 12))
-        XCTAssertEqual(field.value as? String,"https://feinotes.app/share/?v=2&u=" + token)
+        XCTAssertEqual(field.value as? String,"https://feinotes.app/s/?v=2&u=" + token)
         let accept = app.buttons["fei.share.accept"]
         XCTAssertTrue(accept.isEnabled)
         XCTAssertFalse(app.navigationBars["FEI_SHARED_READONLY"].exists)

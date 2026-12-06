@@ -2,7 +2,8 @@
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 
-const WEB: &str = "https://feinotes.app/share/?";
+const WEB: &str = "https://feinotes.app/s/?";
+const LEGACY_WEB: &str = "https://feinotes.app/share/?";
 const APP: &str = "feinotes://share/?";
 const V2: &str = "v=2&u=";
 const LEGACY_REGIONS: [(&str, &str); 2] = [("c=", "https://www.icloud.com.cn/share/"), ("g=", "https://www.icloud.com/share/")];
@@ -25,7 +26,7 @@ fn apple(value: &str) -> bool {
 pub(crate) fn cloud(value: &str) -> Result<String> {
     let value = value.trim();
     if apple(value) { return Ok(value.into()); }
-    let query = value.strip_prefix(WEB).or_else(|| value.strip_prefix(APP)).unwrap_or_default();
+    let query = [WEB, LEGACY_WEB, APP].into_iter().find_map(|prefix| value.strip_prefix(prefix)).unwrap_or_default();
     for (region, host) in LEGACY_REGIONS {
         if let Some(id) = query.strip_prefix(region) {
             ensure!(!id.is_empty() && id.len() <= 256
@@ -57,7 +58,9 @@ pub(crate) fn branded(value: &str) -> Result<String> {
 
 pub(crate) fn invitation_url(value: &str) -> Option<String> { branded(value).ok() }
 
-pub(crate) fn incoming(value: &str) -> bool { value.starts_with("https://feinotes.app/share/") || value.starts_with("feinotes://share/") }
+pub(crate) fn incoming(value: &str) -> bool {
+    [WEB, LEGACY_WEB, APP].into_iter().any(|prefix| value.starts_with(prefix.trim_end_matches('?')))
+}
 
 #[cfg(test)]
 mod tests {
@@ -70,13 +73,18 @@ mod tests {
             "https://www.icloud.com/share/0synthetic?callback=https://example.test/#Document"] {
             let web = branded(apple)?;
             assert_eq!(cloud(&web)?, apple);
+            let legacy = web.replacen(WEB, LEGACY_WEB, 1);
+            assert!(incoming(&legacy));
+            assert!(incoming(&web));
+            assert_eq!(cloud(&legacy)?, apple);
+            assert_eq!(branded(&legacy)?, web);
             assert_eq!(cloud(&web.replacen(WEB, APP, 1))?, apple);
             assert_eq!(branded(&web)?, web);
             assert_eq!(pasted_invitation(&format!("邀请你在飞记中协作《验收样文》\n{web}"))?, apple);
             assert_eq!(pasted_invitation(&format!("Join me in Fei Notes: Test document {apple}"))?, apple);
         }
         assert_eq!(branded("https://www.icloud.com/share/0synthetic")?,
-            "https://feinotes.app/share/?v=2&u=aHR0cHM6Ly93d3cuaWNsb3VkLmNvbS9zaGFyZS8wc3ludGhldGlj");
+            "https://feinotes.app/s/?v=2&u=aHR0cHM6Ly93d3cuaWNsb3VkLmNvbS9zaGFyZS8wc3ludGhldGlj");
         Ok(())
     }
 
@@ -84,7 +92,7 @@ mod tests {
     fn legacy_invitation_opens_but_copies_as_v2() -> Result<()> {
         for (region, host) in LEGACY_REGIONS {
             let raw = format!("{host}0synthetic_ABC-123");
-            for prefix in [WEB, APP] {
+            for prefix in [WEB, LEGACY_WEB, APP] {
                 let legacy = format!("{prefix}{region}0synthetic_ABC-123");
                 assert_eq!(cloud(&legacy)?, raw);
                 assert_eq!(branded(&legacy)?, branded(&raw)?);

@@ -9,8 +9,7 @@ use uuid::Uuid;
 
 impl Workspace {
     pub(crate) fn object_link_available(&self, cx: &App) -> bool {
-        // Keep Production copy actions hidden until the HTTPS landing page is available.
-        env!("FEI_CLOUD_NAMESPACE").starts_with("Development:") && !crate::cloud_restore::local_only()
+        !crate::cloud_restore::local_only()
             && cx.try_global::<SharedStore>().is_some_and(|store| object_link::identity(store.root(), cx).is_some())
     }
 

@@ -852,7 +852,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
             let id = std::fs::read_to_string(root.join("qa-public-note"))?;
             let room = ws.current_room(cx).context("Public share did not stay open")?;
             ensure!(ws.current.as_deref() == Some(id.as_str()) && room.scope.note == id && !shared::public_link_pending(&personal, &room), "Public share did not retain the original document");
-            ensure!(ws.sharing.copied_text.as_deref() == Some("邀请你在飞记中协作《Personal fixture》\nhttps://feinotes.app/share/?v=2&u=aHR0cHM6Ly93d3cuaWNsb3VkLmNvbS9zaGFyZS9zeW50aGV0aWMtZmVpLXVp")
+            ensure!(ws.sharing.copied_text.as_deref() == Some("邀请你在飞记中协作《Personal fixture》\nhttps://feinotes.app/s/?v=2&u=aHR0cHM6Ly93d3cuaWNsb3VkLmNvbS9zaGFyZS9zeW50aGV0aWMtZmVpLXVp")
                 && ws.sharing.message.is_none(), "Readback did not recover the lost acknowledgement");
             Ok(())
         })??,
@@ -866,7 +866,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
         "public-link-close" => primary.update(cx, |ws, window, cx| -> Result<()> {
             let reply = ws.sharing.reply.as_ref().context("Missing public share state")?;
             ensure!(reply.audience == Audience::LinkReadOnly && reply.members.is_empty() && reply.url.is_some(), "Link must be read-only");
-            ensure!(ws.sharing.copied_text.as_deref() == Some("Join me in Fei Notes: Personal fixture\nhttps://feinotes.app/share/?v=2&u=aHR0cHM6Ly93d3cuaWNsb3VkLmNvbS9zaGFyZS9zeW50aGV0aWMtZmVpLXVp"),
+            ensure!(ws.sharing.copied_text.as_deref() == Some("Join me in Fei Notes: Personal fixture\nhttps://feinotes.app/s/?v=2&u=aHR0cHM6Ly93d3cuaWNsb3VkLmNvbS9zaGFyZS9zeW50aGV0aWMtZmVpLXVp"),
                 "Copying an existing invitation did not include its English message");
             ws.confirm_close_link(window, cx);
             ensure!(!ws.sharing.busy && ws.sharing.close_link_confirm, "Closing must ask for confirmation");
@@ -970,7 +970,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
             let reply = shared::manage(&personal, &room, "members", "", None)?;
             ensure!(reply.audience == Audience::LinkReadWrite && reply.members.is_empty()
                 && !shared::public_link_pending(&personal, &room)
-                && ws.sharing.copied_text.as_deref() == Some("Join me in Fei Notes: Public editing fixture\nhttps://feinotes.app/share/?v=2&u=aHR0cHM6Ly93d3cuaWNsb3VkLmNvbS9zaGFyZS9zeW50aGV0aWMtZmVpLXVp"),
+                && ws.sharing.copied_text.as_deref() == Some("Join me in Fei Notes: Public editing fixture\nhttps://feinotes.app/s/?v=2&u=aHR0cHM6Ly93d3cuaWNsb3VkLmNvbS9zaGFyZS9zeW50aGV0aWMtZmVpLXVp"),
                 "New public editing invitation did not match confirmed access or include its English message");
             eprintln!("PUBLIC_LINK_EDIT_UI_OK selection=explicit creation=new-document copy=confirmed");
             Ok(())
@@ -1071,7 +1071,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
                         ws.open_member_management(room.clone(), window, cx);
                     }
                     "members" => {
-                        ensure!(ws.sharing.copied_text.as_ref().is_some_and(|text| text.contains("https://feinotes.app/share/?v=2&u=") && text.lines().count() == 2 && !text.contains("Apple")), "Creation did not copy an invitation message");
+                        ensure!(ws.sharing.copied_text.as_ref().is_some_and(|text| text.contains("https://feinotes.app/s/?v=2&u=") && text.lines().count() == 2 && !text.contains("Apple")), "Creation did not copy an invitation message");
                         ensure!(ws.sharing.message.as_ref().is_none_or(|(error, _)| *error), "Success text still occupies sheet feedback");
                         ensure!(ws.sharing.original.is_some(), "Creation lost original cleanup option");
                         ensure!(matches!(ws.sharing.sheet, Some(Sheet::Members(_))), "Invitation did not open contextual management");

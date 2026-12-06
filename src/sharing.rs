@@ -508,7 +508,7 @@ impl Workspace {
     }
 
     pub(crate) fn receive_invitation(&mut self, link: String, window: &mut Window, cx: &mut Context<Self>) {
-        if link.starts_with("https://feinotes.app/o/") {
+        if cloud_sync::object_link::incoming(&link) {
             self.receive_object_link(&link, window, cx);
             return;
         }

@@ -287,7 +287,7 @@ impl Incoming {
 
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
 fn is_app_url(url: &str) -> bool {
-    crate::sharing::links::incoming(url) || url.starts_with("https://feinotes.app/o/") || is_clip_url(url)
+    crate::sharing::links::incoming(url) || crate::cloud_sync::object_link::incoming(url) || is_clip_url(url)
 }
 
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
