@@ -312,8 +312,8 @@ pub struct Editor {
     pub(super) layout: super::catalogue::PageLayout,
     /// 文档目录 pinned open (per document).
     pub cat_pinned: bool,
-    #[cfg(target_os = "ios")]
     pub(crate) cat_overlay_open: bool,
+    pub(super) cat_pin_dismissed: bool,
     /// Child pages of the open document (kept current by the workspace).
     pub sub_pages: Vec<SubPage>,
     pub(super) cat_entries: Rc<Vec<super::catalogue::CatEntry>>,
@@ -629,8 +629,8 @@ impl Editor {
             handoff_theme: None,
             layout: Default::default(),
             cat_pinned: false,
-            #[cfg(target_os = "ios")]
             cat_overlay_open: false,
+            cat_pin_dismissed: false,
             sub_pages: vec![],
             cat_entries: Rc::default(),
             cat_generation: None,
@@ -2596,8 +2596,7 @@ impl Editor {
     }
 
     fn on_escape(&mut self, _: &k::Escape, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(target_os = "ios")]
-        if self.cat_overlay_open { self.cat_overlay_open = false; cx.notify(); return; }
+        if self.layout.cat == super::catalogue::CatMode::Forced { self.close_catalogue(cx); return; }
         if self.author_rail.close_detail() { return cx.notify(); }
         if !self.guard(window, cx) {
             return;

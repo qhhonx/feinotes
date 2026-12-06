@@ -123,8 +123,7 @@ const BTN_W: f32 = 80.;
 
 impl Editor {
     pub fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(target_os = "ios")]
-        { self.cat_overlay_open = false; }
+        self.cat_overlay_open = false;
         let replace = replace && !self.read_only;
         // Seed the query with a single-line selection, like the browser find bar.
         let (a, b) = self.core.ordered();

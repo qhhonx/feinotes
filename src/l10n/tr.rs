@@ -496,6 +496,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("该提醒已被删除。", "Bu hatırlatıcı silindi."),
     ("设置时间", "Saati ayarla"),
     ("提醒", "Hatırlatıcı"),
+    ("固定目录", "İçindekileri sabitle"),
+    ("取消固定目录", "İçindekileri sabitlemeyi kaldır"),
     ("收起目录", "İçindekileri gizle"),
     ("展开目录", "İçindekileri göster"),
     ("#### 空格", "#### Boşluk"),

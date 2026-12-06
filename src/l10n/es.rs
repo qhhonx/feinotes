@@ -455,6 +455,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("该提醒已被删除。", "Este recordatorio se ha eliminado."),
     ("设置时间", "Fijar hora"),
     ("提醒", "Recordatorio"),
+    ("固定目录", "Fijar el índice"),
+    ("取消固定目录", "Desfijar el índice"),
     ("收起目录", "Ocultar índice"),
     ("展开目录", "Mostrar índice"),
     ("#### 空格", "#### Espacio"),

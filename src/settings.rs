@@ -3968,6 +3968,8 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "该提醒已被删除。" => "This reminder was deleted.",
         "设置时间" => "Set time",
         "提醒" => "Reminder",
+        "固定目录" => "Pin table of contents",
+        "取消固定目录" => "Unpin table of contents",
         "收起目录" => "Hide table of contents",
         "展开目录" => "Show table of contents",
         "#### 空格" => "#### Space",

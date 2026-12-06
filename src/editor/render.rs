@@ -1585,6 +1585,7 @@ impl Editor {
                             .flex()
                             .items_start()
                             .child(record_bounds(TITLE, self.block_bounds.clone()))
+                            .children(self.drop_flash_el(TITLE))
                             .children(self.block_comment_marker(TITLE, cx))
                             .children(self.doc_icon_el(cx))
                             .child(div().flex_1().min_w_0().child(r.text_el(TITLE, &self.core.doc.title, spec, Align::Left, Some(crate::settings::text("请输入标题").into())))),

@@ -44,7 +44,7 @@ pub enum CatMode {
     Pinned(f32),
     /// Only the 展开目录 button.
     Unpinned,
-    /// The pane is too narrow to pin: show the manually opened list as an overlay.
+    /// The list floats above the page without reserving a column.
     Forced,
 }
 
@@ -99,13 +99,24 @@ fn page_layout_with_padding(o: f32, max: Option<f32>, has_cat: bool, pinned: boo
 
 /// Centre the document inside the area beside a docked outline. Floating
 /// controls do not participate in measuring the text column.
-#[cfg(any(target_os = "ios",test))]
 fn mobile_page_layout(width: f32, max: Option<f32>, pad: f32, cat: CatMode) -> PageLayout {
     let outline = match cat { CatMode::Pinned(w) => w.min(RESPONSE_MAX), _ => 0. };
     let available = (width - outline).max(0.);
     let inset = pad.clamp(0., available * 0.25);
     let margin = max.map_or(inset, |limit| ((available - limit) / 2.).max(inset));
     PageLayout { ml: outline + margin, mr: margin, content: (available - 2. * margin).max(1.), cat }
+}
+
+/// Preserve the selected interface hue while making small text readable on this surface.
+fn outline_ink(mut ink: Hsla, surface: Hsla) -> Hsla {
+    let bg = crate::theme::luminance(surface) + 0.05;
+    let target = if bg > 0.23 { 0. } else { 1. };
+    for _ in 0..100 {
+        let fg = crate::theme::luminance(ink) + 0.05;
+        if fg.max(bg) / fg.min(bg) >= 4.5 { break; }
+        ink.l += (target - ink.l).clamp(-0.01, 0.01);
+    }
+    ink
 }
 
 /// One catalogue row.
@@ -115,7 +126,6 @@ pub struct CatEntry {
     pub text: SharedString,
     /// 1 for the title and the top heading level present.
     pub level: usize,
-    pub h1: bool,
     /// The page list item showing it (or the one hiding it).
     pub item: usize,
 }
@@ -167,12 +177,11 @@ pub fn entries(doc: &Document) -> Vec<CatEntry> {
         Some(icon) => format!("{icon} {title}"),
         None => title.to_string(),
     };
-    let mut out = vec![CatEntry { id: TITLE, text: title.into(), level: 1, h1: false, item: 0 }];
+    let mut out = vec![CatEntry { id: TITLE, text: title.into(), level: 1, item: 0 }];
     out.extend(raw.into_iter().map(|(id, text, l, item)| CatEntry {
         id,
         text: text.replace('\n', " ").into(),
         level: levels.iter().position(|x| *x == l).unwrap_or(0) + 1,
-        h1: l == 1,
         item,
     }));
     out
@@ -205,14 +214,15 @@ impl Editor {
         }
     }
 
-    #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
-    pub(crate) fn catalogue_visible(&self) -> bool { matches!(self.layout.cat, CatMode::Pinned(_) | CatMode::Forced) }
-
-    #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
-    pub(crate) fn restore_catalogue(&mut self) {
-        if compact_catalogue(f32::from(self.pane_size().width)) { self.cat_overlay_open = true; }
-        else { self.cat_pinned = true; }
+    #[cfg(feature = "cloudkit-sync")]
+    pub(crate) fn restore_catalogue(&mut self, pinned: bool) {
+        self.cat_pinned = pinned;
+        self.cat_pin_dismissed = false;
+        self.cat_overlay_open = !pinned;
     }
+
+    #[cfg(feature = "cloudkit-sync")]
+    pub(crate) fn catalogue_visible(&self) -> bool { matches!(self.layout.cat, CatMode::Pinned(_) | CatMode::Forced) }
 
     /// Width of the text column.
     pub(super) fn content_width(&self) -> f32 {
@@ -248,7 +258,7 @@ impl Editor {
         {
             let max = self.column_max();
             if compact_catalogue(o) {
-                let cat = match (shown, self.cat_overlay_open) {
+                let cat = match (shown, self.cat_overlay_open || (self.cat_pinned && !self.cat_pin_dismissed)) {
                     (false, _) => CatMode::None,
                     (true, false) => CatMode::Unpinned,
                     (true, true) => CatMode::Forced,
@@ -261,12 +271,17 @@ impl Editor {
                 }
                 return;
             }
-            if std::mem::take(&mut self.cat_overlay_open) { self.cat_pinned = true; }
             let cat = page_layout_with_padding(o, max, shown, self.cat_pinned, padding()).cat;
             self.layout = mobile_page_layout(o, max, padding(), cat);
         }
         #[cfg(not(target_os = "ios"))]
         { self.layout = page_layout_with_padding(o, self.column_max(), shown, self.cat_pinned, padding()); }
+        if self.layout.cat == CatMode::Forced && self.cat_pin_dismissed {
+            self.layout.cat = CatMode::Unpinned;
+        } else if self.layout.cat != CatMode::Forced {
+            self.cat_pin_dismissed = false;
+        }
+        if self.layout.cat == CatMode::Unpinned && self.cat_overlay_open { self.layout.cat = CatMode::Forced; }
     }
 
     /// Scroll-spy: the last heading at most 90px below the viewport top. A
@@ -331,6 +346,12 @@ impl Editor {
         cx.notify();
     }
 
+    pub(super) fn close_catalogue(&mut self, cx: &mut Context<Self>) {
+        self.cat_overlay_open = false;
+        if matches!(self.layout.cat, CatMode::Pinned(_)) { self.set_cat_pinned(false, cx); }
+        else { self.cat_pin_dismissed = self.cat_pinned; cx.notify(); }
+    }
+
     pub(super) fn unfold_navigation_target(&mut self, id: BlockId, cx: &mut Context<Self>) {
         if self.item_of(id).is_some() { return; }
         self.core.unfold_to(id);
@@ -344,6 +365,7 @@ impl Editor {
     pub(super) fn jump_to_heading(&mut self, id: BlockId, cx: &mut Context<Self>) {
         self.cat_active = Some(id);
         self.cat_jump = Some(id);
+        self.drop_flash = Some((vec![id], web_time::Instant::now()));
         if id == TITLE {
             self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
         } else {
@@ -362,47 +384,49 @@ impl Editor {
         }
         let floating = mode == CatMode::Forced;
         let mobile = cfg!(target_os = "ios");
-        let pinned = matches!(mode, CatMode::Pinned(_) | CatMode::Forced);
-        // The collapsed control must fit inside even a compact theme's page gutter.
-        let compact = !pinned && padding() < 42.;
-        let pin = div()
-            .id(SharedString::from(format!("cat-pin-{pinned}")))
-            .absolute()
-            .left(px(if mobile || compact { 0. } else { 14. }))
-            .top(px(if mobile { 0. } else { 10. }))
-            .size(px(if mobile { 44. } else { 24. }))
-            .rounded(px(4.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .role(gpui::Role::Button)
-            .accessibility_id("fei.catalogue.toggle")
-            .aria_label(crate::settings::text(if pinned { "收起目录" } else { "展开目录" }))
-            .group("cat-pin")
+        let pane = self.pane_size();
+        let width = f32::from(pane.width);
+        let open = mode != CatMode::Unpinned;
+        let pinned = matches!(mode, CatMode::Pinned(_));
+        let native = cfg!(any(target_os = "ios", target_os = "macos")) && crate::FEI_NOTES;
+        #[cfg(not(target_os = "ios"))]
+        let can_pin = width >= RESPONSE_MIN + left_padding() + EDITOR_MIN + padding();
+        #[cfg(target_os = "ios")]
+        let can_pin = !compact_catalogue(width);
+        let can_pin = can_pin && native;
+        // Keep the hit box inside the pane even when the glyph is centred in a narrow margin.
+        let closed_margin = if pinned && mobile {
+            mobile_page_layout(width, self.column_max(), padding(), CatMode::Unpinned).ml
+        } else { self.layout.ml };
+        let center = if mobile { closed_margin / 2. } else { 24. };
+        let hit = if mobile { 44. } else { 32. };
+        let hit_left = (center - hit / 2.).max(0.);
+        let toggle = div().id("catalogue-toggle").absolute().left(px(hit_left))
+            .top(px(if mobile { 0. } else { 6. })).size(px(hit)).rounded(px(4.))
+            .role(gpui::Role::Button).accessibility_id("fei.catalogue.toggle").cursor_pointer()
+            .aria_label(crate::settings::text(if open { "收起目录" } else { "展开目录" }))
             .hover(|s| s.bg(Theme::fill_hover_strong()))
-            .active(|s| s.bg(theme::ta(31, 35, 41, 0.2)))
-            .child(
-                icon(if pinned { "catalogue-collapse" } else { "catalogue-list" }, 18., Theme::icon())
-                    .group_hover("cat-pin", |s| s.text_color(Theme::primary_500())),
-            )
-            .tip_label(if pinned { crate::settings::text("收起目录") } else { crate::settings::text("展开目录") }.into(), TipSide::Above)
-            .on_click(cx.listener(move |ed, _, _, cx| {
+            .map(|d| {
                 #[cfg(target_os = "ios")]
-                if compact_catalogue(f32::from(ed.pane_size().width)) {
-                    ed.cat_overlay_open = !ed.cat_overlay_open;
-                    cx.notify();
-                    return;
-                }
-                ed.set_cat_pinned(!pinned, cx)
+                let d = d.child(super::touch::catalogue_target(true));
+                d
+            })
+            .child(div().absolute().left(px((center - hit_left - 9.).max(0.))).top(px((hit - 18.) / 2.))
+                .child(icon(if open { "catalogue-collapse" } else { "catalogue-list" }, 18., Theme::icon())))
+            .tip_label(crate::settings::text(if open { "收起目录" } else { "展开目录" }).into(), TipSide::Above)
+            .on_click(cx.listener(move |ed, _, _, cx| {
+                if open { ed.close_catalogue(cx); }
+                else if native { ed.cat_pin_dismissed = false; ed.cat_overlay_open = true; cx.notify(); }
+                else { ed.set_cat_pinned(true, cx); }
             }));
-
+        let phone = mobile && width < 600.;
+        let inset = if phone { self.layout.mr } else { 12. };
         let list_w = match mode {
-            CatMode::Pinned(u) => Some(u.min(RESPONSE_MAX) - 4.),
-            CatMode::Forced => Some(UNFOLD.min((f32::from(self.pane_size().width) - 12.).max(44.))),
+            CatMode::Pinned(u) => Some((u.min(RESPONSE_MAX) - inset).max(hit)),
+            CatMode::Forced if phone => Some((width - 2. * inset).max(hit)),
+            CatMode::Forced => Some(UNFOLD.min((width - 2. * inset).max(hit))),
             _ => None,
         };
-        let pane = self.pane_size();
         // Below the cover while it is in view.
         let top = CAT_TOP + self.core.doc.cover.as_ref().map_or(0., |_| {
             let at = self.list.logical_scroll_top();
@@ -411,44 +435,48 @@ impl Editor {
         let top = if mobile { super::render::editor_chrome_insets().0 + 2. } else { top };
         let pin_h = if mobile { 44. } else { PIN_H };
         let bottom = if mobile { super::render::editor_chrome_insets().1 + 16. } else { 40. };
-        let body = list_w.map(|w| self.catalogue_list(w, f32::from(pane.height) - top - pin_h - bottom, window, cx));
-        Some(
-            div()
-                .id("catalogue")
-                .absolute()
-                .left_0()
-                .top(px(top))
-                .pl(px(if mobile || compact { 0. } else { 4. }))
-                .pt(px(pin_h))
-                .block_mouse_except_scroll()
-                .cursor(CursorStyle::Arrow)
-                .when(list_w.is_none(), |d| d.w(px(if mobile { 44. } else if compact { padding() } else { 42. })).h(px(pin_h)).pt_0())
-                .when(floating, |d| d.occlude().bg(Theme::popover_bg()).rounded(px(8.)).shadow_sm())
+        let body = list_w.map(|w| {
+            let row_h = if mobile { 44. } else { ROW_H };
+            let mut surface = div().relative().ml(px(inset)).w(px(w)).overflow_hidden()
+                .when(floating, |d| d.occlude().bg(crate::design::color::popover()).rounded(px(8.)).shadow_sm())
                 .map(|d| {
                     #[cfg(target_os = "ios")]
-                    let d = d.when(floating, |d| d.on_mouse_down_out(cx.listener(|ed, ev: &MouseDownEvent, w, cx| {
-                        if ev.button == MouseButton::Left {
-                            ed.cat_overlay_open = false;
-                            w.prevent_default();
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
+                    let d = d.child(super::touch::catalogue_target(false));
+                    d
+                })
+                .child(self.catalogue_list(w, f32::from(pane.height) - top - pin_h - bottom, can_pin, window, cx));
+            if can_pin {
+                let label = crate::settings::text(if pinned { "取消固定目录" } else { "固定目录" });
+                surface = surface.child(div().id("catalogue-pin").occlude().absolute().right_0().top_0()
+                    .w(px(hit)).h(px(row_h)).flex().items_center().justify_center().cursor_pointer()
+                    .role(gpui::Role::Button).accessibility_id("fei.catalogue.pin").aria_label(label)
+                    .hover(|s| s.bg(Theme::fill_hover_strong()))
+                    .child(icon(if pinned { "pin-off" } else { "pin" }, 16., Theme::icon()))
+                    .tip_label(label.into(), TipSide::Right)
+                    .on_click(cx.listener(move |ed, _, _, cx| {
+                        cx.stop_propagation();
+                        ed.cat_overlay_open = pinned;
+                        ed.set_cat_pinned(!pinned, cx);
                     })));
-                    d
-                })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .map(|d| {
-                    #[cfg(target_os = "ios")]
-                    let d = d.child(super::touch::catalogue_target());
-                    d
-                })
-                .child(pin)
-                .children(body)
-                .into_any_element(),
-        )
+            }
+            surface
+        });
+        Some(div().id("catalogue").absolute().left_0().top(px(top)).pt(px(pin_h))
+            .w(px(list_w.map_or(hit_left + hit, |w| (inset + w).max(hit_left + hit))))
+            .when(body.is_none(), |d| d.h(px(pin_h)).pt_0())
+            .block_mouse_except_scroll().cursor(CursorStyle::Arrow)
+            .when(floating, |d| d.on_mouse_down_out(cx.listener(|ed, ev: &MouseDownEvent, w, cx| {
+                if ev.button == MouseButton::Left {
+                    ed.close_catalogue(cx);
+                    w.prevent_default();
+                    cx.stop_propagation();
+                }
+            })))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(body).child(toggle).into_any_element())
     }
 
-    fn catalogue_list(&mut self, width: f32, max_h: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn catalogue_list(&mut self, width: f32, max_h: f32, can_pin: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // Catalogue-only folding: hide everything deeper below a folded row.
         let entries = self.cat_entries.clone();
         let mut rows: Vec<(CatEntry, bool)> = vec![];
@@ -483,6 +511,8 @@ impl Editor {
         let row_h = if cfg!(target_os = "ios") { 44. } else { ROW_H };
         let h = (n as f32 * row_h + 22.).min(max_h.max(row_h));
         let scrolls = n as f32 * row_h + 22. > h;
+        let surface = if self.layout.cat == CatMode::Forced { crate::design::color::popover() } else { Theme::bg_body() };
+        let active_ink = crate::design::color::interface_ink().map_or_else(Theme::text, |ink| outline_ink(ink, surface));
         let list = uniform_list("catalogue-list", n, move |range, window, _| {
             range
                 .map(|ix| {
@@ -490,13 +520,13 @@ impl Editor {
                     let folded = collapsed.contains(&e.id);
                     let title = e.id == TITLE;
                     let size = if title { 14. } else { 13. };
-                    let indent = INDENT * (e.level - 1) as f32;
+                    let indent = INDENT * if title { 0. } else { e.level as f32 };
                     let avail = text_w - indent - 16.;
                     let runs = crate::editor_ui::ui_runs(&e.text, &TextStyle { font_size: px(size).into(), ..style.clone() }, &[], style.color);
                     let full_w = window.text_system().shape_line(e.text.clone(), px(size), &runs, None).width;
                     // The outline: quiet secondary rows, the current one in full text colour.
                     let on = Some(e.id) == active;
-                    let color = if on { Theme::text() } else { Theme::text_caption() };
+                    let color = if on { active_ink } else { Theme::text_caption() };
                     let (id, ent, ent2) = (e.id, entity.clone(), entity.clone());
                     let group = SharedString::from(format!("cat-row-{ix}"));
                     let row = div()
@@ -546,17 +576,17 @@ impl Editor {
                                 .h(px(22.))
                                 .text_size(px(size))
                                 .line_height(px(22.))
-                                .when(title || e.h1 || on, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                .when(title && can_pin, |d| d.mr(px(if cfg!(target_os = "ios") { 44. } else { 32. })))
+                                .when(title || on, |d| d.font_weight(FontWeight::SEMIBOLD))
                                 .text_color(color)
-                                .hover(|s| s.text_color(Theme::text()))
+                                .when(!on, |d| d.hover(|s| s.text_color(Theme::text())))
                                 .whitespace_nowrap()
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .child(ui_text(e.text.clone())),
                         )
                         .on_click(move |_, _, cx| ent.update(cx, |ed, cx| {
-                            #[cfg(target_os = "ios")]
-                            { ed.cat_overlay_open = false; }
+                            if ed.layout.cat == CatMode::Forced { ed.close_catalogue(cx); }
                             ed.jump_to_heading(id, cx)
                         }));
                     if f32::from(full_w) > avail { row.tip_label(e.text.to_string(), TipSide::Right) } else { row }
@@ -578,6 +608,21 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::{page_layout_with_padding, CatMode, HANDLE_GUTTER, RESPONSE_MIN};
+
+    #[test]
+    fn current_heading_keeps_its_interface_hue_and_reads_on_light_and_dark_surfaces() {
+        for accent in [0x1456f0, 0xffba18, 0x9245be] {
+            let ink: gpui::Hsla = gpui::rgb(accent).into();
+            for background in [0xffffff, 0x262626] {
+                let surface = gpui::rgb(background).into();
+                let result = super::outline_ink(ink, surface);
+                let fg = crate::theme::luminance(result) + 0.05;
+                let bg = crate::theme::luminance(surface) + 0.05;
+                assert!(fg.max(bg) / fg.min(bg) >= 4.5);
+                assert_eq!(result.h, ink.h);
+            }
+        }
+    }
 
     #[test]
     fn mobile_text_stays_centered_with_floating_controls_and_a_docked_outline() {

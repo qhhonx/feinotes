@@ -110,7 +110,7 @@ pub(crate) struct EmbeddedTableView {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum DocumentNavigation {
-    Outline,
+    Outline { #[serde(default)] pinned: bool },
     Index { attachments: bool, query: String },
     Find { query: String, replace: bool, current: Option<usize> },
 }
@@ -125,21 +125,18 @@ impl DocumentNavigation {
             unsafe extern "C" { fn fei_ios_document_navigation(bytes: *mut u8, capacity: usize) -> usize; }
             let mut bytes = [0;640];
             let len = unsafe { fei_ios_document_navigation(bytes.as_mut_ptr(),bytes.len()) };
-            serde_json::from_slice(bytes.get(..len)?).ok().or_else(|| editor.catalogue_visible().then_some(Self::Outline))
+            serde_json::from_slice(bytes.get(..len)?).ok().or_else(|| editor.catalogue_visible().then_some(Self::Outline { pinned: editor.cat_pinned }))
         }
         #[cfg(target_os = "macos")]
-        { editor.cat_pinned.then_some(Self::Outline) }
+        { editor.catalogue_visible().then_some(Self::Outline { pinned: editor.cat_pinned }) }
     }
 
     fn restore(&self, editor: &mut crate::editor::view::Editor, window: &mut Window, cx: &mut Context<crate::editor::view::Editor>) {
         match self {
             Self::Find { query, replace, current } => editor.resume_navigation_find(query,*replace,*current,window,cx),
-            #[cfg(target_os = "macos")]
-            Self::Outline => { editor.cat_pinned = true; cx.notify(); }
+            Self::Outline { pinned } => { editor.restore_catalogue(*pinned); cx.notify(); }
             #[cfg(target_os = "macos")]
             Self::Index {..} => {}
-            #[cfg(target_os = "ios")]
-            Self::Outline => { editor.restore_catalogue(); cx.notify(); }
             #[cfg(target_os = "ios")]
             Self::Index { attachments,query } => editor.present_object_index(*attachments,query,cx),
         }
@@ -880,7 +877,9 @@ mod tests {
         let anchor = Anchor { pos: Pos::new(TITLE,0), row: 4 };
         let reading = Position::Reading { anchor };
         let mut packet = activity(Revision::Digest(document_digest(&Document::default())),reading.clone());
-        for nav in [super::DocumentNavigation::Outline, super::DocumentNavigation::Index { attachments: true, query: "河岸".into() },
+        assert_eq!(serde_json::from_str::<super::DocumentNavigation>(r#"{"kind":"outline"}"#).unwrap(),
+            super::DocumentNavigation::Outline { pinned: false });
+        for nav in [super::DocumentNavigation::Outline { pinned: false }, super::DocumentNavigation::Outline { pinned: true }, super::DocumentNavigation::Index { attachments: true, query: "河岸".into() },
             super::DocumentNavigation::Find { query: "河岸".into(), replace: false, current: Some(1) }] {
             packet.position.as_mut().unwrap().navigation = Some(nav);
             let value = serde_json::to_value(&packet).unwrap();

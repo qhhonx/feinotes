@@ -940,23 +940,56 @@ final class InlineParagraphUITests: XCTestCase {
         try app.tapDocumentOutline(row: row)
     }
 
+    func testOutlineOverDocument() throws {
+        try matchedOpen(river, bundled: true, navigationOnly: true)
+        wait("Closed outline") { self.m3["outlineMode"] as? String == "Unpinned" }
+        let margins = try XCTUnwrap(m3["pageMargins"] as? [CGFloat])
+        XCTAssertEqual(margins[0], margins[1], accuracy: 0.5)
+        let toggle = try XCTUnwrap(m3["outlineToggle"] as? [CGFloat])
+        XCTAssertEqual(toggle[2], 44, accuracy: 0.5)
+        capture("outline-closed")
+        try tapOutline()
+        wait("Outline floats over the same column") { self.m3["outlineMode"] as? String == "Forced" }
+        XCTAssertEqual(m3["pageMargins"] as? [CGFloat], margins)
+        XCTAssertEqual(m3["outlineToggle"] as? [CGFloat], toggle)
+        capture("outline-floating")
+        try tapOutline(row: 2)
+        wait("Selecting a chapter dismisses the floating list") { self.m3["outlineMode"] as? String == "Unpinned" }
+        capture("outline-jump")
+    }
+
     func testOutlineAcrossPadWidths() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         try matchedOpen(river,bundled:true,navigationOnly:true)
         button("fei.ipad.focus").tap()
         wait("Wide single column") { self.button("fei.ipad.focus").isHittable && self.list.isHittable == false }
-        if !(m3["outlineMode"] as? String ?? "").hasPrefix("Pinned") { try tapOutline() }
-        wait("Wide outline is beside the text") { (self.m3["outlineMode"] as? String ?? "").hasPrefix("Pinned") }
+        try tapOutline()
+        wait("Wide opens floating") { self.m3["outlineMode"] as? String == "Forced" }
+        capture("wide-floating")
+        func pin() throws {
+            let rect = try XCTUnwrap(m3["outlineRect"] as? [CGFloat])
+            let origin = app.otherElements["fei.qa.editor-state"].firstMatch.frame.origin
+            app.coordinate(withNormalizedOffset:.zero).withOffset(CGVector(dx: origin.x + rect[0] + rect[2] - 22, dy: origin.y + rect[1] + 22)).tap()
+        }
+        try pin()
+        wait("Pin reserves space beside the text") { (self.m3["outlineMode"] as? String ?? "").hasPrefix("Pinned") }
         try tapOutline(row: 1)
         XCTAssertTrue((m3["outlineMode"] as? String ?? "").hasPrefix("Pinned"))
-        scene("outline-wide")
+        capture("wide-pinned")
         XCUIDevice.shared.orientation = .portrait
-        wait("Portrait releases the text column") { self.m3["outlineMode"] as? String == "Unpinned" }
+        wait("Explicit pin temporarily floats in portrait") { self.m3["outlineMode"] as? String == "Forced" }
+        capture("portrait-floating")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        wait("Explicit pin restores in landscape") { (self.m3["outlineMode"] as? String ?? "").hasPrefix("Pinned") }
+        try pin()
+        wait("Unpin leaves the list open") { self.m3["outlineMode"] as? String == "Forced" }
+        XCUIDevice.shared.orientation = .portrait
+        wait("Portrait layout") { self.app.frame.height > self.app.frame.width }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        wait("Landscape layout") { self.app.frame.width > self.app.frame.height }
+        XCTAssertEqual(m3["outlineMode"] as? String, "Forced")
         try tapOutline()
-        wait("Portrait uses an overlay") { self.m3["outlineMode"] as? String == "Forced" }
-        scene("outline-portrait")
-        try tapOutline()
-        wait("Closing preserves browsing") { self.button("fei.edit.find").isHittable && self.m3["outlineMode"] as? String == "Unpinned" }
+        wait("Close preserves browsing") { self.m3["outlineMode"] as? String == "Unpinned" }
     }
 
     func testObjectIndexFromToolbarAndDocumentMenu() throws {
@@ -1356,10 +1389,10 @@ extension XCUIApplication {
     }
 
     func tapDocumentOutline(row: Int? = nil) throws {
-        let bounds = try XCTUnwrap(documentOutlineState["outlineRect"] as? [CGFloat])
+        let bounds = try XCTUnwrap(documentOutlineState[row == nil ? "outlineToggle" : "outlineRect"] as? [CGFloat])
         let origin = otherElements["fei.qa.editor-state"].firstMatch.frame.origin
         let x = row == nil ? 22 : 90
-        let y = row.map { 44 + $0 * 44 + 18 } ?? 22
+        let y = row.map { $0 * 44 + 18 } ?? 22
         coordinate(withNormalizedOffset:.zero).withOffset(CGVector(dx:origin.x+bounds[0]+CGFloat(x),dy:origin.y+bounds[1]+CGFloat(y))).tap()
     }
 }
