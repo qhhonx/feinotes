@@ -1,4 +1,4 @@
-Fix from user feedback
+Thanks for your feedback
 Fixed Chrome data folder selection in the clipper setup. The picker opens the Chrome data folder and asks you to choose again if you select a different folder.
 
 Date reminders and collaboration status
@@ -8,4 +8,5 @@ Interface text size
 The toolbar, sidebar and menus follow the interface text size, including their icons and click areas.
 
 Feedback
+Please keep sharing issues and suggestions.
 In Fei Notes, open Settings → About → Telegram Feedback Group. In TestFlight, select Fei Notes and choose Send Beta Feedback. You can attach a screenshot.
