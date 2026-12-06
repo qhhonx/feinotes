@@ -97,6 +97,17 @@ fn page_layout_with_padding(o: f32, max: Option<f32>, has_cat: bool, pinned: boo
     PageLayout { ml, mr, content: o - ml - mr, cat: CatMode::Pinned(ml - left_pad) }
 }
 
+/// Centre the document inside the area beside a docked outline. Floating
+/// controls do not participate in measuring the text column.
+#[cfg(any(target_os = "ios",test))]
+fn mobile_page_layout(width: f32, max: Option<f32>, pad: f32, cat: CatMode) -> PageLayout {
+    let outline = match cat { CatMode::Pinned(w) => w.min(RESPONSE_MAX), _ => 0. };
+    let available = (width - outline).max(0.);
+    let inset = pad.clamp(0., available * 0.25);
+    let margin = max.map_or(inset, |limit| ((available - limit) / 2.).max(inset));
+    PageLayout { ml: outline + margin, mr: margin, content: (available - 2. * margin).max(1.), cat }
+}
+
 /// One catalogue row.
 #[derive(Clone, Debug)]
 pub struct CatEntry {
@@ -234,22 +245,28 @@ impl Editor {
             return;
         }
         #[cfg(target_os = "ios")]
-        if compact_catalogue(o) {
-            let mut layout = page_layout_with_padding(o, self.column_max(), false, false, padding());
-            if o < 700. || unsafe { crate::ipad::fei_ios_is_phone() } {
-                let margin = crate::editor_theme::style().num_override("mobile.page.padding").unwrap_or(18.).clamp(0., (o * 0.25).max(0.));
-                let gutter = if super::overlays::mobile_block_handles() { HANDLE_GUTTER } else { 48. };
-                layout.ml = margin.max(gutter);
-                layout.mr = margin;
-                layout.content = (o - layout.ml - layout.mr).max(1.);
+        {
+            let max = self.column_max();
+            if compact_catalogue(o) {
+                let cat = match (shown, self.cat_overlay_open) {
+                    (false, _) => CatMode::None,
+                    (true, false) => CatMode::Unpinned,
+                    (true, true) => CatMode::Forced,
+                };
+                if o < 700. || unsafe { crate::ipad::fei_ios_is_phone() } {
+                    let pad = crate::editor_theme::style().num_override("mobile.page.padding").unwrap_or(18.);
+                    self.layout = mobile_page_layout(o, None, pad, cat);
+                } else {
+                    self.layout = mobile_page_layout(o, max, padding(), cat);
+                }
+                return;
             }
-            if shown { layout.cat = if self.cat_overlay_open { CatMode::Forced } else { CatMode::Unpinned }; }
-            self.layout = layout;
-            return;
+            if std::mem::take(&mut self.cat_overlay_open) { self.cat_pinned = true; }
+            let cat = page_layout_with_padding(o, max, shown, self.cat_pinned, padding()).cat;
+            self.layout = mobile_page_layout(o, max, padding(), cat);
         }
-        #[cfg(target_os = "ios")]
-        if std::mem::take(&mut self.cat_overlay_open) { self.cat_pinned = true; }
-        self.layout = page_layout_with_padding(o, self.column_max(), shown, self.cat_pinned, padding());
+        #[cfg(not(target_os = "ios"))]
+        { self.layout = page_layout_with_padding(o, self.column_max(), shown, self.cat_pinned, padding()); }
     }
 
     /// Scroll-spy: the last heading at most 90px below the viewport top. A
@@ -561,6 +578,20 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::{page_layout_with_padding, CatMode, HANDLE_GUTTER, RESPONSE_MIN};
+
+    #[test]
+    fn mobile_text_stays_centered_with_floating_controls_and_a_docked_outline() {
+        for (width, pad, max) in [(402., 26., None), (440., 29., None), (650., 26., None),
+            (756., 28., Some(820.)), (1194., 66., Some(820.)), (1366., 28., None)] {
+            for (mode, reserved) in [(CatMode::None, 0.), (CatMode::Unpinned, 0.), (CatMode::Forced, 0.),
+                (CatMode::Pinned(154.), 154.), (CatMode::Pinned(350.), super::RESPONSE_MAX)] {
+                let layout = super::mobile_page_layout(width, max, pad, mode);
+                assert_eq!(layout.ml - reserved, layout.mr);
+                assert_eq!(layout.ml + layout.content + layout.mr, width);
+                assert!(max.is_none_or(|limit| layout.content <= limit));
+            }
+        }
+    }
 
     #[test]
     fn compact_pages_keep_handles_inside_the_pane_and_clear_of_the_outline() {

@@ -434,7 +434,8 @@ impl Editor {
         let origin = point(viewport.left() + px(self.layout.ml - TOUCH_HANDLE_SIZE - 20.), center - extent / 2.);
         let rect = Bounds::new(origin, size(extent,extent));
         (rect.top() >= viewport.top() && rect.bottom() <= viewport.bottom()
-            && rect.left() >= viewport.left() && rect.right() <= viewport.right()).then_some(rect)
+            && rect.left() >= viewport.left() + px(self.layout.ml - self.layout.mr)
+            && rect.right() <= viewport.right()).then_some(rect)
     }
 
     #[cfg(target_os = "ios")]
