@@ -180,6 +180,17 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$RELEASE_SOURCE"
           python3 -B packaging/macos/test-apple-release.py
+      - name: Fetch locked macOS license dependencies
+        if: >-
+          needs.select.outputs.operation == 'testflight' ||
+          needs.select.outputs.operation == 'public-testflight' ||
+          needs.select.outputs.operation == 'store'
+        run: |
+          # License collection resolves Cargo metadata offline for both slices.
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo metadata --format-version=1 --filter-platform "$target" \
+              --locked --no-default-features --features cloudkit-sync >/dev/null
+          done
       - name: Build, distribute or advance the exact release
         env:
           OPERATION: ${{ needs.select.outputs.operation }}

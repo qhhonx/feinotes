@@ -26,16 +26,6 @@
         "text": "dd0815108f8e4002"
       }
     ],
-    "lyon_geom@1.0.20": [
-      {
-        "source": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-MIT",
-        "text": "af6e2a74133b16af"
-      },
-      {
-        "source": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-APACHE",
-        "text": "dd0815108f8e4002"
-      }
-    ],
     "lyon_tessellation@1.0.23": [
       {
         "source": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-MIT",
