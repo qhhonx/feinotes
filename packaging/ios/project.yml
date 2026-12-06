@@ -159,7 +159,7 @@ targets:
           CODE_SIGN_ENTITLEMENTS: ProductCloud.entitlements
         TestFlight:
           MARKETING_VERSION: "1.5.1"
-          CURRENT_PROJECT_VERSION: "1058"
+          CURRENT_PROJECT_VERSION: "1060"
           PRODUCT_BUNDLE_IDENTIFIER: app.feinotes.mac
           RUST_PROFILE: release
           PROVISIONING_PROFILE: $(FEI_IOS_PROFILE_UUID)
@@ -203,7 +203,7 @@ targets:
         TestFlight:
           PRODUCT_BUNDLE_IDENTIFIER: app.feinotes.mac.countdown
           MARKETING_VERSION: "1.5.1"
-          CURRENT_PROJECT_VERSION: "1058"
+          CURRENT_PROJECT_VERSION: "1060"
           PROVISIONING_PROFILE: $(FEI_WIDGET_PROFILE_UUID)
   FeiNotesEditorProbeUITests:
     type: bundle.ui-testing
