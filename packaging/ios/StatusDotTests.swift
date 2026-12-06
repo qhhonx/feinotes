@@ -1,3 +1,4 @@
+import ActivityKit
 import XCTest
 import UIKit
 @testable import FeiNotes
@@ -71,5 +72,55 @@ final class StatusDotTests: XCTestCase {
         window.rootViewController = UINavigationController(rootViewController: collapsed)
         window.layoutIfNeeded()
         XCTAssertTrue(collapsed.visibleUnreadReplies.isEmpty)
+    }
+}
+
+@MainActor
+final class NotificationRoutingTests: XCTestCase {
+    func testTwoLibrariesKeepChronologicalOrderAndRemoveExpiredItems() {
+        typealias Item = FeiReminderNotifications.Plan.Item
+        func item(_ id:String,_ at:Int64) -> Item {
+            .init(identifier:id,document:"note",title:"Task",body:"Due tomorrow",at:at,anchor:"line")
+        }
+        let plan = ["local":[item("L",500),item("old",80)],"cloud":[item("C",200)]]
+        let rows = FeiReminderNotifications.futureRequests(plan,after:100)
+        XCTAssertEqual(rows.map { $0.0 },["cloud","local"])
+        XCTAssertEqual(rows.map { $0.1.identifier },["C","L"])
+    }
+
+    func testOnlyExplicitStartCreatesAnActivityAndRemovingBlockEndsIt() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { throw XCTSkip("Live Activities disabled by system") }
+        let document = UUID().uuidString
+        let start = UInt64(Date().timeIntervalSince1970*1000)
+        let timer = FeiCountdownTracker.Timer(library:"isolated-activity-test", document:document, title:"Meeting",
+            start:start,end:start+60_000,notify:false,english:true)
+        let tracker = FeiCountdownTracker.shared
+        func plan(_ starts:[UInt64]) -> FeiReminderNotifications.Plan {
+            .init(namespace:timer.library,english:true,total:0,requests:[],current:document,timers:starts,
+                  documents:[document],cloud:false,trackedTimers:[document:starts])
+        }
+        func matches() -> [Activity<FeiCountdownAttributes>] {
+            Activity<FeiCountdownAttributes>.activities.filter { $0.attributes.document == document && $0.activityState == .active }
+        }
+        tracker.reconcile(plan([start]))
+        XCTAssertTrue(matches().isEmpty)
+        tracker.start(timer)
+        tracker.start(timer)
+        defer { tracker.reconcile(plan([])) }
+        for _ in 0..<20 where matches().isEmpty { try await Task.sleep(for:.milliseconds(100)) }
+        let actual = try XCTUnwrap(matches().first)
+        XCTAssertEqual(matches().count,1)
+        XCTAssertEqual(actual.content.state.title,"Meeting")
+        tracker.reconcile(plan([]))
+        for _ in 0..<30 where !matches().isEmpty { try await Task.sleep(for:.milliseconds(100)) }
+        XCTAssertTrue(matches().isEmpty)
+    }
+
+    func testCountdownDeepLinkPreservesLibraryDocumentAndStart() throws {
+        let attributes = FeiCountdownAttributes(library:"local+qa",document:"folder/note",start:900)
+        let parts = try XCTUnwrap(URLComponents(url:XCTUnwrap(attributes.url),resolvingAgainstBaseURL:false))
+        XCTAssertEqual(parts.scheme,"fei-countdown-" + (Bundle.main.bundleIdentifier ?? ""))
+        XCTAssertEqual(parts.host,"countdown")
+        XCTAssertEqual(parts.queryItems?.map(\.value),["local+qa","folder/note","900"])
     }
 }

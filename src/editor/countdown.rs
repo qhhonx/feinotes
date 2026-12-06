@@ -32,7 +32,6 @@ const OPTIONS: [u32; 4] = [100, 24, 60, 60];
 const ITEM_RIGHT: [f32; 4] = [204., 136., 68., 0.];
 const SEP_RIGHT: [f32; 3] = [188., 120., 52.];
 /// Dropdown row pitch (menu rows, no gaps) and list height.
-const ITEM_H: f32 = dmenu::ROW_H;
 const LIST_H: f32 = 240.;
 /// Vertical padding of a dropdown list (the menu's, above and below).
 const LIST_PAD: f32 = 2. * dmenu::PAD;
@@ -204,8 +203,8 @@ impl CdUi {
 
 /// Scrolls a dropdown column so value `v` (of `n`) is its first row.
 fn scroll_to(list: &ScrollHandle, v: u32, n: u32) {
-    let max = (n as f32 * ITEM_H + LIST_PAD - LIST_H).max(0.);
-    list.set_offset(point(px(0.), px(-(v as f32 * ITEM_H).min(max))));
+    let max = (n as f32 * dmenu::row_height() + LIST_PAD - LIST_H).max(0.);
+    list.set_offset(point(px(0.), px(-(v as f32 * dmenu::row_height()).min(max))));
 }
 
 /// Records an element's window bounds under `key` (last frame).
@@ -443,7 +442,12 @@ impl Editor {
             let prev = self.cd.last.insert(id, left);
             if prev != Some(left) {
                 dirty = true;
-                ended |= prev.is_some_and(|p| p > 0) && left == 0 && c.notify;
+                if prev.is_some_and(|p| p > 0) && left == 0 && c.notify {
+                    #[cfg(target_os = "ios")]
+                    { unsafe extern "C" { fn fei_ios_timer_has_alert(start:u64) -> bool; } ended |= !unsafe { fei_ios_timer_has_alert(c.start) }; }
+                    #[cfg(not(target_os = "ios"))]
+                    { ended = true; }
+                }
             }
         }
         if ended {
@@ -582,9 +586,28 @@ impl Editor {
             if let Some(block) = self.core.block_mut(existing_id) { block.kind = BlockKind::Countdown(timer); }
             existing_id
         };
+        #[cfg(target_os = "ios")]
+        if let Some(BlockKind::Countdown(timer)) = self.core.kind_of(id) {
+            if let Some((library,document)) = &self.notification_document {
+                crate::ipad_notifications::start_timer(library,document,&self.core.doc.title.text,timer);
+            } else { self.draft_timers.push(timer.start); }
+        }
         self.cd.last.remove(&id);
         self.close_countdown(window, cx);
         self.changed_preserving_viewport(window, cx);
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn attach_notification_document(&mut self,library:String,document:String) {
+        let starts = std::mem::take(&mut self.draft_timers);
+        if !starts.is_empty() {
+            self.core.doc.for_each_block(|block| {
+                if let BlockKind::Countdown(timer) = &block.kind && starts.contains(&timer.start) {
+                    crate::ipad_notifications::start_timer(&library,&document,&self.core.doc.title.text,timer);
+                }
+            });
+        }
+        self.notification_document = Some((library,document));
     }
 
     fn cd_open_drop(&mut self, drop: Drop, cx: &mut Context<Self>) {

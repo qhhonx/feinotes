@@ -1,0 +1,54 @@
+--- a/src/ios/window.rs
++++ b/src/ios/window.rs
+@@ -266,12 +266,16 @@
+ 
+ impl NativeTextContext {
+     fn matches(&self, handler: &mut PlatformInputHandler) -> bool {
+-        if self.focus != handler.focus_id() || !handler.query_accepts_focused_text_input() {
++        Self::matches_text(handler, self.focus, self.origin, &self.text)
++    }
++
++    fn matches_text(handler: &mut PlatformInputHandler, focus: Option<gpui::FocusId>, origin: usize, expected: &str) -> bool {
++        if focus != handler.focus_id() || !handler.query_accepts_focused_text_input() {
+             return false;
+         }
+-        let range = self.origin..self.origin + self.text.encode_utf16().count();
++        let range = origin..origin + expected.encode_utf16().count();
+         let mut actual = None;
+-        handler.text_for_range(range.clone(), &mut actual).is_some_and(|text| text == self.text)
++        handler.text_for_range(range.clone(), &mut actual).is_some_and(|text| text == expected)
+             && actual.is_none_or(|actual| actual == range)
+     }
+ 
+@@ -455,17 +459,29 @@
+                 let range = if context.text == native_before { range } else { 0..0 };
+                 let change = text_change(&context.text, after, range);
+                 change.map(|(range, replacement)| (
+-                    context.origin + range.start..context.origin + range.end, replacement,
++                    context.origin + range.start..context.origin + range.end, replacement, context.focus, context.origin,
+                 ))
+             });
+             drop(context);
+-            if let Some((range, text)) = edit {
++            if let Some((range, text, focus, origin)) = edit {
+                 if return_key && matches!(text, "\n" | "\r" | "\r\n") {
+                     drop(handler);
+                     window.handle_text_input(super::util::nsstring(text));
+                 } else {
+                     if let Some(handler) = handler.as_mut() {
++                        let native = view_selection(this);
++                        let diff_end = range.start + text.encode_utf16().count();
+                         handler.replace_text_in_range(Some(range), text);
++                        // The minimal diff can end in the middle of a dictation draft.
++                        // UIKit has already placed its caret for the entire revision.
++                        if native.start <= native.end && native.end <= after.encode_utf16().count() {
++                            let selected = origin + native.start..origin + native.end;
++                            if selected != (diff_end..diff_end)
++                                && NativeTextContext::matches_text(handler, focus, origin, after)
++                            {
++                                handler.set_selected_text_range(selected);
++                            }
++                        }
+                     }
+                     drop(handler);
+                 }

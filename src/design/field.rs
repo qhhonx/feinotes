@@ -27,14 +27,14 @@ pub enum FieldSize {
 /// in the dark, the pointer's fill (`input/50`); open, it looks as it does shut (the list takes the
 /// keyboard, so the trigger has no ring).
 #[derive(IntoElement)]
-pub struct Field { base: Stateful<Div>, size: FieldSize, focused: bool, select: bool, disabled: bool, invalid: bool, focus_color: Option<Hsla>, children: Vec<AnyElement> }
+pub struct Field { base: Stateful<Div>, size: FieldSize, focused: bool, select: bool, disabled: bool, invalid: bool, focus_color: Option<Hsla>, size_offset: f32, children: Vec<AnyElement> }
 element!(Field);
 impl ParentElement for Field {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) { self.children.extend(elements) }
 }
 
 impl Field {
-    pub fn new(id: impl Into<ElementId>) -> Self { Field { base: div().id(id), size: FieldSize::Default, focused: false, select: false, disabled: false, invalid: false, focus_color: None, children: vec![] } }
+    pub fn new(id: impl Into<ElementId>) -> Self { Field { base: div().id(id), size: FieldSize::Default, focused: false, select: false, disabled: false, invalid: false, focus_color: None, size_offset: 0., children: vec![] } }
     /// A select's trigger: the field's box with a chevron at the end.
     pub fn select(id: impl Into<ElementId>) -> Self { let mut f = Self::new(id); f.select = true; f }
     /// A select showing `value` (the small one, as in a panel line).
@@ -42,6 +42,7 @@ impl Field {
         Self::select(id).sized(FieldSize::Sm).child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label(value.into())))
     }
     pub fn sized(mut self, s: FieldSize) -> Self { self.size = s; self }
+    pub(crate) fn sized_by(mut self, offset: f32) -> Self { self.size_offset = offset; self }
     /// The keyboard is in it.
     pub fn focused(mut self, on: bool) -> Self { self.focused = on; self }
     /// Overrides the focus ring with the current surface's theme accent.
@@ -60,13 +61,14 @@ impl RenderOnce for Field {
         let r = match self.size { FieldSize::Default => g.field_r, FieldSize::Sm => g.field_sm_r };
         let (focused, select, off, bad, children) = (self.focused, self.select, self.disabled, self.invalid, self.children);
         let focus_color = self.focus_color;
+        let offset = self.size_offset;
         under(self.base, |d| {
-            let d = d.flex_none().h(px(h)).pl(px(g.field_px)).pr(px(if select { 8. } else { g.field_px })).flex().items_center().gap(px(6.)).rounded(px(r)).border_1()
+            let d = d.flex_none().h(px(h + offset)).pl(px(g.field_px)).pr(px(if select { 8. } else { g.field_px })).flex().items_center().gap(px(6.)).rounded(px(r)).border_1()
                 .text_size(px(g.text)).text_color(color::foreground()).bg(color::field()).when(off, |d| d.opacity(0.5));
             let d = edge(d, focused, bad, focus_color);
             d.when(select && !off, |d| d.cursor_pointer().hover(|s| s.bg(color::field_hover())))
                 .children(children)
-                .when(select, |d| d.child(icon("chevron-down", 16., color::muted_foreground()).ml_auto()))
+                .when(select, |d| d.child(icon("chevron-down", 16. + offset, color::muted_foreground()).ml_auto()))
         })
     }
 }

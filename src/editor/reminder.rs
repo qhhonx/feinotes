@@ -48,7 +48,6 @@ const POPOVER_W: f32 = 314.;
 const CARD_W: f32 = 280.;
 const SELECT_W: f32 = 174.;
 /// Row pitch (menu rows, no gaps), the list's padding, its height.
-const ITEM_H: f32 = dmenu::ROW_H;
 const LIST_PAD: f32 = 2. * dmenu::PAD;
 const LIST_H: f32 = 240.;
 /// The selects: small fields.
@@ -262,6 +261,7 @@ pub(crate) fn reminder_label(r: &InlineReminder, sep: &str) -> String {
 }
 
 /// The system notification's body.
+#[cfg(not(any(target_os = "ios", all(target_os = "macos", feature = "cloudkit-sync"))))]
 pub fn notification(r: &InlineReminder) -> String {
     crate::localized_format!("日期提醒：{}", "Reminder: {}", reminder_label(r, " "))
 }
@@ -357,6 +357,8 @@ impl Editor {
         // A Markdown file can't keep a reminder (⌘⌥W included).
         if self.markdown { return; }
         if let Some(p) = self.core.insert_reminder(&default_reminder(now())) {
+            #[cfg(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync")))]
+            crate::ipad_notifications::request_permission();
             self.changed(window, cx);
             self.open_reminder(p, cx);
         }
@@ -385,6 +387,8 @@ impl Editor {
             return self.close_reminder(window, cx);
         };
         let r = f(&old);
+        #[cfg(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync")))]
+        if !old.should_notify && r.should_notify { crate::ipad_notifications::request_permission(); }
         if r != old {
             self.core.set_reminder(at_, &r);
             self.changed_preserving_viewport(window, cx);
@@ -465,8 +469,8 @@ impl Editor {
                 let t = r.expire - day_start(r.expire);
                 let ix = time_slots(t).iter().position(|s| *s == t).unwrap_or(0);
                 let n = time_slots(t).len();
-                let max = (n as f32 * ITEM_H + LIST_PAD - LIST_H).max(0.);
-                let y = (ix as f32 * ITEM_H - LIST_H / 2. + ITEM_H).clamp(0., max);
+                let max = (n as f32 * dmenu::row_height() + LIST_PAD - LIST_H).max(0.);
+                let y = (ix as f32 * dmenu::row_height() - LIST_H / 2. + dmenu::row_height()).clamp(0., max);
                 self.rm.list.set_offset(point(px(0.), px(-y)));
             }
         } else {
@@ -731,7 +735,7 @@ impl Editor {
             );
         }
         let w = f32::from(a.size.width).max(166.);
-        let h = (n as f32 * ITEM_H + LIST_PAD).min(LIST_H);
+        let h = (n as f32 * dmenu::row_height() + LIST_PAD).min(LIST_H);
         let vh = f32::from(window.viewport_size().height);
         let below = f32::from(a.bottom()) + 4.;
         let y = if below + h > vh - 8. { f32::from(a.top()) - 4. - h } else { below };
@@ -908,7 +912,9 @@ impl Editor {
             "object-close" | "object-submit"=>self.close_reminder(window,cx),
             "object-edit"=>match edit {
                 Some(("whole",value)) if value == "true" || value == "false"=>self.apply_reminder(|r|toggle(r,value == "true",r.should_notify,now()),window,cx),
-                Some(("notify",value)) if value == "true" || value == "false"=>self.apply_reminder(|r|toggle(r,r.whole_day,value == "true",now()),window,cx),
+                Some(("notify",value)) if value == "true" || value == "false" => {
+                    self.apply_reminder(|r|toggle(r,r.whole_day,value == "true",now()),window,cx);
+                },
                 Some(("when",value))=>if let Some(value) = super::object_mobile::date_millis(value) {
                     self.apply_reminder(|r| { let moved = on_day(r,day_of(value)); if r.whole_day { moved } else { at_time(&moved,value-day_start(value)) } },window,cx);
                 },

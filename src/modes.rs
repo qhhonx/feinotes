@@ -120,10 +120,15 @@ impl Workspace {
         let bounds = self.mode_btn_bounds.clone();
         let label = if self.reading() { crate::settings::tr("阅读", "Read") } else { crate::settings::tr("编辑", "Edit") };
         Some(crate::ui::grouped_toolbar_control(div().id("web-shared-mode").no_drag().relative().flex_none()
-            .h(px(crate::app::HEADER_ACTIONS_H)).px(px(7.)).gap(px(4.)).flex().items_center().cursor_pointer(),
+            .h(px(crate::ui::header_action_size())).px(px(7.)).gap(px(4.)).flex().items_center().cursor_pointer(),
             8., Theme::fill_hover, Some(Theme::fill_pressed))
-            .child(crate::ui::icon(if self.reading() { "eye-open" } else { "pen-line" }, 16., Theme::icon()))
-            .when(window.viewport_size().width >= px(500.), |d| d.child(label))
+            .text_size(px(crate::ui::navigation_font_size())).line_height(px(crate::ui::navigation_line_height()))
+            .when(crate::ui::web_compact(), |d| {
+                let size = px(crate::ui::compact_navigation_action_size());
+                d.min_w(size).h(size).justify_center()
+            })
+            .child(crate::ui::icon(if self.reading() { "eye-open" } else { "pen-line" }, crate::ui::navigation_icon_size(16.), Theme::icon()))
+            .when(self.header_action_labels(window), |d| d.child(label))
             .child(canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
             .tip(label, None)
             .on_click(cx.listener(|w, _, _, cx| {
@@ -238,7 +243,8 @@ impl Workspace {
             }
             let active = state.focus.is_focused(window) && !state.read_only;
             let label = if active { crate::settings::tr("完成", "Done") } else { crate::settings::tr("编辑", "Edit") };
-            Some(crate::design::Button::ghost("compact-web-edit").min_w(px(44.)).h(px(44.)).label(label)
+            let size = px(crate::ui::compact_navigation_action_size());
+            Some(crate::design::Button::ghost("compact-web-edit").min_w(size).h(size).text_size(px(crate::ui::navigation_font_size())).label(label)
                 .on_mouse_down(MouseButton::Left, |_, window, cx| { window.prevent_default(); cx.stop_propagation(); })
                 .on_click(cx.listener(move |w, _, window, cx| {
                     if active {
@@ -267,14 +273,14 @@ impl Workspace {
         let (glyph, text) = if self.reading() { ("book-open", crate::settings::tr("阅读", "Read")) }
             else { ("pen-line", crate::settings::tr("编辑", "Edit")) };
         let labels = self.header_action_labels(window);
-        let size = px(crate::app::HEADER_ACTIONS_H);
+        let size = px(crate::ui::header_action_size());
         Some(crate::ui::grouped_toolbar_control(div().id("doc-mode").no_drag().relative().flex_none()
             .h(size).min_w(size).flex().items_center().justify_center().gap(px(5.)).cursor_pointer(),
             8., Theme::fill_hover, Some(Theme::fill_pressed))
-            .text_size(px(14.)).line_height(px(20.)).font_weight(gpui::FontWeight::NORMAL)
-            .child(crate::ui::toolbar_icon(glyph, 16.))
+            .text_size(px(crate::ui::navigation_font_size())).line_height(px(crate::ui::navigation_line_height())).font_weight(gpui::FontWeight::NORMAL)
+            .child(crate::ui::toolbar_icon(glyph, crate::ui::navigation_icon_size(16.)))
             .when(labels, |d| d.px(px(7.)).child(text)
-                .child(crate::ui::icon("chevron-down", 12., Theme::icon())))
+                .child(crate::ui::icon("chevron-down", crate::ui::navigation_icon_size(12.), Theme::icon())))
             .when(!labels && !self.mode_menu, |d| d.tip(text, None))
             .child(canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
             .on_click(cx.listener(|w, _, _, cx| {

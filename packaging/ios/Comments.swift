@@ -36,6 +36,24 @@ final class FeiCommentsController: UITableViewController, UIPopoverPresentationC
     }
 
     private static weak var active: FeiCommentsController?
+    static var requestedMessage: String?
+    static func displays(_ id: String) -> Bool {
+        guard UIApplication.shared.applicationState == .active,let active,active.appeared,active.viewIfLoaded?.window != nil else { return false }
+        return (active.tableView.indexPathsForVisibleRows ?? []).contains { path in
+            guard let row = active.row(at:path) else { return false }
+            return row.thread.id == id && active.isExpanded(row.thread)
+        }
+    }
+    private func revealRequestedReply() {
+        guard let requested = Self.requestedMessage else { return }
+        for (section,thread) in visibleThreads.enumerated() where isExpanded(thread) {
+            if let row = thread.messages.firstIndex(where:{ $0.id == requested }) {
+                tableView.scrollToRow(at:IndexPath(row:row,section:section),at:.middle,animated:false)
+                Self.requestedMessage = nil
+                return
+            }
+        }
+    }
     private var state: State
     private lazy var filter = UISegmentedControl(items: [label("active"), label("resolved")])
     private var visibleThreads: [State.Thread] { state.threads.filter { $0.resolved == (state.contextual ? false : state.resolved) } }
@@ -68,6 +86,7 @@ final class FeiCommentsController: UITableViewController, UIPopoverPresentationC
         if let current = state.current, let section = visibleThreads.firstIndex(where: { $0.id == current }) {
             tableView.scrollToRow(at: IndexPath(row: 0, section: section), at: .top, animated: false)
         }
+        revealRequestedReply()
         if !offeredInitial, let compose = state.compose {
             offeredInitial = true
             presentComposer(title: compose.title, quote: compose.quote, action: compose.thread == nil ? "new" : "reply", thread: compose.thread)
@@ -148,6 +167,7 @@ final class FeiCommentsController: UITableViewController, UIPopoverPresentationC
             tableView.backgroundView = message
         } else { tableView.backgroundView = nil }
         tableView.reloadData()
+        if appeared { revealRequestedReply() }
     }
 
     func presentationController(_ controller: UIPresentationController, prepare adaptivePresentationController: UIPresentationController) {

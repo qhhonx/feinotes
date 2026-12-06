@@ -41,13 +41,17 @@ impl RenderOnce for Badge {
 
 /// A key cap in a shortcut hint (`Kbd`: h-5, min-w-5, `rounded-sm`, `muted` under `muted-foreground`).
 #[derive(IntoElement)]
-pub struct Kbd { key: SharedString }
-impl Kbd { pub fn new(key: impl Into<SharedString>) -> Self { Kbd { key: key.into() } } }
+pub struct Kbd { key: SharedString, size_offset: f32 }
+impl Kbd {
+    pub fn new(key: impl Into<SharedString>) -> Self { Self { key: key.into(), size_offset: 0. } }
+    pub(crate) fn sized_by(mut self, offset: f32) -> Self { self.size_offset = offset; self }
+}
 impl RenderOnce for Kbd {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let g = geo();
-        div().flex_none().h(px(20.)).min_w(px(20.)).px(px(4.)).rounded(px(g.menu_row_r)).bg(color::muted()).flex().items_center().justify_center()
-            .text_size(px(g.text_xs)).text_color(color::muted_foreground()).child(self.key)
+        let size = 20. + self.size_offset;
+        div().flex_none().h(px(size)).min_w(px(size)).px(px(4.)).rounded(px(g.menu_row_r)).bg(color::muted()).flex().items_center().justify_center()
+            .text_size(px(g.text_xs + self.size_offset)).text_color(color::muted_foreground()).child(self.key)
     }
 }
 

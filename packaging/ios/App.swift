@@ -8,6 +8,10 @@ import os
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication,didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool { FeiReminderNotifications.shared.start(); return true }
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable:Any],
+                     fetchCompletionHandler completion: @escaping (UIBackgroundFetchResult)->Void) {
+        FeiReplyDelivery.shared.receivedPush(userInfo,completion:completion)
+    }
     override func buildMenu(with builder: UIMenuBuilder) {
         super.buildMenu(with: builder)
         guard builder.system == .main else { return }
@@ -260,7 +264,7 @@ final class EditorScene: UIResponder, UIWindowSceneDelegate {
         FeiDocumentHandoff.setSceneWindow(window)
         gpui_ios_did_become_active(nil)
         fei_ios_presence_scene_active(true)
-        FeiReminderNotifications.shared.refresh()
+        FeiReminderNotifications.shared.becameActive()
     }
 
     func sceneWillResignActive(_ scene: UIScene) {
@@ -339,6 +343,7 @@ final class EditorHost: FeiRouteController {
     static weak var active: EditorHost?
     private static var pendingInvitation: URL?
     static func receiveInvitation(_ url: URL) {
+        if FeiCountdownTracker.shared.open(url) { return }
         // Rust validates the full invitation. Do not accept a share from a URL callback.
         guard url.scheme == "feinotes" || (url.scheme == "https" && ["feinotes.app","www.icloud.com","icloud.com","www.icloud.com.cn","icloud.com.cn"].contains(url.host ?? "")) else { return }
         pendingInvitation = url; active?.deliverPendingInvitation()
@@ -544,6 +549,12 @@ final class EditorHost: FeiRouteController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        #if FEI_CLOUD_QA && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["FEI_QA_DICTATION_REVISION"] == "1" {
+            NotificationCenter.default.addObserver(self, selector: #selector(replayDictationRevision(_:)),
+                name: UITextView.textDidChangeNotification, object: nil)
+        }
+        #endif
         NotificationCenter.default.addObserver(self,selector: #selector(editorKeyboardMoved(_:)),name: UIResponder.keyboardDidChangeFrameNotification,object: nil)
         NotificationCenter.default.addObserver(self,selector: #selector(editorKeyboardShowing(_:)),name: UIResponder.keyboardWillShowNotification,object: nil)
         NotificationCenter.default.addObserver(self,selector: #selector(editorKeyboardHidden),name: UIResponder.keyboardDidHideNotification,object: nil)
@@ -933,6 +944,35 @@ final class EditorHost: FeiRouteController {
               !text.isEmpty,let input = focusedEditorTextInput(),input.markedTextRange == nil else { return }
         didInjectTableComposition = true
         input.setMarkedText(text,selectedRange: NSRange(location: text.utf16.count,length: 0))
+    }
+    #endif
+    #if FEI_CLOUD_QA && targetEnvironment(simulator)
+    @objc private func replayDictationRevision(_ notification: Notification) {
+        guard let input = notification.object as? UITextView, input.isFirstResponder,
+              ownsDocumentInput(input), input.text == "Q" else { return }
+        NotificationCenter.default.removeObserver(self, name: UITextView.textDidChangeNotification, object: nil)
+        // Let the triggering UIKit edit finish forwarding to the editor.
+        DispatchQueue.main.async {
+            let prefix = "Q😀" + String(repeating: "甲", count: 13)
+            let suffix = String(repeating: "乙", count: 15)
+            for character in prefix.dropFirst() + "。" + suffix { input.insertText(String(character)) }
+            var carets = [input.selectedRange.location]
+
+            // Revise a single UTF-16 unit before an unchanged 15-unit suffix.
+            input.text = prefix
+            input.selectedRange = NSRange(location: prefix.utf16.count, length: 0)
+            input.insertText("，" + suffix)
+            carets.append(input.selectedRange.location)
+            input.insertText("。")
+            carets.append(input.selectedRange.location)
+
+            // The IME's final rewrite retains everything to the right of its live caret.
+            input.text = (input.text as NSString).substring(from: input.selectedRange.location)
+            input.selectedRange = NSRange(location: 0, length: 0)
+            input.insertText(prefix + "、" + suffix + "。")
+            carets.append(input.selectedRange.location)
+            input.accessibilityLabel = carets.map(String.init).joined(separator: ",")
+        }
     }
     #endif
     var editorHasMarkedText: Bool { focusedEditorTextInput()?.markedTextRange != nil }

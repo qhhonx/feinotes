@@ -192,6 +192,10 @@ pub struct Editor {
     #[cfg(all(target_family = "wasm", feature = "web-sync"))]
     pub(crate) web_document_id: Option<String>,
     pub(crate) embedded_store: Option<crate::shared_store::SharedStore>,
+    #[cfg(target_os = "ios")]
+    pub(crate) notification_document: Option<(String,String)>,
+    #[cfg(target_os = "ios")]
+    pub(super) draft_timers: Vec<u64>,
     pub core: Core,
     pub focus: FocusHandle,
     pub cache: LayoutCache,
@@ -522,6 +526,10 @@ impl Editor {
         subs.extend(rm_subs);
         let mut e = Editor {
             embedded_store: None,
+            #[cfg(target_os = "ios")]
+            notification_document: None,
+            #[cfg(target_os = "ios")]
+            draft_timers: Vec::new(),
             library_root: crate::store::Store::root_dir(),
             #[cfg(all(target_family = "wasm", feature = "web-sync"))]
             web_shared_route: None,
@@ -3795,6 +3803,24 @@ impl EntityInputHandler for Editor {
         let t = self.head_text()?;
         let (r, reversed) = self.reported_range(&t);
         Some(UTF16Selection { range: to16(&t, r.start)..to16(&t, r.end), reversed })
+    }
+
+    #[cfg(target_os = "ios")]
+    fn set_selected_text_range(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only || self.marked.is_some() || self.core.sel.anchor.block != self.core.sel.head.block {
+            return;
+        }
+        let Some(text) = self.head_text() else { return };
+        let bytes = range8(&text, range.clone());
+        if (to16(&text, bytes.start)..to16(&text, bytes.end)) != range || self.reported_range(&text).0 == bytes {
+            return;
+        }
+        let block = self.core.sel.head.block;
+        self.set_caret(Pos::new(block, bytes.start), false);
+        if !bytes.is_empty() { self.set_caret(Pos::new(block, bytes.end), true); }
+        self.restart_blink(window, cx);
+        window.notify_text_selection_changed(&self.focus);
+        cx.notify();
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {

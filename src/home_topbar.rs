@@ -21,7 +21,7 @@ impl Workspace {
 
     pub(crate) fn library_topbar(&self, title: impl IntoElement, can_batch: bool, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let mobile = crate::ui::web_compact();
-        let icon_btn = |id, icon| crate::ui::header_icon(id, icon).when(mobile, |d| d.size(px(44.)));
+        let icon_btn = |id, icon| crate::ui::header_icon(id, icon).when(mobile, |d| d.size(px(crate::ui::compact_navigation_action_size())));
         let search = icon_btn("tb-search", "search")
             .tip(tr("搜索文档", "Search documents"), Some(crate::shortcuts::hint("workspace::FocusSearch", "⌘ + J")))
             .on_click(cx.listener(|w, _, window, cx| w.open_search(window, cx)));
@@ -45,7 +45,7 @@ impl Workspace {
                 .child(crate::settings::text("批量管理")))
             .on_click(cx.listener(|w, _, _, cx| w.begin_topbar_batch(cx)));
         let display = crate::ui::header_icon("home-view", if mobile { "ellipsis" } else { "sort-down" })
-            .when(mobile, |d| d.size(px(44.))).relative().selected(view_open).child(self.home.track("home-view"))
+            .when(mobile, |d| d.size(px(crate::ui::compact_navigation_action_size()))).relative().selected(view_open).child(self.home.track("home-view"))
             .when(!mobile && !compact, |d| d.w_auto().px(px(8.)).gap(px(6.)).text_size(px(13. + crate::theme::navigation_offset())).child(crate::settings::label(self.home.order().label())))
             .when(!view_open, |d| d.tip(if mobile { tr("更多", "More") } else { tr("排序", "Sort by") }, None))
             .when(mobile, |d| d.on_click(cx.listener(move |w, _, _, cx| {
@@ -62,7 +62,7 @@ impl Workspace {
             .when(can_batch && !mobile, |d| d.child(batch()))
             .when(mobile || !self.fixed_library_order(), |d| d.child(display))
             .when(!mobile, |d| d.child(self.view_switch(cx).ml(px(8.))))
-            .when(mobile, |d| d.child(crate::ui::header_icon("compact-view-mode", if self.home.grid { "view-grid" } else { "view-list" }).size(px(44.))
+            .when(mobile, |d| d.child(crate::ui::header_icon("compact-view-mode", if self.home.grid { "view-grid" } else { "view-list" }).size(px(crate::ui::compact_navigation_action_size()))
                 .tip(if self.home.grid { tr("切换为列表视图", "View as List") } else { tr("切换为宫格视图", "View as Gallery") }, None)
                 .on_click(cx.listener(|w, _, _, cx| {
                     w.home.grid = !w.home.grid;
@@ -90,9 +90,9 @@ impl Workspace {
         let main = window.viewport_size().width - px(if !crate::ui::web_compact() && self.sidebar_open { self.sidebar_w(window) } else { 0. });
         let compact = main < px(640.);
         let text_btn = |id: &'static str, ic: &'static str, label: &'static str, enabled: bool| {
-            Button::ghost(id).icon(ic).no_drag().disabled(!enabled)
-                .when(!compact, |d| d.label(crate::settings::label(label)))
-                .when(compact, |d| d.size(px(crate::app::HEADER_ACTIONS_H)).tip(label, None))
+            crate::ui::navigation_button(id, ic, if compact { 32. } else { 28. }).no_drag().disabled(!enabled)
+                .when(!compact, |d| d.w_auto().text_size(px(crate::ui::navigation_font_size())).label(crate::settings::label(label)))
+                .when(compact, |d| d.tip(label, None))
         };
         let ids: Vec<String> = entries.iter().filter(|e| self.web_batch_eligible(e) && (!self.shared_batch() || e.meta.folder.is_none()))
             .take(crate::sidebar::BATCH_LIMIT).map(|e| e.id.clone()).collect();
@@ -101,11 +101,11 @@ impl Workspace {
         let all = n > 0 && ids.iter().all(|id| sel.contains(id));
         use crate::sidebar::{Check, checkbox};
         let left = div().flex().items_center().min_w_0()
-            .child(div().id("home-batch-all").no_drag().flex_none().ml(px(4.)).size(px(14.)).cursor_pointer().group("home-batch-all")
+            .child(div().id("home-batch-all").no_drag().flex_none().ml(px(4.)).size(px(crate::ui::navigation_icon_size(crate::design::geo().checkbox))).cursor_pointer().group("home-batch-all")
                 .child(checkbox(if all { Check::On } else if n > 0 { Check::Partial } else { Check::Off }, false))
                 .tip(crate::settings::text("全选"), None)
                 .on_click(cx.listener(move |w, _, _, cx| { w.batch = Some(if all { vec![] } else { ids.clone() }); cx.notify(); })))
-            .child(div().ml(px(10.)).text_size(px(15.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD)
+            .child(div().ml(px(10.)).text_size(px(crate::theme::ui_font())).line_height(px(24. + crate::theme::navigation_offset())).font_weight(FontWeight::SEMIBOLD)
                 .text_color(Theme::text()).whitespace_nowrap().child(crate::localized_format!("已选 {n} 项", "Selected: {n}")));
         let right = div().flex_none().flex().items_center().gap(px(2.))
             // The sidebar's 批量操作 actions: 创建副本 | 移动到 | 删除.
@@ -126,7 +126,7 @@ impl Workspace {
             .when(!crate::WEB_LIBRARY || !self.shared_batch() && !self.batch_contains_shared(cx), |d| d.child(
                 text_btn("home-batch-delete", "bin", crate::settings::text("删除"), n > 0).ml(px(4.))
                     .when(n > 0, |d| d.on_click(cx.listener(|w, _, window, cx| w.ask_batch_delete(window, cx))))))
-            .child(Button::secondary("home-batch-exit").sized(ButtonSize::Sm).no_drag().ml(px(6.)).label(tr("完成", "Done"))
+            .child(Button::secondary("home-batch-exit").sized(ButtonSize::Sm).h(px(crate::design::geo().button_sm_h + crate::theme::navigation_offset())).text_size(px(crate::ui::navigation_font_size())).no_drag().ml(px(6.)).label(tr("完成", "Done"))
                 .tip(crate::settings::text("退出批量操作"), None)
                 .on_click(cx.listener(|w, _, _, cx| { w.batch = None; w.row_menu = None; cx.notify(); })));
         crate::trash::page_header_with(self, left, 18., cx).child(right)

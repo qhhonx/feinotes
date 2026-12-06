@@ -83,6 +83,11 @@ mod evidence {
     }
 
     impl Span {
+        #[cfg(any(test,target_os = "ios"))]
+        pub(crate) fn author_for_peer(&self, peer: u64) -> Option<&Identity> {
+            (self.peer.parse::<u64>().ok() == Some(peer)).then_some(&self.author)
+        }
+
         pub(crate) fn collaborator_peer(&self, local: &str) -> Option<u64> {
             (self.author.id != local).then(|| self.peer.parse().ok()).flatten()
         }

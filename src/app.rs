@@ -664,7 +664,7 @@ pub struct Workspace {
 
 
 /// A macOS notification (only logged when scripted).
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", all(target_os = "macos", feature = "cloudkit-sync"))))]
 fn notify_system(title: &str, body: &str) {
     if crate::devtools::scripted() || cfg!(target_family = "wasm") {
         return eprintln!("notification: {title} / {body}");
@@ -899,22 +899,29 @@ impl Workspace {
             }
         })
         .detach();
+        #[cfg(all(target_os = "macos",feature = "cloudkit-sync"))]
+        cx.spawn_in(window,async move |this,cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(650)).await;
+                if this.update_in(cx,crate::ipad_notifications::open_mac_response).is_err() { break; }
+            }
+        }).detach();
         // 日期提醒: post what fell due since the last look (not what was
         // missed while the app was closed).
         cx.spawn(async |this, cx| {
-            #[cfg(not(target_os = "ios"))]
+            #[cfg(not(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync"))))]
             let mut last = crate::time::now_ms() as i64;
             loop {
                 cx.background_executor().timer(Duration::from_secs(15)).await;
-                #[cfg(not(target_os = "ios"))]
+                #[cfg(not(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync"))))]
                 let now = crate::time::now_ms() as i64;
                 if this.update(cx, |w, cx| {
-                    #[cfg(target_os = "ios")]
+                    #[cfg(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync")))]
                     crate::ipad_notifications::publish(w,cx);
-                    #[cfg(not(target_os = "ios"))]
+                    #[cfg(not(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync"))))]
                     w.check_reminders(last,now,cx);
                 }).is_err() { break; }
-                #[cfg(not(target_os = "ios"))]
+                #[cfg(not(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync"))))]
                 { last = now; }
             }
         })
@@ -1120,7 +1127,7 @@ impl Workspace {
             None => { ws.view = View::Home; crate::gpui_compat::focus(window,&ws.focus,cx); }
         }
         ws.show_warnings(cx);
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync")))]
         crate::ipad_notifications::publish(&ws,cx);
         ws
     }
@@ -1387,6 +1394,8 @@ impl Workspace {
         let editor = cx.new(|cx| {
             let mut e = Editor::new(doc, modified, width, window, cx);
             e.set_library_root(self.store.document_root(id));
+            #[cfg(target_os = "ios")]
+            { e.attach_notification_document(crate::ipad_notifications::namespace_for(self.store.root()),id.to_owned()); }
             if crate::FEI_NOTES && !crate::WEB_LIBRARY && !self.is_shared() && meta.as_ref().is_some_and(|m| !m.local() && m.share_root.is_none()) {
                 e.embedded_store = Some(self.store.clone());
             }
@@ -1670,6 +1679,11 @@ impl Workspace {
             Ok(id) => {
                 self.draft = None;
                 self.current = Some(id.clone());
+                #[cfg(target_os = "ios")]
+                if let Some(ed) = self.editor.clone() {
+                    let library = crate::ipad_notifications::namespace_for(self.store.root());
+                    ed.update(cx,|e,_|e.attach_notification_document(library,id.clone()));
+                }
                 self.entries.set(self.store.list()); self.sort();
                 self.remember_files(changes, crate::settings::tr("新建文档", "New document"));
                 self.file_history.prefer_files = false;
@@ -1875,7 +1889,7 @@ impl Workspace {
                         None => w.view = View::Home,
                     }
                 }
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync")))]
                 crate::ipad_notifications::publish(w,cx);
                 w.remember_file_changes(done.changes, crate::settings::tr("删除", "Delete"));
                 w.sync_sub_pages(cx);
@@ -2325,6 +2339,7 @@ impl Workspace {
         cx.notify();
     }
 
+    #[cfg(not(any(target_os = "ios", all(target_os = "macos", feature = "cloudkit-sync"))))]
     pub(crate) fn visit_reminders(&self, cx: &App, mut visit: impl FnMut(&Entry,usize,&crate::model::InlineReminder)) {
         let open = self.editor.as_ref().map(|e| e.read(cx).core.doc.reminders());
         for entry in &self.entries {
@@ -2333,7 +2348,7 @@ impl Workspace {
         }
     }
 
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", all(target_os = "macos", feature = "cloudkit-sync"))))]
     fn check_reminders(&mut self, from: i64, to: i64, cx: &mut Context<Self>) {
         self.visit_reminders(cx,|entry,_,reminder| {
             if reminder.should_notify && from < reminder.notify && reminder.notify <= to {
@@ -2431,7 +2446,7 @@ impl Workspace {
     /// that failed: the changes stay pending (a later save retries them) and
     /// the top bar shows the error.
     pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync")))]
         crate::ipad_notifications::publish(self,cx);
         self.save_task = None;
         // 数据表 write their own files; a cell still being edited goes in first (leaving the page drops its view)
@@ -2551,7 +2566,7 @@ impl Workspace {
         }
         // A failed save tries again SAVE_MAX_DELAY after this attempt, not on every keystroke.
         self.dirty_since = self.unsaved.then(Instant::now);
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync")))]
         crate::ipad_notifications::publish(self,cx);
         cx.notify();
         !self.unsaved
@@ -2766,25 +2781,26 @@ impl Workspace {
         let title_w = f32::from(window.text_system().shape_line(title.clone().into(), px(17. + theme::navigation_offset()), &[window.text_style().highlight(HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() }).to_run(title.len())], None).width);
         // page_header's left inset (26 with the sidebar, else the traffic
         // lights plus the 4 + 28 + 12 of 展开侧栏), then 16 clear of the title.
-        let left = if self.sidebar_open { 26. } else { theme::TRAFFIC_LIGHTS_W + 44. + if cfg!(target_os = "windows") { 32. } else { 0. } } + title_w + 16.;
+        let left = if self.sidebar_open { 26. } else { theme::TRAFFIC_LIGHTS_W + 44. + theme::navigation_offset() + if cfg!(target_os = "windows") { 32. } else { 0. } } + title_w + 16.;
         // … 导入 + are 32 wide each, then the right inset; 16 clear of them.
-        let right = 3. * (HEADER_ACTIONS_H + theme::navigation_offset()) + crate::ui::header_right_inset() + 16.;
+        let right = 3. * crate::ui::header_action_size() + crate::ui::header_right_inset() + 16.;
         let half = (main / 2. - left).min(main / 2. - right);
         let width = (main - 320.).min(2. * half).min(360.);
         if width < 120. { return None }
         // A field that opens the search panel rather than taking text itself.
-        Some(crate::design::Field::new("header-search").sized(crate::design::FieldSize::Sm).absolute().left(px((main - width) / 2.)).top(px(8. + theme::navigation_offset() / 2.))
-            .w(px(width)).no_drag().gap(px(8.)).cursor_pointer()
-            .child(crate::design::icon("search", 16., crate::design::color::muted_foreground()))
+        Some(crate::design::Field::new("header-search").sized(crate::design::FieldSize::Sm).absolute().left(px((main - width) / 2.)).top(px(8.))
+            .w(px(width)).h(px(crate::ui::header_action_size())).text_size(px(crate::ui::navigation_font_size())).no_drag().gap(px(8.)).cursor_pointer()
+            .child(crate::design::icon("search", crate::ui::navigation_icon_size(16.), crate::design::color::muted_foreground()))
             .child(div().flex_1().min_w_0().truncate().text_color(crate::design::color::placeholder()).child(crate::settings::tr("搜索文档…", "Search documents…")))
-            .when(width >= 200., |d| d.child(crate::design::Kbd::new(crate::shortcuts::hint("workspace::FocusSearch", "⌘ + J").replace(" + ", " "))))
+            .when(width >= 200., |d| d.child(crate::design::Kbd::new(crate::shortcuts::hint("workspace::FocusSearch", "⌘ + J").replace(" + ", " "))
+                .sized_by(crate::theme::navigation_offset())))
             .tip(crate::settings::tr("搜索文档", "Search documents"), Some(crate::shortcuts::hint("workspace::FocusSearch", "⌘ + J")))
             .on_click(cx.listener(|w, _, window, cx| w.open_search(window, cx))))
     }
 
     pub(crate) fn header_action_labels(&self, window: &Window) -> bool {
         let sidebar_w = if self.sidebar_open { self.sidebar_w(window) } else { 0. };
-        f32::from(window.viewport_size().width) - sidebar_w >= 500.
+        f32::from(window.viewport_size().width) - sidebar_w >= 500. + 10. * theme::navigation_offset().max(0.)
     }
 
     /// `pane_w`: the width the header spans, to fold the breadcrumbs when narrow.
@@ -2841,7 +2857,8 @@ impl Workspace {
         } else {
             ("chevron-left", crate::settings::tr("返回", "Back"))
         };
-        crate::ui::navigation_button(if toolbar_menu { "compact-web-library" } else { "compact-web-back" }, glyph, 44.).size(px(44.)).tip(label, None)
+        crate::ui::navigation_button(if toolbar_menu { "compact-web-library" } else { "compact-web-back" }, glyph, 44.)
+            .size(px(crate::ui::compact_navigation_action_size())).tip(label, None)
             .on_click(cx.listener(move |w, _, window, cx| {
                 if toolbar_menu {
                     w.web_directory_open = true;
@@ -2951,7 +2968,7 @@ impl Workspace {
             .filter(|e| crate::shared_store::top_of_row(&e.id).is_none_or(|key| !self.store.is_session() && self.top_crumb(key).is_some()))
             .map(|e| (e.id.clone(), display_title(&e.title), e.icon.clone())).collect();
         let mut crumbs: Vec<AnyElement> = vec![];
-        let sep = || div().mx(px(3.)).flex_none().child(icon("chevron-right", 12., crate::ui::crumb_ink())).into_any_element();
+        let sep = || div().mx(px(3.)).flex_none().child(icon("chevron-right", crate::ui::navigation_icon_size(12.), crate::ui::crumb_ink())).into_any_element();
         // Every path starts at the library, as a folder page's does.
         if self.current.is_some() || self.draft.is_some() {
             crumbs.push(div().id("crumb-library").no_drag().flex_none().px(px(4.)).rounded(px(4.)).cursor_pointer()
@@ -2985,7 +3002,7 @@ impl Workspace {
                     .text_color(crate::ui::crumb_ink())
                     .hover(|s| s.text_color(crate::ui::crumb_page()))
                     .when_some(em.clone(), |d, em| {
-                        d.child(div().size(px(20.)).mr(px(4.)).flex_none().flex().items_center().justify_center().text_size(px(16.)).child(em))
+                        d.child(div().size(px(crate::ui::navigation_icon_size(20.))).mr(px(4.)).flex_none().flex().items_center().justify_center().text_size(px(crate::ui::navigation_icon_size(16.))).child(em))
                     })
                     .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(name.clone())))
                     .on_click(cx.listener(move |w, _, window, cx| w.open(&id, window, cx)))
@@ -3018,15 +3035,15 @@ impl Workspace {
         // Too narrow for the path: it folds into one "…" (the path on hover),
         // and the title keeps the room. Left: the sidebar's buttons when it is
         // closed; right: the three actions.
-        let left = if self.sidebar_open { 18. } else { theme::TRAFFIC_LIGHTS_W + 4. + 28. + 4. + 28. + 25. };
-        let room = pane_w - left - crate::ui::header_right_inset() - 3. * (HEADER_ACTIONS_H + theme::navigation_offset()) - 8. - 16.;
+        let left = if self.sidebar_open { 18. } else { theme::TRAFFIC_LIGHTS_W + 4. + 28. + 4. + 28. + 25. + 2. * theme::navigation_offset() };
+        let room = pane_w - left - crate::ui::header_right_inset() - 3. * crate::ui::header_action_size() - 8. - 16.;
         if !compact && room < 360. && !crumbs.is_empty() {
             let path = std::iter::once((library_label.to_owned(), None))
                 .chain(chain.iter().map(|(id, title, _)| (title.clone(), Some(id.clone())))).collect();
             crumbs = vec![self.crumb_more("crumb-more", path, shared_root, cx).into_any_element(), sep()];
         }
         if compact && !board_block && !table_block { crumbs.clear(); }
-        let actions_h = if compact { 44. } else { HEADER_ACTIONS_H + theme::navigation_offset() };
+        let actions_h = if compact { crate::ui::compact_navigation_action_size() } else { crate::ui::header_action_size() };
         let session = self.store.is_session() || crate::WEB_LIBRARY;
         let record_more = self.more_btn_bounds.clone();
         let doc_open = self.doc_menu;
@@ -3044,17 +3061,14 @@ impl Workspace {
             .when(compact, |d| d.border_b_1().border_color(crate::ui::list_line()).child(self.web_compact_nav(false, cx)))
             .when(!compact && !self.sidebar_open, |d| {
                 d.child(
-                    crate::design::Button::ghost("open-sidebar")
-                        .no_drag()
-                        .ml(px(4.))
-                        .icon("panel-left-open")
+                    crate::ui::navigation_button("open-sidebar", "panel-left-open", 28.).no_drag().ml(px(4.))
                         .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
                         .on_click(cx.listener(|w, _, _, cx| {
                             w.set_sidebar(true,cx);
                         })),
                 )
                 .when(!session, |d| d.child(
-                    crate::design::Button::ghost("header-home").no_drag().ml(px(4.)).icon("home")
+                    crate::ui::navigation_button("header-home", "home", 28.).no_drag().ml(px(4.))
                         .tip(crate::settings::text("返回主页"), None)
                         .on_click(cx.listener(|w, _, window, cx| w.navigate_home(window, cx))),
                 ))
@@ -3062,7 +3076,7 @@ impl Workspace {
             })
             .children({
                 #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
-                { session.then(|| crate::design::Button::ghost("back-to-library-list").no_drag().icon("chevron-left")
+                { session.then(|| crate::ui::navigation_button("back-to-library-list", "chevron-left", 28.).no_drag()
                     .tip(crate::settings::tr("返回列表","Back to list"), None)
                     .on_click(cx.listener(|w, _, window, cx| w.return_to_library_source(window,cx)))) }
                 #[cfg(not(all(target_os = "macos", feature = "cloudkit-sync")))]
@@ -3121,7 +3135,7 @@ impl Workspace {
                         && self.editor.as_ref().is_some_and(|e| e.read(cx).comments_available()), |d| d.child(
                         {
                             let unread = self.editor.as_ref().is_some_and(|ed| ed.read(cx).has_unread_replies(cx));
-                            crate::ui::header_icon("document-comments", "").child(crate::ui::status_icon(
+                            seg("document-comments", "").when(compact, |d| d.size(px(actions_h))).child(crate::ui::status_icon(
                                 "message-square", crate::ui::navigation_icon_size(16.), crate::design::color::foreground(), unread))
                                 .tip(if unread { crate::settings::tr("批注 · 有未读回复", "Comments · Unread replies") }
                                     else { crate::settings::tr("批注", "Comments") }, None)
@@ -3141,7 +3155,7 @@ impl Workspace {
                             // from this button's right edge.
                             crate::ui::grouped_header_icon("doc-more", "ellipsis")
                                 .relative()
-                                .when(compact, |d| d.size(px(44.)))
+                                .when(compact, |d| d.size(px(actions_h)))
                                 .when(self.doc_menu, |d| d.bg(crate::ui::toolbar_color("toolbar.button.hover").unwrap_or_else(Theme::fill_hover)))
                                 .when(!self.doc_menu, |d| d.tip(crate::settings::tr("更多", "More"), None))
                                 .child(canvas(move |b, _, _| record_more.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())

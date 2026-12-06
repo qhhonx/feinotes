@@ -137,6 +137,7 @@ fn sort_rows(rows: &mut [SharedRow]) { rows.sort_by(|a, b| b.modified.cmp(&a.mod
 pub(super) fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS shared_activity (
         id TEXT PRIMARY KEY, projected INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS shared_reply_alerts (note TEXT NOT NULL,message TEXT NOT NULL,thread TEXT NOT NULL,author TEXT,preview TEXT NOT NULL,title TEXT NOT NULL,PRIMARY KEY(note,message));
         CREATE TABLE IF NOT EXISTS shared_unread_replies (note TEXT NOT NULL, message TEXT NOT NULL, PRIMARY KEY(note,message))")?;
     Ok(())
 }
@@ -371,6 +372,19 @@ pub(super) fn start(cx: &mut App, personal: PathBuf, account: String, pause: Opt
             let (view, next, more, error) = cx.background_executor().spawn(async move {
                 let _lease = lease;
                 let rooms = shared::rooms(&root).unwrap_or_default();
+                #[cfg(target_os = "ios")]
+                if cache_only {
+                    // Include discussions cached before reply notifications existed.
+                    // Read headers locally without opening or downloading an untouched room.
+                    for room in &rooms {
+                        let has_comments = room_db(&root,room).and_then(|db| Ok(db.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM library_documents WHERE trashed=0 AND instr(header,' fei-comments=')>0)",
+                            [], |row| row.get::<_,bool>(0))?));
+                        if has_comments.unwrap_or(false) {
+                            crate::ipad_notifications::watch_room(&root,&room.scope.note);
+                        }
+                    }
+                }
                 let current = if rooms.is_empty() { 0 } else { index % rooms.len() };
                 let result = if cache_only || pause.as_ref().is_some_and(|path| path.exists()) { Ok(false) }
                     else { rooms.get(current).map_or(Ok(false), |room| {

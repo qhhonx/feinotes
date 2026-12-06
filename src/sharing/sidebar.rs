@@ -340,7 +340,7 @@ impl Workspace {
             let controls = (!batch && self.sidebar_rename(&id, SidebarSection::Shared).is_none())
                 .then(|| self.folder_row_actions(entry, menu_kind, create.clone(), selected, cx));
             #[cfg(target_os = "macos")]
-            let title_reserve = if controls.is_some() && create.is_some() { 52. } else if controls.is_some() { 28. } else { 0. };
+            let title_reserve = if controls.is_some() { crate::sidebar::row_action_reserve(create.is_some()) } else { 0. };
             #[cfg(target_os = "ios")]
             let title_reserve = 0.;
             let row = div().id(SharedString::from(format!("shared-sidebar-folder-{id}"))).h(px(crate::sidebar::row_height())).w_full().relative().group("doc-row")
@@ -352,7 +352,7 @@ impl Workspace {
                         .when(has_children, |d| d.group_hover("doc-row", |s| s.opacity(0.))))
                     .when(has_children, |d| d.child(div().absolute().inset_0().flex().items_center().justify_center()
                         .opacity(0.).group_hover("doc-row", |s| s.opacity(1.))
-                        .child(ui::icon(if self.expanded.contains(&id) { "chevron-down" } else { "chevron-right" }, 12., foreground.unwrap_or_else(Theme::icon))))
+                        .child(ui::icon(if self.expanded.contains(&id) { "chevron-down" } else { "chevron-right" }, ui::navigation_icon_size(12.), foreground.unwrap_or_else(Theme::icon))))
                         .on_mouse_down(MouseButton::Left, cx.listener(|w, ev: &MouseDownEvent, _, _| {
                             w.sharing.sidebar.icon_press = true; w.sharing.sidebar.icon_alt = ev.modifiers.alt;
                         }))))

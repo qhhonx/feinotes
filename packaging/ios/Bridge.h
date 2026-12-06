@@ -48,3 +48,6 @@ bool fei_ios_native_scroll_metrics(float out[2]);
 bool fei_ios_native_scroll_reserved(void);
 bool fei_ios_document_scroll_at(float x, float y);
 void fei_handoff_receive(const char *payload);
+
+void fei_ios_wake_collaboration(void);
+void fei_ios_tracked_timers(const char *json);

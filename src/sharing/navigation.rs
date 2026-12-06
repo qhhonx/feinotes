@@ -229,6 +229,20 @@ impl Workspace {
         self.open_shared_item_interactive(room, entry.id.clone(), Some(entry), window, cx);
     }
 
+    #[cfg(target_os = "ios")]
+    pub(crate) fn open_notification_target(&mut self, room: Room, target: String, anchor: String, window: &mut Window, cx: &mut Context<Self>) {
+        let action: SharedAction = std::rc::Rc::new(std::cell::RefCell::new(Some(Box::new(move |ws, _, window, cx| {
+            if let Some(editor) = ws.editor.clone() {
+                let found = editor.update(cx, |ed,cx| {
+                    if let Some(thread) = anchor.strip_prefix("reply:") { return ed.open_reply_notification(thread,window,cx); }
+                    let Some(block) = crate::ipad_notifications::target(&ed.core.doc,&anchor) else { return false };
+                    ed.scroll_to_block(block,cx); true
+                });
+                if !found { ws.show_toast(crate::settings::tr("原文位置已变更。","The original item has changed."),cx); }
+            }
+        }))));
+        self.open_shared_item_for_action(room,target,None,action,window,cx);
+    }
     pub(crate) fn open_shared_item_interactive(&mut self, room: Room, target: String, entry: Option<SidebarEntry>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_shared_item(room, target, OpenSource::new(entry, None), window, cx);
     }

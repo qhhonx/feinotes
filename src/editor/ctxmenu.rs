@@ -16,7 +16,7 @@ use super::overlays::{MENU_W, at, row, separator_h};
 use super::table::{CellSel, CellSelKind};
 use super::view::{CtxKind, CtxSub, Editor, Menu};
 use crate::model::BlockKind;
-use crate::design::menu::{PAD as MENU_PAD_Y, ROW_H as MENU_ROW_H, SEP_H};
+use crate::design::menu::{PAD as MENU_PAD_Y, row_height as menu_row_height, SEP_H};
 use crate::design::{MenuItem, Popover};
 use gpui::{prelude::FluentBuilder, *};
 
@@ -103,6 +103,18 @@ fn fire_row<A: Action + Clone + 'static>(cx: &Context<Editor>, id: impl Into<Ele
     item(id, icon_name, label).on_mouse_move(hover(None, cx)).on_mouse_down(MouseButton::Left, fire(cx, a))
 }
 
+/// A submenu row keeps its menu open as the pointer moves across it.
+fn sub_fire<A: Action + Clone + 'static>(cx: &Context<Editor>, sub: CtxSub, id: impl Into<ElementId>, icon_name: &str, label: impl Into<SharedString>, action: A) -> MenuItem {
+    item(id, icon_name, label).on_mouse_move(hover(Some(sub), cx)).on_mouse_down(MouseButton::Left, fire(cx, action))
+}
+
+fn sub_act<F>(cx: &Context<Editor>, sub: CtxSub, id: impl Into<ElementId>, icon_name: &str, label: impl Into<SharedString>, run: F) -> MenuItem
+where
+    F: Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
+{
+    item(id, icon_name, label).on_mouse_move(hover(Some(sub), cx)).on_mouse_down(MouseButton::Left, act(cx, run))
+}
+
 /// A row that runs editor code.
 fn act_row<F>(cx: &Context<Editor>, id: impl Into<ElementId>, icon_name: &str, label: impl Into<SharedString>, f: F) -> MenuItem
 where
@@ -136,7 +148,7 @@ impl Editor {
         // The caret menu's rows, top down: 粘贴 / 粘贴为纯文本 / 全选, a rule,
         // 插入, a rule, 转换为, 对齐, 上移块, 下移块. Each submenu hangs at its
         // own row, so these follow the same constants the panel is built from.
-        let (insert_y, turn_y, align_y) = (MENU_PAD_Y + 3. * MENU_ROW_H + SEP_H, MENU_PAD_Y + 4. * MENU_ROW_H + 2. * SEP_H, MENU_PAD_Y + 5. * MENU_ROW_H + 2. * SEP_H);
+        let (insert_y, turn_y, align_y) = (MENU_PAD_Y + 3. * menu_row_height() + SEP_H, MENU_PAD_Y + 4. * menu_row_height() + 2. * SEP_H, MENU_PAD_Y + 5. * menu_row_height() + 2. * SEP_H);
 
         match kind {
             CtxKind::Selection => {
@@ -274,11 +286,11 @@ impl Editor {
         let sub_el: Option<AnyElement> = match (kind, sub) {
             (CtxKind::Caret | CtxKind::Title, Some(CtxSub::Insert)) => Some(
                 sub_menu("ctx-insert-sub", insert_y)
-                    .child(fire_row(cx, "ctx-ins-link", "link", crate::settings::text("链接"), k::Link))
-                    .child(fire_row(cx, "ctx-ins-table", "table", crate::settings::text("表格"), k::InsertTable))
-                    .child(fire_row(cx, "ctx-ins-divider", "divider", crate::settings::text("分隔线"), k::InsertDivider))
+                    .child(sub_fire(cx, CtxSub::Insert, "ctx-ins-link", "link", crate::settings::text("链接"), k::Link))
+                    .child(sub_fire(cx, CtxSub::Insert, "ctx-ins-table", "table", crate::settings::text("表格"), k::InsertTable))
+                    .child(sub_fire(cx, CtxSub::Insert, "ctx-ins-divider", "divider", crate::settings::text("分隔线"), k::InsertDivider))
                     // A Markdown file can't keep a reminder.
-                    .when(!self.markdown, |m| m.child(fire_row(cx, "ctx-ins-reminder", "reminder", crate::settings::text("提醒"), k::InsertReminder)))
+                    .when(!self.markdown, |m| m.child(sub_fire(cx, CtxSub::Insert, "ctx-ins-reminder", "reminder", crate::settings::text("提醒"), k::InsertReminder)))
                     .into_any_element(),
             ),
             (CtxKind::Caret, Some(CtxSub::Turn)) => {
@@ -287,7 +299,7 @@ impl Editor {
                 let mut m = sub_menu("ctx-turn-sub", turn_y);
                 for (i, it) in turn_items() {
                     let kind = (it.kind)();
-                    m = m.child(act_row(cx, ("ctx-turn", i), it.icon, crate::settings::text(it.label), move |e, window, cx| {
+                    m = m.child(sub_act(cx, CtxSub::Turn, ("ctx-turn", i), it.icon, crate::settings::text(it.label), move |e, window, cx| {
                         e.turn(kind.clone(), false, window, cx);
                     }));
                 }
@@ -295,9 +307,9 @@ impl Editor {
             }
             (CtxKind::Caret, Some(CtxSub::Align)) => Some(
                 sub_menu("ctx-align-sub", align_y)
-                    .child(fire_row(cx, "ctx-al-left", "align-left", crate::settings::text("左对齐"), k::AlignLeft))
-                    .child(fire_row(cx, "ctx-al-center", "align-center", crate::settings::text("居中对齐"), k::AlignCenter))
-                    .child(fire_row(cx, "ctx-al-right", "align-right", crate::settings::text("右对齐"), k::AlignRight))
+                    .child(sub_fire(cx, CtxSub::Align, "ctx-al-left", "align-left", crate::settings::text("左对齐"), k::AlignLeft))
+                    .child(sub_fire(cx, CtxSub::Align, "ctx-al-center", "align-center", crate::settings::text("居中对齐"), k::AlignCenter))
+                    .child(sub_fire(cx, CtxSub::Align, "ctx-al-right", "align-right", crate::settings::text("右对齐"), k::AlignRight))
                     .into_any_element(),
             ),
             _ => None,

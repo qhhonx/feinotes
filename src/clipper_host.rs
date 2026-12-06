@@ -49,17 +49,17 @@ fn publish(path: &Path, data: &[u8], mode: u32) -> Result<()> {
     Ok(result?)
 }
 
-fn install(browser_support: &Path) -> Result<()> {
+fn install(browser_support: &Path) -> Result<bool> {
     let bundle = app_bundle()?;
     let extension = extension_dir()?;
     let inbox = crate::web_clip::inbox_dir();
-    register(browser_support, &bundle, &extension, &inbox)
+    register(browser_support, &chrome_picker_directory()?, &bundle, &extension, &inbox)
 }
 
 fn install_default() -> Result<bool> {
     let Some(path) = dirs::home_dir().and_then(|home| default_chrome_support(&home)) else { return Ok(false) };
     match install(&path) {
-        Ok(()) => Ok(true),
+        Ok(registered) => Ok(registered),
         Err(error) if error.downcast_ref::<io::Error>().is_some_and(|error|
             matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied)) => Ok(false),
         Err(error) => Err(error),
@@ -67,12 +67,59 @@ fn install_default() -> Result<bool> {
 }
 
 fn default_chrome_support(home: &Path) -> Option<PathBuf> {
-    // A sandbox home is writable, but Chrome never reads host registrations
-    // there. Ask for its real data folder through the existing system picker.
-    if home.file_name().is_some_and(|name| name == "Data")
-        && home.parent().and_then(Path::parent).is_some_and(|path| path.ends_with("Library/Containers")) { return None; }
+    if sandbox_user_home(home).is_some() { return None; }
     let path = home.join(CHROME_SUPPORT_HINT.trim_start_matches("~/"));
     path.is_dir().then_some(path)
+}
+
+// The panel can navigate to the real user directory before sandbox access is granted.
+fn sandbox_user_home(home: &Path) -> Option<&Path> {
+    let containers = home.parent()?.parent()?;
+    (home.ends_with("Data") && containers.ends_with("Library/Containers"))
+        .then(|| containers.parent()?.parent()).flatten()
+}
+
+fn chrome_folder_for_picker(home: &Path) -> PathBuf {
+    sandbox_user_home(home).unwrap_or(home).join(CHROME_SUPPORT_HINT.trim_start_matches("~/"))
+}
+
+fn chrome_picker_directory() -> Result<PathBuf> {
+    Ok(chrome_folder_for_picker(&dirs::home_dir().context("User home directory unavailable")?))
+}
+
+fn is_chrome_root(folder: &Path, default: &Path) -> bool {
+    if folder == default || default.canonicalize().is_ok_and(|path| path == folder) { return true; }
+    // A custom --user-data-dir belongs to the running browser that owns its singleton lock.
+    let Some(pid) = fs::read_link(folder.join("SingletonLock")).ok()
+        .and_then(|link| link.to_str()?.rsplit_once('-')?.1.parse::<i32>().ok()) else { return false };
+    folder.join("Local State").is_file()
+        && objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .and_then(|app| app.bundleIdentifier()).is_some_and(|id| id.to_string() == "com.google.Chrome")
+}
+
+async fn choose_chrome_folder() -> Result<Option<PathBuf>> {
+    use block2::RcBlock;
+    use objc2::{ClassType, rc::Retained};
+    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
+    use objc2_foundation::{NSString, NSURL};
+    // Some AppKit versions return nil despite the binding's non-null annotation.
+    let panel: Retained<NSOpenPanel> = unsafe {
+        let panel: Option<Retained<NSOpenPanel>> = objc2::msg_send![NSOpenPanel::class(), openPanel];
+        panel.context("Could not open the Chrome folder picker")?
+    };
+    panel.setCanChooseDirectories(true);
+    panel.setCanChooseFiles(false);
+    panel.setAllowsMultipleSelection(false);
+    panel.setCanCreateDirectories(false);
+    panel.setDirectoryURL(NSURL::from_directory_path(chrome_picker_directory()?).as_deref());
+    panel.setPrompt(Some(&NSString::from_str(crate::settings::tr("选择 Chrome 数据文件夹", "Choose the Chrome Data Folder"))));
+    let (send, receive) = async_channel::bounded(1);
+    let selected = panel.clone();
+    panel.beginWithCompletionHandler(&RcBlock::new(move |response| {
+        let path = (response == NSModalResponseOK).then(|| selected.URL()?.to_file_path()).flatten();
+        let _ = send.try_send(path);
+    }));
+    Ok(receive.recv().await?)
 }
 
 fn chrome_application() -> *mut objc::runtime::Object {
@@ -166,7 +213,7 @@ pub(crate) fn show_install_guide(parent: &gpui::Window, cx: &mut gpui::App) -> R
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Connection { MissingChrome, Preparing, NeedsFolder, Failed, Ready }
+enum Connection { MissingChrome, Preparing, NeedsFolder, WrongFolder, Failed, Ready }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChromePage { Extensions, Sample }
@@ -219,12 +266,14 @@ impl InstallGuide {
         self.connection = Connection::Preparing;
         cx.notify();
         cx.spawn(async move |this, cx| {
+            let manual = picked.is_some();
             let result = cx.background_executor().spawn(async move {
-                match picked { Some(path) => install(&path).map(|()| true), None => install_default() }
+                match picked { Some(path) => install(&path), None => install_default() }
             }).await;
             let _ = this.update(cx, |guide, cx| {
                 guide.connection = match result {
                     Ok(true) => Connection::Ready,
+                    Ok(false) if manual => Connection::WrongFolder,
                     Ok(false) => Connection::NeedsFolder,
                     Err(error) => {
                         log::warn!("Could not register the clipper native host: {error}");
@@ -237,14 +286,25 @@ impl InstallGuide {
     }
 
     fn pick_chrome_data(&mut self, cx: &mut gpui::Context<Self>) {
-        let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false, directories: true, multiple: false, extensions: None,
-            prompt: Some(crate::settings::tr("选择 Chrome 数据文件夹", "Choose the Chrome Data Folder").into()),
-        });
+        if let Some(path) = crate::devtools::take_pick().and_then(|paths| paths.into_iter().next()) {
+            self.prepare_connection(Some(path), cx);
+            return;
+        }
+        let previous = self.connection;
+        self.connection = Connection::Preparing;
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            if let Some(path) = prompt.await.ok().and_then(Result::ok).flatten().and_then(|paths| paths.into_iter().next()) {
-                let _ = this.update(cx, |guide, cx| guide.prepare_connection(Some(path), cx));
-            }
+            let picked = choose_chrome_folder().await;
+            let _ = this.update(cx, |guide, cx| match picked {
+                Ok(Some(path)) => guide.prepare_connection(Some(path), cx),
+                result => {
+                    guide.connection = if let Err(error) = result {
+                        log::warn!("Could not choose the Chrome data folder: {error}");
+                        Connection::Failed
+                    } else { previous };
+                    cx.notify();
+                }
+            });
         }).detach();
     }
 
@@ -282,12 +342,16 @@ impl InstallGuide {
                         .on_click(|_, _, cx| cx.open_url("https://www.google.com/chrome/")))
                     .child(guide_button("clipper-check-chrome", false).label(tr("检查是否已安装", "Check again"))
                         .on_click(cx.listener(|guide, _, _, cx| guide.prepare_connection(None, cx))))),
-            Connection::NeedsFolder | Connection::Failed => block
-                .child(ui_para(tr("请选择 Chrome 数据文件夹，将剪存扩展连接到飞记。", "Choose the Chrome data folder to connect the clipper to Fei Notes.")))
+            Connection::NeedsFolder | Connection::WrongFolder | Connection::Failed => block
+                .child(ui_para(match self.connection {
+                    Connection::WrongFolder => tr("选中的文件夹不是 Chrome 数据文件夹，请重新选择。", "This is not the Chrome data folder. Please choose again."),
+                    Connection::Failed => tr("无法连接 Chrome，请重新选择数据文件夹并允许访问。", "Could not connect to Chrome. Choose the data folder again and allow access."),
+                    _ => tr("请选择 Chrome 数据文件夹，将剪存扩展连接到飞记。", "Choose the Chrome data folder to connect the clipper to Fei Notes."),
+                }))
                 .child(div().text_size(px(12.)).text_color(color::muted_foreground())
-                    .child(ui_para(tr("在文件夹选择器中按 ⌘⇧G，可粘贴默认路径。", "In the folder picker, press ⌘⇧G and paste the default path."))))
+                    .child(ui_para(tr("选择器会打开默认的 Chrome 数据文件夹。若使用自定义目录，请先打开对应的 Chrome。", "The picker opens at the default Chrome data folder. For a custom location, open Chrome with that folder first."))))
                 .child(div().flex().flex_wrap().gap(px(8.))
-                    .child(guide_button("clipper-choose-chrome-data", true).label(tr("选择数据文件夹", "Choose data folder"))
+                    .child(guide_button("clipper-choose-chrome-data", true).label(if self.connection == Connection::WrongFolder { tr("重新选择", "Choose again") } else { tr("选择数据文件夹", "Choose data folder") })
                         .on_click(cx.listener(|guide, _, _, cx| guide.pick_chrome_data(cx))))
                     .child(guide_button("clipper-copy-chrome-data", false).icon(if self.copied { "check" } else { "copy" })
                         .label(if self.copied { tr("已复制", "Copied") } else { tr("复制默认路径", "Copy default path") })
@@ -429,9 +493,10 @@ impl gpui::Render for InstallGuide {
     }
 }
 
-fn register(browser_support: &Path, bundle: &Path, extension: &Path, inbox: &Path) -> Result<()> {
+fn register(browser_support: &Path, default: &Path, bundle: &Path, extension: &Path, inbox: &Path) -> Result<bool> {
     let browser_support = browser_support.canonicalize()?;
     ensure!(browser_support.is_dir(), "Browser data folder missing");
+    if !is_chrome_root(&browser_support, default) { return Ok(false); }
     let id = extension_id(extension)?;
     let hosts = browser_support.join("NativeMessagingHosts");
     fs::create_dir_all(&hosts)?;
@@ -444,7 +509,8 @@ fn register(browser_support: &Path, bundle: &Path, extension: &Path, inbox: &Pat
         "path": launcher, "type": "stdio", "allowed_origins": [origin],
     });
     publish(&launcher, script.as_bytes(), 0o700)?;
-    publish(&hosts.join(format!("{HOST}.json")), &serde_json::to_vec_pretty(&manifest)?, 0o600)
+    publish(&hosts.join(format!("{HOST}.json")), &serde_json::to_vec_pretty(&manifest)?, 0o600)?;
+    Ok(true)
 }
 
 fn open_chrome_page(page: ChromePage) -> Result<()> {
@@ -563,10 +629,12 @@ mod tests {
         assert_eq!(default_chrome_support(&work), None);
         let chrome = work.join("Library/Application Support/Google/Chrome");
         fs::create_dir_all(&chrome)?;
-        assert_eq!(default_chrome_support(&work), Some(chrome));
+        assert_eq!(default_chrome_support(&work), Some(chrome.clone()));
         let sandbox = work.join("Library/Containers/app.feinotes.mac/Data");
         fs::create_dir_all(sandbox.join("Library/Application Support/Google/Chrome"))?;
         assert_eq!(default_chrome_support(&sandbox), None);
+        assert_eq!(chrome_folder_for_picker(&sandbox), chrome);
+        assert_eq!(chrome_folder_for_picker(&work), chrome);
         fs::remove_dir_all(work)?;
         Ok(())
     }
@@ -581,7 +649,12 @@ mod tests {
         let browser = work.canonicalize()?;
         let bundle = work.join("Fei's Notes.app");
         let inbox = work.join("Clip Inbox");
-        register(&browser, &bundle, &extension, &inbox)?;
+        for wrong in [work.join("Documents/飞记剪存"), work.join("Default"), work.join("Chrome")] {
+            fs::create_dir_all(&wrong)?;
+            assert!(!register(&wrong, &browser, &bundle, &extension, &inbox)?);
+            assert!(!wrong.join("NativeMessagingHosts").exists());
+        }
+        assert!(register(&browser, &browser, &bundle, &extension, &inbox)?);
         let hosts = browser.join("NativeMessagingHosts");
         let manifest: Value = serde_json::from_reader(File::open(hosts.join(format!("{HOST}.json")))?)?;
         assert_eq!(manifest["type"], "stdio");

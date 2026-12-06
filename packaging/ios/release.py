@@ -47,6 +47,21 @@ def validate_profile(profile, signer, uuid, now=None):
     return profile
 
 
+def validate_widget_profile(profile, signer):
+    ent = profile['Entitlements']
+    require(profile.get('TeamIdentifier') == [TEAM] and 'iOS' in profile.get('Platform', []),
+            'Wrong countdown extension signing team or platform')
+    require(ent.get('application-identifier') == TEAM + '.' + BUNDLE + '.countdown',
+            'Wrong countdown extension identifier')
+    require(ent.get('get-task-allow') is False and ent.get('beta-reports-active') is True
+            and not profile.get('ProvisionedDevices') and not profile.get('ProvisionsAllDevices'),
+            'Expected a countdown App Store distribution profile')
+    require(profile['ExpirationDate'].replace(tzinfo=datetime.timezone.utc) > datetime.datetime.now(datetime.timezone.utc),
+            'Countdown profile expired')
+    require(signer.upper() in {hashlib.sha1(c).hexdigest().upper() for c in profile['DeveloperCertificates']},
+            'Countdown profile uses a different signer')
+
+
 def decode_profile(path):
     return plistlib.loads(subprocess.check_output(['security', 'cms', '-D', '-i', str(path)]))
 
@@ -98,6 +113,16 @@ def verify_app(app, version, build, signer, uuid):
     result = subprocess.run(['codesign', '-d', '--entitlements', ':-', str(app)], capture_output=True, check=True)
     ent = plistlib.loads(result.stdout)
     validate_signed_entitlements(ent)
+    if info.get('NSSupportsLiveActivities') is True:
+        require(ent.get('aps-environment') == 'production', 'Missing production push entitlement')
+        require('remote-notification' in info.get('UIBackgroundModes', []), 'Missing background notification mode')
+        widget = app / 'PlugIns' / 'FeiCountdownWidget.appex'
+        child = plistlib.loads((widget / 'Info.plist').read_bytes())
+        require(child.get('CFBundleIdentifier') == BUNDLE + '.countdown' and
+                (child.get('CFBundleShortVersionString'), child.get('CFBundleVersion')) == (version, build),
+                'Countdown extension identity or version mismatch')
+        validate_widget_profile(decode_profile(widget / 'embedded.mobileprovision'), signer)
+        validate_signer(widget, signer)
     executable = app / info['CFBundleExecutable']
     require(subprocess.check_output(['lipo', '-archs', str(executable)], text=True).split() == ['arm64'],
             'Expected a device arm64 executable')
@@ -106,9 +131,12 @@ def verify_app(app, version, build, signer, uuid):
     return {'platform': 'IOS', 'version': version, 'build': build, 'bundle': BUNDLE, 'architectures': ['arm64']}
 
 
-def export_options(profile, signer, destination):
+def export_options(profile, signer, destination, widget_profile=None):
+    profiles = {BUNDLE: profile['UUID']}
+    if widget_profile:
+        profiles[BUNDLE + '.countdown'] = widget_profile
     return {'method': 'app-store-connect', 'destination': destination, 'teamID': TEAM,
-            'signingStyle': 'manual', 'signingCertificate': signer, 'provisioningProfiles': {BUNDLE: profile['UUID']},
+            'signingStyle': 'manual', 'signingCertificate': signer, 'provisioningProfiles': profiles,
             'manageAppVersionAndBuildNumber': False, 'testFlightInternalTestingOnly': False,
             'stripSwiftSymbols': True, 'uploadSymbols': True}
 
@@ -137,6 +165,7 @@ def main():
     profile.add_argument('signer')
     profile.add_argument('uuid')
     export = commands.add_parser('export-options')
+    export.add_argument('--widget-profile', type=Path)
     export.add_argument('profile', type=Path)
     export.add_argument('signer')
     export.add_argument('uuid')
@@ -155,7 +184,12 @@ def main():
         validate_profile(decode_profile(args.path), args.signer, args.uuid)
     elif args.command == 'export-options':
         profile = validate_profile(decode_profile(args.profile), args.signer, args.uuid)
-        args.output.write_bytes(plistlib.dumps(export_options(profile, args.signer, args.destination)))
+        widget = None
+        if args.widget_profile:
+            child = decode_profile(args.widget_profile)
+            validate_widget_profile(child, args.signer)
+            widget = child['UUID']
+        args.output.write_bytes(plistlib.dumps(export_options(profile, args.signer, args.destination, widget)))
     else:
         print(json.dumps(verify_app(args.app, args.version, args.build, args.signer, args.uuid)))
 

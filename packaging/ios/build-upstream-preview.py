@@ -50,6 +50,7 @@ def main():
     parser.add_argument('--profile',type=Path,required=True,help='CloudLab Apple Development profile for iPhone')
     parser.add_argument('--ipad-profile',type=Path,help='CloudLab Apple Development profile for iPad, if separate')
     parser.add_argument('--identity',required=True,help='SHA1 of a local Apple Development identity')
+    parser.add_argument('--widget-profile', required=True, help='Installed development profile UUID for the countdown extension')
     args = parser.parse_args()
     assert not run('git','status','--porcelain',text=True).strip(), 'Commit the candidate first'
     revision = run('git','rev-parse','HEAD',text=True).strip()
@@ -69,7 +70,7 @@ def main():
     command = ['xcodebuild','-project',str(IOS/'FeiNotesEditorProbe.xcodeproj'),'-scheme','FeiNotesEditorProbe',
                '-configuration','UpstreamPreview','-sdk','iphoneos','-destination','generic/platform=iOS',
                '-derivedDataPath',str(out/'derived'),'CODE_SIGN_STYLE=Manual','DEVELOPMENT_TEAM='+team,
-               'CODE_SIGN_IDENTITY='+args.identity,'PROVISIONING_PROFILE='+profile['UUID'],
+               'CODE_SIGN_IDENTITY='+args.identity,'FEI_UPSTREAM_DEVICE_PROFILE='+profile['UUID'], 'FEI_WIDGET_PROFILE_UUID='+args.widget_profile,
                'PROVISIONING_PROFILE_SPECIFIER=','FEI_SOURCE_REVISION='+revision,'build']
     with (out/'xcodebuild.log').open('w') as log:
         subprocess.run(command,cwd=REPO,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)

@@ -432,7 +432,7 @@ impl Workspace {
         sub_bounds.set(None);
         let menu_w = self.doc_menu_w.clone();
         let record_w = menu_w.clone();
-        let menu = Popover::new("doc-menu").menu().min_w(px(MENU_W))
+        let menu = Popover::new("doc-menu").menu().min_w(px(menu::width_for_font(MENU_W)))
             .child(canvas(move |b, _, _| record_w.set(Some(f32::from(b.size.width))), |_, _, _, _| {}).absolute().inset_0())
             .on_mouse_down_out(cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
                 if sub_bounds.get().is_none_or(|b| !b.contains(&ev.position)) { w.close_doc_menu(cx); }
@@ -460,7 +460,7 @@ impl Workspace {
         if let Some((y, panel)) = submenu {
             let record = self.doc_sub_bounds.clone();
             let panel = div().relative().child(panel).child(canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {}).absolute().inset_0());
-            out.push(deferred(anchored().anchor(Anchor::TopRight).position(point(right - px(menu_w.get().unwrap_or(MENU_W) + 4.), y))
+            out.push(deferred(anchored().anchor(Anchor::TopRight).position(point(right - px(menu_w.get().unwrap_or_else(|| menu::width_for_font(MENU_W)) + 4.), y))
                 .snap_to_window_with_margin(px(8.)).child(panel)).with_priority(2).into_any_element());
         }
         out
@@ -535,7 +535,7 @@ impl Workspace {
         let marker_setting = self.editor.as_ref().filter(|ed| ed.read(cx).comments_available() && !database && !board);
         let menu = Popover::new("doc-menu")
             .menu()
-            .min_w(px(MENU_W))
+            .min_w(px(menu::width_for_font(MENU_W)))
             .child(menu_w())
             .on_mouse_down_out(cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
                 if sub_bounds.get().is_none_or(|b| !b.contains(&ev.position)) {
@@ -812,7 +812,7 @@ impl Workspace {
                 .into_any_element(),
         ];
         // Submenus open to the left, 4px from the menu, level with their item.
-        let sub_at = point(right - px(self.doc_menu_w.get().unwrap_or(MENU_W) + 4.), px(0.));
+        let sub_at = point(right - px(self.doc_menu_w.get().unwrap_or_else(|| menu::width_for_font(MENU_W)) + 4.), px(0.));
         let record = self.doc_sub_bounds.clone();
         record.set(None);
         let recorder = move || {
@@ -878,7 +878,7 @@ impl Workspace {
                 .id(id)
                 .flex_1()
                 .min_w(px(64.))
-                .h(px(66.))
+                .h(px(66. + crate::theme::navigation_offset()))
                 .px(px(8.))
                 .pt(px(4.))
                 .flex()
@@ -907,8 +907,8 @@ impl Workspace {
                     div()
                         .mt(px(6.))
                         .whitespace_nowrap()
-                        .text_size(px(geo().text_xs))
-                        .line_height(px(18.))
+                        .text_size(px(geo().text_xs + crate::theme::navigation_offset()))
+                        .line_height(px(18. + crate::theme::navigation_offset()))
                         .text_color(if on { color::foreground() } else { color::muted_foreground() })
                         .child(crate::settings::label(label)),
                 )
@@ -916,7 +916,7 @@ impl Workspace {
         };
         Popover::new("dm-width-panel")
             .relative()
-            .min_w(px(238.))
+            .min_w(px(238. + 5. * crate::theme::navigation_offset().max(0.)))
             .p(px(16.))
             .flex()
             .flex_col()
@@ -924,8 +924,8 @@ impl Workspace {
             .child(
                 div()
                     .whitespace_nowrap()
-                    .text_size(px(geo().text_xs))
-                    .line_height(px(18.))
+                    .text_size(px(geo().text_xs + crate::theme::navigation_offset()))
+                    .line_height(px(18. + crate::theme::navigation_offset()))
                     .text_color(color::muted_foreground())
                     .child(crate::settings::text("为当前窗口选择合适页宽")),
             )
