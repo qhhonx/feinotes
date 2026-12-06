@@ -210,6 +210,7 @@ pub unsafe extern "C" fn fei_ipad_start(library: *const c_char) -> bool {
     let app = Application::with_platform(Rc::new(gpui_mobile::IosPlatform::new()))
         .with_assets(Assets)
         .run_embedded(|cx| {
+            crate::cloud::init(cx);
             #[cfg(feature = "cloudkit-sync")]
             crate::cloud_sync::diagnostics::start_cleanup(cx);
             if let Err(error) = open_editor(cx) { eprintln!("Fei Notes editor startup: {error:#}"); }

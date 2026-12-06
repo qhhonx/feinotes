@@ -364,9 +364,9 @@ pub(crate) fn start(existed: bool, scripted: bool, into: Option<&mut Window>, in
     cloud_subscription::watch(cx);
     if !in_shared_note() && !cfg!(target_family = "wasm") { quick_note::install(cx, !scripted); }
     app::set_menus(cx);
+    cloud::init(cx);
     if !FEI_NOTES {
         update::init(cx);
-        cloud::init(cx);
         feishu::init(cx);
         usage::init(cx);
     }

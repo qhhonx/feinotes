@@ -66,16 +66,16 @@ pub struct Cloud {
 impl Global for Cloud {}
 
 pub fn init(cx: &mut App) {
-    let fake = std::env::var("QUIET_CLOUD_FAKE").ok();
+    let fake = if crate::FEI_NOTES { None } else { std::env::var("QUIET_CLOUD_FAKE").ok() };
     let status = fake.as_deref().map(fake_status).unwrap_or_default();
-    let off = cfg!(target_family = "wasm") && !web_client();
+    let off = crate::FEI_NOTES || cfg!(target_family = "wasm") && !web_client();
     cx.set_global(Cloud { status, fake: fake.is_some(), conflicts: HashMap::new(), off });
     if fake.is_none() && !off { backend::init(cx) }
 }
 
-/// Nothing works without sync here (iOS, as the web client): the app opens on signing in, then on
-/// the account's folders (`ui::mobile`), and holds only folders from the cloud.
-pub fn sync_first() -> bool { cfg!(mobile) }
+/// Standalone Quiet on mobile opens on its account's folders after sign-in.
+/// Fei Notes opens its local library and uses its own CloudKit session.
+pub fn sync_first() -> bool { !crate::FEI_NOTES && cfg!(mobile) }
 
 /// The page is app.quiet.md's web client (always false on the desktop).
 pub fn web_client() -> bool {
