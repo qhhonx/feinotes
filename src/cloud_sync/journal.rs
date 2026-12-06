@@ -816,6 +816,10 @@ impl Journal {
     }
 
     pub fn save(&mut self, store: &mut SharedStore, id: &str, core: &Core) -> Result<(Meta, bool)> {
+        self.save_editor(store, id, core).map_err(|error| super::preserve_failed_edit(store, id, &core.doc, error))
+    }
+
+    fn save_editor(&mut self, store: &mut SharedStore, id: &str, core: &Core) -> Result<(Meta, bool)> {
         self.ensure_writable(id)?;
         let doc = &core.doc;
         if self.room.is_some() {

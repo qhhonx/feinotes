@@ -134,8 +134,22 @@ pub fn snapshot(quiet_dir: &Path, id: &str, ext: &str, previous: &str, ms: u64, 
 /// `snapshot` for any kept kind (`xml`, `md`, a 数据表's `sqlite`), as bytes.
 pub fn snapshot_bytes(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], ms: u64, limit: u32, force: bool) -> Result<()> {
     if previous.is_empty() || !matches!(ext, "xml" | "md" | "sqlite") { return Ok(()) }
+    write_snapshot(quiet_dir, id, ext, previous, ms, limit, force)
+}
+
+pub fn is_failed_edit(name: &str) -> bool { name.ends_with(".draft.xml") }
+
+/// Written outside the failed SQLite transaction, with the full editor document.
+pub fn snapshot_failed_edit(quiet_dir: &Path, id: &str, doc: &crate::model::Document, limit: u32) -> Result<()> {
+    anyhow::ensure!(uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id), "Invalid cloud document ID");
+    let xml = crate::docxml::serialize(doc);
+    write_snapshot(quiet_dir, id, "draft.xml", xml.as_bytes(), crate::time::now_ms(), limit, true)
+}
+
+fn write_snapshot(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], ms: u64, limit: u32, force: bool) -> Result<()> {
     let mut versions = list(quiet_dir, id, false);
-    if let Some(last) = versions.first() {
+    let draft = ext == "draft.xml";
+    if let Some(last) = versions.iter().find(|v| is_failed_edit(&v.name) == draft) {
         // The same text never adds a snapshot, forced or not: 保存当前版本
         // twice in a row leaves one row.
         if read_bytes(quiet_dir, id, &last.name, false).is_ok_and(|s| s == previous) { return Ok(()) }
@@ -154,6 +168,8 @@ pub fn snapshot_bytes(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], ms
 }
 
 fn trim(quiet_dir: &Path, id: &str, versions: &mut Vec<Version>, limit: u32) {
+    // Reserve the most recent failed edit even if normal history is set to one.
+    if let Some(index) = versions.iter().position(|v| is_failed_edit(&v.name)) { versions.remove(index); }
     let keep = clamp_limit(limit) as usize;
     if versions.len() <= keep { return }
     let dir = history_dir(quiet_dir).join(id);
@@ -172,13 +188,19 @@ fn trim_library(quiet_dir: &Path) {
     let Ok(dirs) = crate::vfs::read_dir(history_dir(quiet_dir)) else { return };
     for d in dirs.flatten() {
         let Ok(files) = crate::vfs::read_dir(d.path()) else { continue };
+        let mut newest_draft = None;
         for f in files.flatten() {
             let name = f.file_name().to_string_lossy().into_owned();
             let Some(ms) = stamp(&name) else { continue };
             if !safe_name(&name) { continue }
             let size = f.metadata().map_or(0, |m| m.len());
+            if is_failed_edit(&name) && newest_draft.as_ref().is_none_or(|(_, n)| &name > n) {
+                newest_draft = Some((all.len(), name));
+            }
             all.push((ms, size, f.path()));
         }
+        // The recovery slot is independent of the ordinary snapshot budget.
+        if let Some((index, _)) = newest_draft { all.swap_remove(index); }
     }
     let total: u64 = all.iter().map(|(_, n, _)| *n).sum();
     let mut over = total.saturating_sub(LIBRARY_BUDGET);

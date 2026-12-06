@@ -494,7 +494,15 @@ impl SharedStore {
     }
 
     #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
-    pub fn versions(&self, id: &str) -> Vec<fdl_core::versions::Version> { self.on(id, |s| s.versions(id)).unwrap_or_default() }
+    pub fn versions(&self, id: &str) -> Vec<fdl_core::versions::Version> {
+        let mut versions = self.on(id, |s| s.versions(id)).unwrap_or_default();
+        for v in &mut versions {
+            if v.label.is_none() && fdl_core::versions::is_failed_edit(&v.name) {
+                v.label = Some(crate::settings::tr("本机未保存的草稿", "Local unsaved draft").into());
+            }
+        }
+        versions
+    }
     #[cfg(all(target_family = "wasm", feature = "web-sync"))]
     pub fn version_diff(&self, id: &str, name: &str, baseline: Option<&str>) -> Result<Vec<fdl_core::diff::Line>> {
         return crate::browser_sync::version_diff(id, name, baseline);

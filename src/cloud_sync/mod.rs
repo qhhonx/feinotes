@@ -1005,12 +1005,14 @@ fn merge(root: &Path, round: &mut progress::Round, cx: &mut App) -> Result<()> {
         if !alerts.is_empty() { crate::ipad_notifications::send_reply_alerts(&alerts); }
     }
     round.applied |= journal.inbox_count()? < before;
-    if library_changed || !changed.is_empty() {
-        if let Some(scope) = scope(root, cx) { shared::original::refresh_owner(root, scope, None)?; }
-        app::cloud_notes_changed(root, &changed, true, cx);
-    }
+    let notes_changed = library_changed || !changed.is_empty();
+    let mirror = if (notes_changed || attachments_ready) && let Some(scope) = scope(root, cx) {
+        shared::original::refresh_owner(root, scope, None)
+    } else { Ok(()) };
+    // The journal already committed. Deliver its changes even if the private mirror failed.
+    if notes_changed { app::cloud_notes_changed(root, &changed, true, cx); }
     if attachments_ready { app::cloud_attachments_ready(root, cx); }
-    Ok(())
+    mirror
 }
 
 fn wake_after_save(root: &Path, cx: &mut App) {
@@ -1021,11 +1023,23 @@ fn wake_after_save(root: &Path, cx: &mut App) {
     }
 }
 
+fn preserve_failed_edit(store: &SharedStore, id: &str, doc: &Document, error: anyhow::Error) -> anyhow::Error {
+    let result = fdl_core::versions::snapshot_failed_edit(&store.root().join(crate::store::INTERNAL), id, doc, store.history_limit());
+    let cause = crate::settings::diagnostic(&error.to_string());
+    let message = match result {
+        Ok(()) => crate::localized_format!("{}。本次修改已保存在本机版本历史中。", "{}. Your edits are in local Version History.", cause),
+        Err(backup) => crate::localized_format!("{}。本机草稿也未能写入：{}", "{}. The local draft could not be written: {}", cause, backup),
+    };
+    error.context(message)
+}
+
 pub fn save(store: &mut SharedStore, id: &str, core: &Core, cx: &mut App) -> Result<(Meta, bool)> {
     let root = store.root().to_path_buf();
     if session(&root, cx).is_none() {
-        ensure!(!store.is_shared() && crate::cloud_restore::local_only(), "This library has no active sync session");
-        return store.with(Some(id), |s| s.save_editor(id, &core.doc)).map(|meta| (meta, false));
+        let saved = if !store.is_shared() && crate::cloud_restore::local_only() {
+            store.with(Some(id), |s| s.save_editor(id, &core.doc))
+        } else { Err(anyhow::anyhow!("This library has no active sync session")) };
+        return saved.map(|meta| (meta, false)).map_err(|e| preserve_failed_edit(store, id, &core.doc, e));
     }
     let result = journal_mut(&root, cx).save(store, id, core)?;
     if let Some(scope) = scope(&root, cx)

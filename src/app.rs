@@ -3388,7 +3388,9 @@ fn apply_cloud_notes(root: &std::path::Path, notes: &[crate::cloud_sync::NoteCha
                     });
                 }
             }
-            if let (Some(current), Some(ed)) = (&ws.current, &ws.editor)
+            // A delayed notification must not replace edits made since the merge.
+            // Keep the loaded revision too: the normal save will detect a stale editor.
+            if !(remote && ws.unsaved) && let (Some(current), Some(ed)) = (&ws.current, &ws.editor)
                 && let Some(change) = notes.iter().find(|change| change.id == *current)
             {
                 let _ = ws.store.load_for_edit(current, false);

@@ -163,10 +163,23 @@ fn stage_with(personal: &Path, room: &Room, seed: impl FnOnce(&Path) -> Result<(
 }
 
 fn copy_assets(personal: &Path, staged: &Path, doc: &Document) -> Result<()> {
+    copy_assets_for_projection(personal, staged, doc, false).map(|_| ())
+}
+
+// A mirror may already have the bytes, or may have to wait for the download.
+// Staging a new share still requires every referenced file at the source.
+fn copy_assets_for_projection(personal: &Path, staged: &Path, doc: &Document, defer_missing: bool) -> Result<bool> {
     for source in content::local_assets(doc) {
-        let bytes = crate::store::read_bounded(&assets::path(personal, &source)?, assets::LIMIT as u64)
-            .with_context(|| format!("Could not copy attachment {source}"))?;
+        let input = assets::path(personal, &source)?;
         let destination = assets::path(staged, &source)?;
+        let bytes = match crate::store::read_bounded(&input, assets::LIMIT as u64) {
+            Err(e) if defer_missing && e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {
+                if !destination.try_exists()? { return Ok(false); }
+                crate::store::read_bounded(&destination, assets::LIMIT as u64)?;
+                continue;
+            }
+            result => result.with_context(|| format!("Could not copy attachment {source}"))?,
+        };
         fs::create_dir_all(destination.parent().context("Missing attachment folder")?)?;
         if destination.exists() {
             ensure!(crate::store::read_bounded(&destination, assets::LIMIT as u64)? == bytes, "Conflicting attachment {source}");
@@ -181,7 +194,7 @@ fn copy_assets(personal: &Path, staged: &Path, doc: &Document) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 unsafe extern "C" { fn quiet_cloud_share(json: *const c_char) -> *mut c_char; }
@@ -1184,6 +1197,101 @@ mod tests {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
     }
 
+
+    fn air_test_folder() -> Result<(Fixture, Room, PathBuf, String, String)> {
+        let temp = Fixture(std::env::temp_dir().join(format!("fei-air-draft-{}", uuid::Uuid::new_v4())));
+        Store::initialize_local_sqlite(&temp.0)?;
+        fs::write(temp.0.join(".cloud-restore-ready"), format!("{}\n", "a".repeat(64)))?;
+        let mut store = Store::open_sqlite_at(temp.0.clone())?;
+        let folder = store.create_folder("Synthetic share", None)?;
+        let body = crate::docxml::parse("<title>Test videos</title><checkbox>Video A</checkbox><checkbox>Video B</checkbox>")?;
+        let note = store.create_from_in(&body, Some(&folder))?;
+        let sibling = store.create_from_in(&Document::default(), Some(&folder))?;
+        let room = original::prepare_local(&temp.0, &folder, "Synthetic share".into(), false)?;
+        let cache = room_root(&temp.0, &folder)?;
+        Ok((temp, room, cache, note, sibling))
+    }
+
+    #[test]
+    fn air_rollback_keeps_failed_edit_after_reopen() -> Result<()> {
+        // Reopen in a fresh process, without the previous editor or undo stack.
+        if let Some(cache) = std::env::var_os("FEI_TEST_REOPEN_DRAFT") {
+            let cache = PathBuf::from(cache);
+            let id = std::env::var("FEI_TEST_DRAFT_ID")?;
+            let draft_xml = std::env::var("FEI_TEST_DRAFT_XML")?;
+            let mut store = crate::shared_store::SharedStore::from_shared_store(Store::open_sqlite_at(cache.clone())?);
+            let current = store.load_for_edit(&id, false)?;
+            assert_eq!(current.theme, Some(crate::model::DocumentTheme::Notes));
+            assert_eq!(current.blocks.len(), 2);
+            let saved: Vec<_> = store.versions(&id).into_iter().filter(|v|
+                store.version_document(&id, &v.name).is_ok_and(|doc| crate::docxml::serialize(&doc) == draft_xml)).collect();
+            assert_eq!(saved.len(), 1, "Version History must recover the first draft exactly once after restart");
+            let restored = store.restore_version(&id, &saved[0].name)?;
+            let mut journal = Journal::open(&cache, None)?;
+            journal.save(&mut store, &id, &crate::editor::core::Core::new(restored))?;
+            assert_eq!(crate::docxml::serialize(&store.load(&id)?), draft_xml);
+            fs::write(cache.join("air-restart-verified"), b"restored")?;
+            return Ok(());
+        }
+        let (_temp, _room, cache, id, _) = air_test_folder()?;
+        let mut journal = Journal::open(&cache, None)?;
+        journal.merge(&Default::default())?;
+        let mut editor = crate::shared_store::SharedStore::from_shared_store(Store::open_sqlite_at(cache.clone())?);
+        let original = editor.load_for_edit(&id, false)?;
+        let mut draft = original.clone();
+        draft.blocks.extend(crate::docxml::parse("<h2>李录</h2><checkbox>First edit before sync</checkbox>")?.blocks);
+        let draft_xml = crate::docxml::serialize(&draft);
+        let mut remote = original;
+        remote.theme = Some(crate::model::DocumentTheme::Notes);
+        let loro = journal.text_state(&id)?.context("Missing seed")?;
+        let change = content::edit(&loro, 427551, &remote)?.context("Missing remote update")?;
+        journal.receive(Changes { retention: None, uploaded: vec![], edits: vec![crate::cloud_sync::Edit {
+            id: uuid::Uuid::new_v4().to_string(), note: id.clone(), data: Bytes(change), collaborator: false, author: None }],
+            token: Some(Bytes(vec![1])), more: false, legacy: false, room_access: Some(Access::ReadWrite),
+            upload_quota_exceeded: false, #[cfg(feature = "devtools")] cursor_replayed: false })?;
+        journal.merge(&Default::default())?;
+        let core = crate::editor::core::Core::new(draft);
+        for _ in 0..2 {
+            let error = journal.save(&mut editor, &id, &core).unwrap_err();
+            assert!(format!("{error:#}").contains("另一个实例"), "{error:#}");
+        }
+        drop((editor, journal));
+        let proof = cache.join("air-restart-verified");
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", std::thread::current().name().context("Missing test name")?, "--nocapture"])
+            .env("FEI_TEST_REOPEN_DRAFT", cache).env("FEI_TEST_DRAFT_ID", id).env("FEI_TEST_DRAFT_XML", draft_xml)
+            .status()?;
+        assert!(status.success() && proof.is_file(), "Failed to recover the draft in a fresh process");
+        Ok(())
+    }
+
+    #[test]
+    fn air_rollback_missing_sibling_image_does_not_block_folder_refresh() -> Result<()> {
+        let (temp, room, cache, id, sibling) = air_test_folder()?;
+        let db = rusqlite::Connection::open(cache.join(crate::store::SQLITE_FILE))?;
+        let image = crate::docxml::parse(r#"<title>Photo</title><img src="assets/files/pending.png"/>"#)?;
+        let remote = crate::docxml::parse(r#"<title theme="notes">Test videos</title><checkbox>Video A</checkbox><checkbox>Video B</checkbox>"#)?;
+        Store::write_sync_body(&db, &sibling, false, &image, "")?;
+        Store::write_sync_body(&db, &id, false, &remote, "")?;
+        original::refresh_owner(&cache, &room.scope, None)?;
+        let owner = Store::open_sqlite_at(temp.0.clone())?;
+        assert_eq!(crate::docxml::serialize(&owner.load(&id)?), crate::docxml::serialize(&remote));
+        assert_ne!(owner.load(&sibling)?.title.text, "Photo");
+        let mut healthy = crate::shared_store::SharedStore::from_shared_store(Store::open_sqlite_at(cache.clone())?);
+        let mut doc = healthy.load_for_edit(&id, false)?;
+        doc.blocks.extend(crate::docxml::parse("<h2>Continued edit</h2>")?.blocks);
+        let mut journal = Journal::open(&cache, None)?;
+        journal.save(&mut healthy, &id, &crate::editor::core::Core::new(doc.clone()))?;
+        original::refresh_owner(&cache, &room.scope, None)?;
+        assert_eq!(crate::docxml::serialize(&owner.load(&id)?), crate::docxml::serialize(&doc));
+        let path = assets::path(&cache, "assets/files/pending.png")?;
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, b"synthetic image bytes")?;
+        original::refresh_owner(&cache, &room.scope, None)?;
+        assert_eq!(owner.load(&sibling)?.title.text, "Photo");
+        assert_eq!(fs::read(temp.0.join("assets/files/pending.png"))?, b"synthetic image bytes");
+        Ok(())
+    }
     #[test]
     fn enabled_link_stays_enabled_when_readback_has_no_copyable_url() -> Result<()> {
         let mut reply: Reply = serde_json::from_str(r#"{"audience":"linkReadOnly","members":[]}"#)?;

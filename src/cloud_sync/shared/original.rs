@@ -475,7 +475,7 @@ pub(crate) fn refresh_owner(cache: &Path, scope: &Scope, document: Option<&str>)
                 if body_exists {
                     let (doc, _, front) = Store::read_sync_body(&source, &id, true)?;
                     if Store::read_sync_body(&dest, &id, true).ok().is_none_or(|(previous, _, previous_front)| doc != previous || front != previous_front) {
-                        copy_assets(cache, personal, &doc)?;
+                        if !copy_assets_for_projection(cache, personal, &doc, true)? { continue; }
                         Store::write_sync_body(&dest, &id, true, &doc, &front)?;
                     }
                 } else if old.contains_key(&id) || old_trash.contains_key(&id) {
@@ -504,12 +504,12 @@ pub(crate) fn refresh_owner(cache: &Path, scope: &Scope, document: Option<&str>)
             if old.contains_key(&id) {
                 let (previous, _, previous_front) = Store::read_sync_body(&dest, &id, false)?;
                 if doc != previous || front != previous_front {
+                    if !copy_assets_for_projection(cache, personal, &doc, true)? { continue; }
                     if has_history { super::super::journal::archive(&dest, &id, &previous, &previous_front, true)?; }
-                    copy_assets(cache, personal, &doc)?;
                     Store::write_sync_body(&dest, &id, false, &doc, &front)?;
                 }
             } else {
-                copy_assets(cache, personal, &doc)?;
+                if !copy_assets_for_projection(cache, personal, &doc, true)? { continue; }
                 Store::write_sync_body(&dest, &id, false, &doc, &front)?;
             }
         }

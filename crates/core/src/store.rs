@@ -3950,6 +3950,7 @@ impl Store {
     /// Parse a snapshot into a document, for 另存副本. A 数据表's is its page
     /// showing the snapshot file itself (which opens read-only, being history).
     pub fn version_document(&self, id: &str, name: &str) -> Result<Document> {
+        if crate::versions::is_failed_edit(name) { return docxml::parse(&self.version_text(id, name)?); }
         if self.kind(id) == DocKind::Table {
             let p = crate::versions::path(&self.history_base(), id, name, false)?;
             anyhow::ensure!(p.fs_exists(), "历史版本已不存在");
@@ -4007,17 +4008,17 @@ impl Store {
         #[cfg(target_family = "wasm")]
         anyhow::ensure!(self.kind(id) != DocKind::Table, "Data table history is unavailable in the browser");
         #[cfg(not(target_family = "wasm"))]
-        if self.kind(id) == DocKind::Table {
+        if self.kind(id) == DocKind::Table && !crate::versions::is_failed_edit(name) {
             let bytes = crate::versions::read_bytes(&self.history_base(), id, name, false)?;
             let _ = self.snapshot_table(id, true);
             write_atomic(&self.path(id), &bytes)?;
             return Ok(crate::table::file_doc(&self.markdown_title(id), &self.index[id].rel));
         }
-        let text = self.version_text(id, name)?;
+        let restored = self.version_document(id, name)?;
         let current = self.read_body(id)?;
         let ext = if self.is_markdown(id) { "md" } else { "xml" };
         let _ = crate::versions::snapshot(&self.history_base(), id, ext, &current, crate::time::now_ms(), self.settings().history_limit(), true);
-        self.parse_doc(id, &text)
+        Ok(restored)
     }
 
     /// 手动保存版本: bypass the interval, still capped by the retention limit.
