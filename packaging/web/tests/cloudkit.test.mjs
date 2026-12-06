@@ -111,8 +111,30 @@ test('catalogue scans skip bodies and a selected document can load from multiple
  assert.deepEqual((await transport.changes(null,{scopes:[catalogue]})).edits,['directory']);
  assert.deepEqual((await transport.changes('continue',{scopes:[catalogue]})).edits,[]);
  assert.deepEqual(await transport.readDocumentScope(selected,()=>true),['selected-base','selected-update']);
- assert.deepEqual(cursors,[null,'continue',null,'continue']);
+ const saved=Buffer.from(digest,'base64').toString('hex');
+ assert.deepEqual(await transport.readDocumentScope(selected,()=>true,{'selected-base':saved,'selected-update':saved}),[]);
+ assert.deepEqual(cursors,[null,'continue','done','done']);
  assert.deepEqual(downloaded,['directory','selected-base','selected-update']);
+});
+
+test('an indexed read reconciles cleanup and new edits, and recovers from expired tokens',async()=>{
+ const note='7e78be41-2c52-475b-a328-01ea40480db6',directory='00000000-0000-0000-0000-000000000001';
+ const record=recordName=>({recordName,fields:{note:{value:note},digest:{value:digest}}});
+ let expired=false;
+ const requests=[];
+ const db={async fetchRecordZoneChanges([{syncToken}]){
+   requests.push(syncToken??null);
+   if(expired&&syncToken)throw {ckErrorCode:'CHANGE_TOKEN_EXPIRED'};
+   const records=syncToken?[{recordName:'old',deleted:true},record('new')]:[record(expired?'fresh':'old')];
+   return {zones:[{records,syncToken:'tail'}]};
+ }};
+ const transport=new CloudTransport(config,{privateCloudDatabase:db},()=>true);
+ transport.download=async r=>r.recordName;
+ await transport.changes(null,{scopes:[directory]});
+ assert.deepEqual(await transport.readDocumentScope(note,()=>true),['new']);
+ expired=true;
+ assert.deepEqual(await transport.readDocumentScope(note,()=>true),['fresh']);
+ assert.deepEqual(requests,[null,'tail','tail',null]);
 });
 
 test('discard old CloudKit responses after reconnect and verify a lost upload receipt on retry', async()=>{

@@ -127,7 +127,7 @@ impl Workspace {
                 let size = px(crate::ui::compact_navigation_action_size());
                 d.min_w(size).h(size).justify_center()
             })
-            .child(crate::ui::icon(if self.reading() { "eye-open" } else { "pen-line" }, crate::ui::navigation_icon_size(16.), Theme::icon()))
+            .child(crate::ui::icon(if self.reading() { "eye-open" } else { "pen-line" }, crate::ui::header_icon_size(), Theme::icon()))
             .when(self.header_action_labels(window), |d| d.child(label))
             .child(canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
             .tip(label, None)
@@ -248,7 +248,6 @@ impl Workspace {
                 .on_mouse_down(MouseButton::Left, |_, window, cx| { window.prevent_default(); cx.stop_propagation(); })
                 .on_click(cx.listener(move |w, _, window, cx| {
                     if active {
-                        w.web_format_open = false;
                         crate::gpui_compat::focus(window, &w.focus, cx);
                     } else if w.reading() {
                         w.set_mode(false, window, cx);
@@ -278,7 +277,7 @@ impl Workspace {
             .h(size).min_w(size).flex().items_center().justify_center().gap(px(5.)).cursor_pointer(),
             8., Theme::fill_hover, Some(Theme::fill_pressed))
             .text_size(px(crate::ui::navigation_font_size())).line_height(px(crate::ui::navigation_line_height())).font_weight(gpui::FontWeight::NORMAL)
-            .child(crate::ui::toolbar_icon(glyph, crate::ui::navigation_icon_size(16.)))
+            .child(crate::ui::toolbar_icon(glyph, crate::ui::header_icon_size()))
             .when(labels, |d| d.px(px(7.)).child(text)
                 .child(crate::ui::icon("chevron-down", crate::ui::navigation_icon_size(12.), Theme::icon())))
             .when(!labels && !self.mode_menu, |d| d.tip(text, None))

@@ -102,6 +102,8 @@ const englishCloudCopy=new Map([
   ['已保存到此浏览器','Saved in this browser'],
   ['有文档需要处理','Some documents need attention'],
   ['离线 · 已保存到此浏览器','Offline · Saved in this browser'],
+  ['已保存到此浏览器 · 待同步','Saved in this browser · Pending sync'],
+  ['已同步','Synced'],
   ['同步中…','Syncing…'],
 ]);
 const cloudText=text=>document.documentElement.lang==='en'?(englishCloudCopy.get(text)??text):text;
@@ -354,7 +356,7 @@ async function persist(){
   dirty=false;
   const pending=pendingUploadCount(JSON.parse(state));
   if(account&&cloudReadOnly)status('iCloud · 只读预览','read-only');
-  else status(account&&pending?'已保存到此浏览器 · 待同步':'已保存到此浏览器');
+  else status(account&&pending?'已保存到此浏览器 · 待同步':'已保存到此浏览器',account&&pending?'pending':'saved');
   return true;
 }
 function startupCatalogue(){
@@ -667,6 +669,7 @@ async function readSharedBodyAssets(cloud,scope,owner,route,current,apply,
   }
 }
 function applyPersonalBody(edits,current){
+  if(!edits.length)return;
   return run(async()=>{
     if(!current())return;
     const {cursor}=JSON.parse(wasm.export_state());
@@ -766,8 +769,8 @@ async function loadDocumentBody(target,action){
       const stored=JSON.parse(wasm.export_state());
       const edits=await cloud.readDocumentScope(target.note,current,stored.received);
       await applyPersonalBody(edits,current);
-      if(open&&cloudReadOnly&&!finishOpen())return;
-      const readingAssets=()=>!rename&&current()&&(!cloudReadOnly||exportBody||inView());
+      if(open&&!finishOpen())return;
+      const readingAssets=()=>!rename&&current()&&(exportBody||inView());
       if(readingAssets()){
         const paths=new Set(JSON.parse(wasm.missing_body_asset_paths(target.id)));
         if(paths.size){
@@ -775,7 +778,6 @@ async function loadDocumentBody(target,action){
           await applyPersonalBody(assets,readingAssets);
         }
       }
-      if(open&&!opened)finishOpen();
     }
     if(exportBody&&current()){
       wasm.finish_body_export(target.id,target.location,printing);
@@ -856,6 +858,17 @@ async function syncSharedWrites(cloud,active){
   try{return await work;}
   finally{if(sharedTask===work)sharedTask=null;}
 }
+async function refreshPrivateBodyAssets(cloud,active){
+  const note=wasm.active_personal_document();
+  const sameDocument=()=>active()&&wasm.active_personal_document()===note;
+  const paths=note&&sameDocument()?new Set(JSON.parse(wasm.missing_body_asset_paths(note))):null;
+  if(paths?.size){
+    const {received}=JSON.parse(wasm.export_state());
+    const edits=await cloud.readDocumentScope(assetScope,sameDocument,received,paths)
+      .catch(error=>{if(sameDocument())throw error;return [];});
+    await applyPersonalBody(edits,sameDocument);
+  }
+}
 async function pullPrivateChanges(cloud,active){
   for(let pages=0;pages<200;pages++){
     if(!active())return false;
@@ -873,28 +886,14 @@ async function pullPrivateChanges(cloud,active){
       return !writer||persist();
     });
     if(!applied)return false;
-    if(!page.more){
-      const sameDocument=()=>active()&&wasm.active_personal_document()===note;
-      const paths=note&&sameDocument()?new Set(JSON.parse(wasm.missing_body_asset_paths(note))):null;
-      if(paths?.size){
-        const {received}=JSON.parse(wasm.export_state());
-        const edits=await cloud.readDocumentScope(assetScope,sameDocument,received,paths)
-          .catch(error=>{if(sameDocument())throw error;return [];});
-        if(edits.length)await run(async()=>{
-          if(!sameDocument())return;
-          const {cursor}=JSON.parse(wasm.export_state());
-          wasm.import_changes(JSON.stringify({edits,uploaded:[],cursor}));
-          if(writer)await persist();
-        });
-      }
-      return active();
-    }
+    if(!page.more)return active();
   }
   throw new Error('同步记录较多，请再次同步以继续');
 }
-async function sync({afterCurrent=false}={}){
+async function sync({afterCurrent=false,retryConflict=true}={}){
   if(!ready||(!writer&&!cloudReadOnly)||!account||!transport||!navigator.onLine)return;
   if(syncing){if(afterCurrent)syncRequested=true;return;}
+  let retryPrivateWrite=false;
   syncing=true;cloudSyncPhase='checking';updateConnectionState();
   const startEpoch=epoch,cloud=transport,network=networkRevision;
   const active=()=>startEpoch===epoch&&cloud===transport&&network===networkRevision&&navigator.onLine;
@@ -927,6 +926,7 @@ async function sync({afterCurrent=false}={}){
       if(active())void refreshShared({validateOnly:checkedAt!==0});
     }
     if(cloudReadOnly){
+      if(!cloud.sharedOnly&&active())await refreshPrivateBodyAssets(cloud,active);
       if(active()){
         status('iCloud · 只读预览','read-only');
         await markSynced();
@@ -973,6 +973,7 @@ async function sync({afterCurrent=false}={}){
         const {uploaded,needsRefresh}=await cloud.writePrivate(pending,privateGeneration,active);
         if(!active()||(uploaded.length&&!await acknowledge(uploaded)))return;
         if(needsRefresh&&uploaded.length)syncRequested=true;
+        else if(needsRefresh&&retryConflict)retryPrivateWrite=true;
       }
     }else if(!cloud.sharedOnly){
       for(const edit of snapshot.outbox){
@@ -984,6 +985,7 @@ async function sync({afterCurrent=false}={}){
       }
     }
     if(sharedFailure)throw sharedFailure;
+    if(!cloud.sharedOnly&&!retryPrivateWrite&&!syncRequested&&active())await refreshPrivateBodyAssets(cloud,active);
     if(active()){
       const snapshot=JSON.parse(wasm.export_state());
       const {held,pending,conflicts,shared_moves}=snapshot;
@@ -995,7 +997,7 @@ async function sync({afterCurrent=false}={}){
       if(dirty)status('正在保存…','saving');
       else if(pausedMove||conflicted||held?.length)status('有文档需要处理','attention');
       else if(uploading||receiving)status('同步中…','syncing');
-      else status('已同步');
+      else status('已同步','synced');
       if(!dirty&&!pausedMove&&!conflicted&&!held?.length&&!uploading&&!receiving){
         await markSynced();
         if(active())setCloudSyncPhase('up-to-date');
@@ -1023,6 +1025,7 @@ async function sync({afterCurrent=false}={}){
     if(['checking','downloading','applying','uploading'].includes(cloudSyncPhase))cloudSyncPhase='';
     updateConnectionState();
     if(syncRequested){syncRequested=false;void sync();}
+    else if(retryPrivateWrite&&active())void sync({retryConflict:false});
   }
 }
 function syncNow(){

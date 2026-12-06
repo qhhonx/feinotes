@@ -1097,6 +1097,19 @@ async function sharedRecordInventory(transport,db,zoneID,matches,root,folder){
   throw new Error('共享区记录较多，请重试');
 }
 export class CloudTransport {
+  // Only contiguous pages from the start of this account's private zone can seed a document read.
+  #directoryIndex;
+  #indexDirectoryPage(cursor,zone){
+    let index=this.#directoryIndex;
+    if(!cursor)index={records:new Map(),cursor:null};
+    else if(!index||index.cursor!==cursor)return;
+    for(const record of zone.records??[]){
+      if(record.deleted)index.records.delete(record.recordName);
+      else if(record.recordName!==retentionFence)index.records.set(record.recordName,record);
+    }
+    index.cursor=zone.syncToken;
+    this.#directoryIndex=index.cursor&&index.records.size<=10000?index:null;
+  }
   constructor(config,container,guard,timeoutMs=30000){this.timeoutMs=timeoutMs;this.guard=guard;this.config=config;this.container=container;this.db=container.privateCloudDatabase;this.zoneID={zoneName:config.zoneName};}
   #requireCurrent(current,action='同步'){
     if(!this.guard())throw new Error(`账号已变化，本次${action}已取消`);
@@ -1198,7 +1211,7 @@ export class CloudTransport {
     if(!exact(existing))throw new Error('iCloud 尚未确认这条记录，改动仍待同步');
     return edit.id;
   }
-  async changes(cursor,{bootstrap=false,current=()=>true,scopes=null,restart=true,known,assetPaths}={}){
+  async changes(cursor,{bootstrap=false,current=()=>true,scopes=null,restart=true,known,assetPaths,observe}={}){
     const verifyCurrent=()=>this.#requireCurrent(current);
     const options={zoneID:this.zoneID,resultsLimit:bootstrap?200:50};if(cursor)options.syncToken=cursor;
     const readZone=async()=>{
@@ -1233,20 +1246,26 @@ export class CloudTransport {
       throw Object.assign(new Error('CloudKit 返回了其它账号的文档库'),{code:'ACCOUNT_MISMATCH'});
     if(owner)this.owner=owner;
     this.zoneReady=true;
+    if(scopes?.includes(catalogueScope))this.#indexDirectoryPage(cursor,zone);
+    if(observe)observe(zone.records??[]);
     // Physical cleanup changes the inventory. Document deletion arrives in the catalogue.
     const inventory=(zone.records||[]).filter(record=>!record.deleted&&record.recordName!==retentionFence);
     const records=inventory.filter(record=>(!scopes||scopes.includes(record.fields?.note?.value))&&
       needsAttachment(record,assetPaths)&&
       (!known?.[record.recordName]||known[record.recordName]!==digestHex(record)));
+    const edits=await this.#downloadRecords(records,current);
+    return {edits,cursor:zone.syncToken,more:!!zone.moreComing,owner};
+  }
+  async #downloadRecords(records,current){
     if(records.some(record=>record.zoneID&&!ownedZone(record.zoneID,this.zoneID.zoneName,this.owner)))
       throw new Error('CloudKit 返回了其它私有记录区的记录');
     const edits=[];
     for(let i=0;i<records.length;i+=4){
-      verifyCurrent();
+      this.#requireCurrent(current);
       edits.push(...await Promise.all(records.slice(i,i+4).map(record=>this.download(record))));
     }
-    verifyCurrent();
-    return {edits,cursor:zone.syncToken,more:!!zone.moreComing,owner};
+    this.#requireCurrent(current);
+    return edits;
   }
   async readPrivateCopy(current,known){
     const edits=[],seen=new Set();
@@ -1263,8 +1282,40 @@ export class CloudTransport {
     }
     throw new Error('文档库较大，请在飞记 App 中导出。');
   }
+  async #readIndexedScope(index,note,current,known,assetPaths){
+    const records=new Map(),seen=new Set();
+    const collect=page=>{
+      for(const record of page){
+        if(record.deleted){records.delete(record.recordName);continue;}
+        if(record.fields?.note?.value===note&&needsAttachment(record,assetPaths)&&
+          (!known?.[record.recordName]||known[record.recordName]!==digestHex(record)))records.set(record.recordName,record);
+        else records.delete(record.recordName);
+      }
+    };
+    collect(index.records.values());
+    let cursor=index.cursor;
+    // Reconcile changes and physical deletions before using any cached download URL.
+    for(let page=0;page<200;page++){
+      seen.add(cursor);
+      const delta=await this.changes(cursor,{current,scopes:[],restart:false,observe:collect});
+      if(!delta.more)return this.#downloadRecords([...records.values()],current);
+      if(!delta.cursor||seen.has(delta.cursor))throw new Error('文档历史分页没有继续');
+      cursor=delta.cursor;
+    }
+    throw new Error('同步记录较多，请再次打开文档以继续');
+  }
   async readDocumentScope(note,current,known,assetPaths){
     if(!uuid.test(note)||note===catalogueScope)throw new Error('文档范围不匹配');
+    const index=this.#directoryIndex;
+    if(index){
+      try{return await this.#readIndexedScope(index,note,current,known,assetPaths);}
+      catch(error){
+        this.#requireCurrent(current);
+        // A signed asset URL or the private-zone cursor may have expired. Get fresh metadata.
+        if(!expiredCursor(error)&&!/下载同步记录失败：(401|403|404|410)$/.test(error.message))throw error;
+        if(this.#directoryIndex===index)this.#directoryIndex=null;
+      }
+    }
     const edits=[],seen=new Set();
     let cursor;
     for(let page=0;page<200;page++){
