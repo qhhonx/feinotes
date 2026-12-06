@@ -1,7 +1,9 @@
 //! Static menu data: slash items with their search keywords, turn-into
 //! targets, code languages and callout emoji (behavior-spec §3, §8, §9).
 
-use crate::model::BlockKind;
+use crate::model::{BlockId, BlockKind};
+
+use super::core::{Core, TITLE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlashKind {
@@ -224,6 +226,25 @@ pub fn basic_tip(kind: SlashKind) -> (Option<&'static str>, Option<&'static str>
 }
 /// Rank: item prefix > group prefix > item contains > group contains; ties
 /// keep table order. Returns indices into `SLASH_ITEMS`.
+/// 拼音 of the characters the menu's labels use, and only those (hand-written: no table of every
+/// character in the app): a label reads as one word, 表格 as `biaoge`, so `biao` and `biaog` find it
+/// while an input method still composes them. A new label's characters go here (a test checks).
+const PINYIN: &[(char, &str)] = &[
+    ('一', "yi"), ('三', "san"), ('二', "er"), ('五', "wu"), ('亮', "liang"), ('代', "dai"), ('件', "jian"),
+    ('任', "ren"), ('倒', "dao"), ('公', "gong"), ('分', "fen"), ('划', "hua"), ('列', "lie"), ('务', "wu"), ('四', "si"),
+    ('图', "tu"), ('块', "kuai"), ('序', "xu"), ('库', "ku"), ('式', "shi"), ('引', "yin"), ('或', "huo"),
+    ('按', "an"), ('据', "ju"), ('接', "jie"), ('提', "ti"), ('数', "shu"), ('文', "wen"), ('无', "wu"),
+    ('日', "ri"), ('时', "shi"), ('有', "you"), ('期', "qi"), ('本', "ben"), ('板', "ban"), ('标', "biao"),
+    ('栏', "lan"), ('格', "ge"), ('片', "pian"), ('用', "yong"), ('画', "hua"), ('短', "duan"), ('码', "ma"), ('级', "ji"),
+    ('线', "xian"), ('表', "biao"), ('视', "shi"), ('计', "ji"), ('醒', "xing"), ('钮', "niu"), ('链', "lian"),
+    ('隔', "ge"), ('频', "pin"), ('题', "ti"), ('高', "gao"),
+];
+
+/// A label in 拼音, lowercase (`表格` → `biaoge`); None when a character isn't in `PINYIN`.
+fn pinyin(label: &str) -> Option<String> {
+    label.chars().map(|c| if c.is_ascii() { Some(c.to_ascii_lowercase().to_string()) } else { PINYIN.iter().find(|(k, _)| *k == c).map(|(_, p)| p.to_string()) }).collect()
+}
+
 pub fn filter_slash(query: &str) -> Vec<usize> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
@@ -235,7 +256,7 @@ pub fn filter_slash(query: &str) -> Vec<usize> {
     for (i, it) in SLASH_ITEMS.iter().enumerate() {
         let item_words: Vec<&str> = [it.label, crate::settings::localize(it.label, true)].into_iter().chain(it.keywords.iter().copied()).collect();
         let group_words = GROUPS[it.group].keywords;
-        let rank = if prefix(&item_words) {
+        let rank = if prefix(&item_words) || pinyin(it.label).is_some_and(|p| p.starts_with(&q)) {
             0
         } else if prefix(group_words) {
             1
@@ -324,6 +345,16 @@ pub fn heading(level: u8) -> BlockKind {
     BlockKind::Heading { level, seq_auto: false }
 }
 
+/// 两端对齐只提供给有自己正文的段落：文档标题、标题、表格单元格和引用容器
+/// （自己无文本、DocxXML 不记它的对齐）不提供。
+pub fn justify_offered(core: &Core, id: BlockId) -> bool {
+    id != TITLE
+        && !core.is_in_table(id)
+        && core.kind_of(id).is_some_and(|k| {
+            MenuShape::of(k) == MenuShape::Text && !matches!(k, BlockKind::Heading { .. } | BlockKind::Quote)
+        })
+}
+
 pub fn code_block(lang: &str) -> BlockKind {
     BlockKind::Code { lang: lang.to_string(), caption: None, wrap: false, show_code: false }
 }
@@ -334,6 +365,7 @@ pub fn callout(emoji: Option<&str>) -> BlockKind {
         bg: Some(crate::model::ColorName("light-orange".into())),
         border: Some(crate::model::ColorName("orange".into())),
         text_color: None,
+        md: None,
     }
 }
 
@@ -378,6 +410,21 @@ pub fn filter_languages(q: &str) -> Vec<&'static str> {
 mod tests {
     use super::*;
 
+    /// Every label reads in 拼音 (a new label's characters are in `PINYIN`), and a prefix of it finds
+    /// the item as the input method composes it: `biao`, `biaog` → 表格, `fenl` → 分栏, `daoji` → 倒计时.
+    #[test]
+    fn slash_pinyin_prefix() {
+        for it in SLASH_ITEMS {
+            assert!(pinyin(it.label).is_some(), "{} has a character PINYIN lacks", it.label);
+        }
+        assert_eq!(pinyin("表格").as_deref(), Some("biaoge"));
+        for (q, want) in [("biao", "表格"), ("biaog", "表格"), ("fenl", "分栏"), ("daoji", "倒计时"), ("gaoliang", "高亮块"), ("duanhua", "短划线列表"), ("shujuk", "数据表"), ("shujub", "数据表")] {
+            let r = filter_slash(q);
+            assert!(r.iter().any(|i| SLASH_ITEMS[*i].label == want), "{q} should find {want}");
+        }
+        assert_eq!(SLASH_ITEMS[filter_slash("biaog")[0]].label, "表格");
+    }
+
     #[test]
     fn slash_ranking() {
         assert_eq!(SLASH_ITEMS[filter_slash("数据库")[0]].kind, SlashKind::DataTable);
@@ -391,5 +438,31 @@ mod tests {
         assert_eq!(SLASH_ITEMS[filter_slash("djs")[0]].label, "倒计时");
         let r = filter_slash("list");
         assert_eq!(SLASH_ITEMS[r[0]].label, "有序列表");
+    }
+
+    /// 两端对齐的入口只出现在有自己正文的段落上：标题与表格单元格跳过，
+    /// 引用容器自己不提供，引用里的段落和列表体仍可两端对齐。
+    #[test]
+    fn justify_only_on_plain_body_paragraphs() {
+        let c = Core::new(crate::docxml::parse(
+            "<title>T</title><h1>h</h1><ul><li>列表体<p>列表里的段落</p></li></ul>\
+             <blockquote><p>引用里的段落</p></blockquote>\
+             <callout emoji=\"💡\"><p>高亮块里的段落</p></callout>\
+             <table><tr><td><p>格</p></td></tr></table><p>正文</p>",
+        ).unwrap());
+        let find = |text: &str| {
+            c.block_order(false).into_iter().find(|id| c.text_of(*id).is_some_and(|t| t.text == text)).unwrap()
+        };
+        assert!(!justify_offered(&c, TITLE), "文档标题不提供");
+        let heading = c.block_order(false).into_iter().find(|id| matches!(c.kind_of(*id), Some(BlockKind::Heading { .. }))).unwrap();
+        assert!(!justify_offered(&c, heading));
+        let quote = c.block_order(false).into_iter().find(|id| matches!(c.kind_of(*id), Some(BlockKind::Quote))).unwrap();
+        assert!(!justify_offered(&c, quote), "引用容器自己没有正文");
+        assert!(!justify_offered(&c, find("格")), "表格单元格跳过");
+        let item = c.block_order(false).into_iter().find(|id| c.kind_of(*id).is_some_and(|k| k.is_list())).unwrap();
+        assert!(justify_offered(&c, item), "列表体有自己的正文");
+        assert!(justify_offered(&c, find("引用里的段落")));
+        assert!(justify_offered(&c, find("高亮块里的段落")));
+        assert!(justify_offered(&c, find("正文")));
     }
 }

@@ -198,6 +198,7 @@ fn capture(doc: &LoroDoc, key: &str, block: &Block, table: &Table) -> Result<()>
     content::put(&store, "shell", &serde_json::to_string(&Payload::encode(&shell))?)?;
     content::put(&store, "header-rows", &table.header_rows.to_string())?;
     content::put(&store, "header-col", if table.header_col { "1" } else { "0" })?;
+    content::put(&store, "caption", &serde_json::to_string(&table.caption)?)?;
     for (&id, width) in table.axes.cols.iter().zip(&table.col_widths) {
         content::put(&store, &format!("width-{id}"), &width.to_string())?;
     }
@@ -331,6 +332,7 @@ pub(super) fn render(doc: &LoroDoc, legacy: &str, block: &mut Block) -> Result<(
         header_rows: content::value(&store, "header-rows").and_then(|rows| rows.parse().ok()).unwrap_or(0),
         header_col: content::value(&store, "header-col").as_deref() == Some("1"),
         rows, axes,
+        caption: content::value(&store, "caption").map(|value| serde_json::from_str(&value)).transpose()?.flatten(),
     };
     render_spans(&store, &mut table)?;
     table.repair();
@@ -390,6 +392,19 @@ mod tests {
         assert_eq!(t.rows[0][0].blocks[0].text.text, "左甲乙右");
         assert_eq!(t.rows[1][0].blocks[0].text.text, "第三格");
         assert_eq!(t.rows[1][1].blocks[0].text.text, "第四格");
+        Ok(())
+    }
+
+    #[test]
+    fn caption_survives_concurrent_cell_edit() -> Result<()> {
+        let base = fixture();
+        let (mut a, mut b) = (base.clone(), base.clone());
+        table(&mut a).caption = Some("预算表".into());
+        table(&mut b).rows[1][1].blocks[0].text = RichText::plain("更新金额");
+        let mut doc = merged(&base, &a, &b)?;
+        let t = table(&mut doc);
+        assert_eq!(t.caption.as_deref(), Some("预算表"));
+        assert_eq!(t.rows[1][1].blocks[0].text.text, "更新金额");
         Ok(())
     }
 

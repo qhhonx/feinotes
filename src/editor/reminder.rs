@@ -2,7 +2,7 @@
 //! colour (red once past due, orange within a week, blue later). Hovering
 //! shows the full date; a click opens the editor: a calendar, 设置时间 and
 //! 提醒 (how early). Due reminders post a system notification (see
-//! `Workspace::check_reminders`). Times are unix ms, days local.
+//! `reminders`, `Workspace::due_reminders`). Times are unix ms, days local.
 
 use super::core::Pos;
 use super::overlays::{Probe, at};
@@ -14,6 +14,7 @@ use crate::editor_theme::{Theme, c, craft};
 use crate::design::{Button, ButtonSize, Checkbox, Field, FieldSize, MenuItem, Popover, menu as dmenu};
 use gpui::{prelude::FluentBuilder, *};
 use std::{cell::Cell, rc::Rc, time::Duration};
+use crate::design::Pointer;
 
 pub const DAY: i64 = 86_400_000;
 const HOUR: i64 = 3_600_000;
@@ -128,6 +129,14 @@ pub enum Status {
     /// Due within a week.
     Soon,
     Later,
+}
+
+/// The next moment after `now` when a chip of `rs` reads or looks different: a day starts
+/// (今天 becomes 昨天), one falls due (red), or comes within a week (orange).
+pub fn next_change(rs: &[InlineReminder], now: i64) -> Option<i64> {
+    if rs.is_empty() { return None }
+    let midnight = day_start(now) + DAY;
+    rs.iter().flat_map(|r| [r.expire + 1, r.expire - 7 * DAY]).filter(|t| *t > now).chain([midnight]).min()
 }
 
 pub fn status(expire: i64, now: i64) -> Status {
@@ -301,10 +310,16 @@ impl RmUi {
             f
         });
         let subs = vec![cx.subscribe_in(&time, window, |e: &mut Editor, _, ev: &TextFieldEvent, window, cx| e.on_reminder_time(ev, window, cx))];
+        // #497: asleep until a chip would change (`next_change`), looked at once a minute for chips
+        // added meanwhile; a page without reminders never redraws for them.
         let tick = cx.spawn(async |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_secs(30)).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let now = crate::time::now_ms() as i64;
+                let Ok(next) = this.update(cx, |e, _| next_change(&e.core.reminders(), now)) else { break };
+                let wait = next.map_or(MINUTE, |t| (t - now).clamp(1000, MINUTE));
+                cx.background_executor().timer(Duration::from_millis(wait as u64)).await;
+                let due = next.is_some_and(|t| crate::time::now_ms() as i64 >= t);
+                if this.update(cx, |_, cx| if due { cx.notify() }).is_err() {
                     break;
                 }
             }
@@ -337,7 +352,7 @@ impl Editor {
     pub(super) fn open_reminder(&mut self, p: Pos, cx: &mut Context<Self>) {
         let Some(r) = self.core.reminder_at(p) else { return };
         if self.read_only {
-            return self.toast(crate::settings::text("当前为阅读模式，请切换为编辑模式后重试"), cx);
+            return self.read_only_toast(cx);
         }
         self.hide_button_card(cx);
         self.hide_link_card(cx);
@@ -383,7 +398,7 @@ impl Editor {
     fn apply_reminder(&mut self, f: impl FnOnce(&InlineReminder) -> InlineReminder, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at_) = self.rm.panel.as_ref().map(|p| p.at) else { return };
         let Some(old) = self.core.reminder_at(at_) else {
-            self.toast(crate::settings::text("该提醒已被删除。"), cx);
+            self.toast(crate::settings::tr("该提醒已删除", "This reminder was deleted"), cx);
             return self.close_reminder(window, cx);
         };
         let r = f(&old);
@@ -564,7 +579,7 @@ impl Editor {
                         .justify_center()
                         .rounded(px(8.))
                         .text_size(px(13.))
-                        .cursor_pointer()
+                        .cursor_control()
                         .text_color(if sel {
                             Theme::on_primary()
                         } else if is_today {
@@ -597,7 +612,7 @@ impl Editor {
         // 设置时间 / 提醒
         let timed = !r.whole_day;
         let check_row = |key: &'static str, on: bool, label: &'static str| {
-            div().id(key).h(px(22.)).mb(px(8.)).flex().items_center().cursor_pointer().child(Checkbox::new(on).mr(px(8.))).child(div().line_height(px(22.)).child(label))
+            div().id(key).h(px(22.)).mb(px(8.)).flex().items_center().cursor_control().child(Checkbox::new(on).mr(px(8.))).child(div().line_height(px(22.)).child(label))
         };
         let open = p.drop;
         // The selects: small select fields, focused while open.
@@ -710,7 +725,9 @@ impl Editor {
             Drop::Time => time_slots(set_time).into_iter().map(|t| (slot_label(t), t, t == set_time)).collect(),
             Drop::Jet => jet_lags(r.whole_day, jet).into_iter().map(|(l, v)| (l.to_string(), v, v == jet)).collect(),
         };
-        let mut col = div().id(("rm-list", ix)).max_h(px(LIST_H)).py(px(LIST_PAD / 2.)).overflow_y_scroll().when(d == Drop::Time, |d| d.track_scroll(&self.rm.list));
+        // the shared scrollbar in its own lane beside the menu rows (their 4 from the side)
+        let (key, handle) = if d == Drop::Time { ("rm-list-time", self.rm.list.clone()) } else { ("rm-list-jet", crate::design::scroll::handle("rm-list-jet")) };
+        let mut col = crate::design::scroll::make_room(div().id(("rm-list", ix)).max_h(px(LIST_H)).py(px(LIST_PAD / 2.)).overflow_y_scroll().track_scroll(&handle), key, dmenu::PAD);
         let n = items.len();
         // List rows: menu rows, the current choice checked.
         for (i, (label, v, on)) in items.into_iter().enumerate() {
@@ -739,6 +756,7 @@ impl Editor {
         let vh = f32::from(window.viewport_size().height);
         let below = f32::from(a.bottom()) + 4.;
         let y = if below + h > vh - 8. { f32::from(a.top()) - 4. - h } else { below };
+        let col = col.child(crate::design::scroll::bar(key, &handle, crate::design::geo().menu_r));
         let list = super::countdown::list_box(("rm-list-box", ix)).w(px(w)).child(col).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         vec![deferred(anchored().position_mode(AnchoredPositionMode::Window).position(point(a.left(), px(y))).child(list)).with_priority(3).into_any_element()]
     }

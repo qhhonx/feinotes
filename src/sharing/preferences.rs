@@ -140,8 +140,8 @@ impl Workspace {
 
     pub(crate) fn toggle_personal_organization(&mut self, id: &str, pin: bool, shared_original: bool, cx: &mut Context<Self>) -> bool {
         let mut personal = if self.is_shared() { cx.global::<crate::shared_store::SharedStore>().clone() } else { self.store.clone() };
-        let Some(entry) = personal.list().into_iter().find(|entry| entry.id == id && entry.meta.folder.is_none()
-            && (!shared_original || entry.meta.share_root.as_deref() == Some(id))) else { return false; };
+        let Some(entry) = personal.list().iter().find(|entry| entry.id == id && entry.meta.folder.is_none()
+            && (!shared_original || entry.meta.share_root.as_deref() == Some(id))).cloned() else { return false; };
         let result = if pin {
             personal.set_pinned(id, !entry.meta.pinned).map(|_| (!entry.meta.pinned, entry.meta.starred))
         } else {

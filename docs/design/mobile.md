@@ -12,7 +12,7 @@
 
 - **推荐路线 A′：GPUI 上 iOS + 薄原生外壳。** 编辑器、首页和文档树直接复用根 crate（GPUI 绘制），平台后端用上游 Zed 官方的 `gpui_ios`，从我们 vendor 快照的**同一个 rev** 拿，不引入第二份 GPUI。系统级的东西走原生 UIKit：文件选择、分享、编辑菜单（拷贝/粘贴）、iCloud 文件协调、设置里的系统项。
 - **iPad 先做，直接能编辑**，文字类 block 全部可编辑，复杂 block（画板、公式、数据表、分栏拖拽）先只读或沿用桌面交互不做专门适配。
-- **文档库默认放在 App 的 iCloud 容器**（文件 App 和 Mac 访达里都显示为 iCloud 云盘下的 `Quiet.md` 文件夹），未登录 iCloud 时退回本机沙盒。
+- **文档库默认放在 App 的 iCloud 容器**（文件 App 和 Mac 访达里都显示为 iCloud 云盘下的 `Quiet` 文件夹），未登录 iCloud 时退回本机沙盒。
 - **iOS 测试版依赖同步第一期的 1a（元数据按设备拆分、锁挪回本机）和 1c（文件监听与静默重载）**，否则 iPad 和 Mac 同时改就会撞 `index.json`。
 - **最大的风险不是能不能跑起来**（同一套代码已经有人跑在 iOS 上，见 2.2），而是 `gpui_ios` 很新（2026-10-14 才合入上游）、触摸编辑的细节（选区手柄、硬件键盘快捷键、块边界的退格/回车）要我们自己补。验证计划就盯这几项。
 
@@ -55,7 +55,7 @@
 
 ### 2.2 feinotes（飞记）：同一套代码已经跑在 iOS 上
 
-feinotes 是 Quiet.md 的 fork（`qhhonx/feinotes`，最近同步到上游 11-17），已经在 TestFlight 上同时支持 iPhone 和 iPad。读的是它 main `78a2c6c`：
+feinotes 是 Quiet 的 fork（`qhhonx/feinotes`，最近同步到上游 11-17），已经在 TestFlight 上同时支持 iPhone 和 iPad。读的是它 main `78a2c6c`：
 
 - 做法和 A′ 一样：根 crate 整个编成 staticlib，**编辑区全部由 GPUI 绘制**；Swift/UIKit 外壳约 7200 行，负责导航、笔记列表、iPad 三栏、编辑工具栏、查找（UIFindInteraction）、设置、各种表单、打印、提醒。整个 App 只有一个 GPUI 视图，在各页面之间挪。
 - 根 crate 里加了 `src/mobile*.rs`、`src/ipad*.rs` 约 2400 行，`cfg(target_os = "ios")` 约 900 处。
@@ -190,7 +190,7 @@ iOS 本身不需要新的同步机制：**iCloud 云盘把文件夹同步过来�
 
 | 选项 | 优点 | 缺点 |
 |---|---|---|
-| **App 的 iCloud 容器**（`iCloud~com~s1dashu~quietmd/Documents`，设为公开） | 文件 App 和 Mac 访达里都显示为 iCloud 云盘下的 `Quiet.md` 文件夹；系统负责同步；Mac 端是非沙盒 App，直接按路径 `~/Library/Mobile Documents/iCloud~com~s1dashu~quietmd/Documents` 打开就行，不需要 Mac 端加权限 | 需要 iOS App 有 iCloud Documents 权限（我们的团队可以开）；容器只在登录 iCloud 时可用 |
+| **App 的 iCloud 容器**（`iCloud~com~s1dashu~quietmd/Documents`，设为公开） | 文件 App 和 Mac 访达里都显示为 iCloud 云盘下的 `Quiet` 文件夹；系统负责同步；Mac 端是非沙盒 App，直接按路径 `~/Library/Mobile Documents/iCloud~com~s1dashu~quietmd/Documents` 打开就行，不需要 Mac 端加权限 | 需要 iOS App 有 iCloud Documents 权限（我们的团队可以开）；容器只在登录 iCloud 时可用 |
 | App 沙盒（"我的 iPad 上"） | 最简单，离线可靠 | 不能和 Mac 同步，只能靠导入导出 |
 | 用户在文件 App 里选的任意文件夹（安全作用域书签） | 能直接打开 Mac 上已有的 iCloud 云盘库、第三方网盘 | 书签可能失效；第三方 File Provider 的行为不可控；每次访问要 `startAccessingSecurityScopedResource` |
 
@@ -207,10 +207,10 @@ iOS 本身不需要新的同步机制：**iCloud 云盘把文件夹同步过来�
 
 ### 6.3 分发
 
-- 签名团队用现有的 `9UXM7M6CX5`。Bundle id 建议和 Mac 共用 `com.s1dashu.quietmd`，以后可以做 Mac App Store 的通用购买；如果担心和现有 Developer ID 版冲突，iOS 用 `com.s1dashu.quietmd.ios` 也行（见决策 M8）。`CFBundleDisplayName` 定为「Quiet.md」，和 Mac 的 `scripts/release.sh` 保持一致。iCloud 容器在文件 App 和访达里的名字、主页里这个顶层文件夹的显示名（workspaces.md W20），都取自这个值。
+- 签名团队用现有的 `9UXM7M6CX5`。Bundle id 建议和 Mac 共用 `com.s1dashu.quietmd`，以后可以做 Mac App Store 的通用购买；如果担心和现有 Developer ID 版冲突，iOS 用 `com.s1dashu.quietmd.ios` 也行（见决策 M8）。`CFBundleDisplayName` 定为「Quiet」，和 Mac 的 `scripts/release.sh` 保持一致。iCloud 容器在文件 App 和访达里的名字、主页里这个顶层文件夹的显示名（workspaces.md W20），都取自这个值。
 - 要在开发者后台建：App ID（iCloud Documents 能力）、iCloud 容器 `iCloud.com.s1dashu.quietmd`、App Store Connect 的 App 记录。
 - 先内部测试（TestFlight 内部测试员，不需要审核），稳定后开外部测试（要过 Beta 审核）。
-- 工程：`packaging/ios/`，XcodeGen 生成工程，`build-rust.sh` 编 `aarch64-apple-ios` 和 `aarch64-apple-ios-sim` 的 staticlib；最低系统版本建议 iOS 17（feinotes 同样是 17，`gpui_ios` 代码里也照顾到了 15/16）。
+- 工程：`packaging/quiet-ios/`，XcodeGen 生成工程，`build-rust.sh` 编 `aarch64-apple-ios` 和 `aarch64-apple-ios-sim` 的 staticlib；最低系统版本建议 iOS 17（feinotes 同样是 17，`gpui_ios` 代码里也照顾到了 15/16）。
 - 要准备：隐私清单 `PrivacyInfo.xcprivacy`、出口合规（不含自定义加密）、App 图标各尺寸、截图。
 - 开源：iOS 工程放在本仓库。签名、证书、描述文件不进仓库，写进 `CLAUDE.local.md`。
 
@@ -243,7 +243,7 @@ iOS 本身不需要新的同步机制：**iCloud 云盘把文件夹同步过来�
 
 1. 用团队 `9UXM7M6CX5` 签名装到真机 iPad，测内存、电量、发热，以及真机拼音和手写输入。
 2. 建 iCloud 容器，iOS 侧写一个测试文件夹，看：
-   - Mac 访达里 iCloud 云盘下是否出现 `Quiet.md` 文件夹（**Mac 上不装任何带容器权限的 App 时**）；
+   - Mac 访达里 iCloud 云盘下是否出现 `Quiet` 文件夹（**Mac 上不装任何带容器权限的 App 时**）；
    - Mac 上的非沙盒进程按路径读写，iPad 侧能否收到变化，文件协调和 `NSFileVersion` 冲突是否照常；
    - 开着"优化 Mac 存储"时，容器里的文件会不会变成占位文件。
    - 初步证据（2026-11-22，本机实测）：`~/Library/Mobile Documents/` 下有只在 iPhone 上装过的 App 的容器，比如 `iCloud~com~lamborghini~connectedcar`、`iCloud~host~exp~Exponent`，这些 App 在 Mac 上都没装，容器却照样出现了。非沙盒进程调用 `FileManager.displayName(atPath:)` 和 URL 的 `localizedName`，返回的都是 App 名。说明第一项（容器出现在 Mac 上）和顶层文件夹方案 W20（顶层文件夹的显示名就用系统给容器的显示名）大概率成立，还要验证双向写入。另外，在 iOS 模拟器里也要调一次 `localizedName`，确认返回的是 App 名。
@@ -265,7 +265,39 @@ iOS 本身不需要新的同步机制：**iCloud 云盘把文件夹同步过来�
 | M5 | 文档库位置 | iCloud 容器 / 沙盒 / 用户选文件夹 | **默认 iCloud 容器，未登录用沙盒**，用户选文件夹放第二版 |
 | M6 | 和同步的先后 | 等 sync 1a+1c(+1d) 做完再发测试版 / 先发不同步的单机版 | **开发并行，TestFlight 等 1a+1c+1d 的 Apple 部分**；在那之前只做内部单机测试 |
 | M7 | 硬件键盘快捷键 | 第一版必须 / 以后 | **第一版必须**（iPad 先做的前提） |
-| M8 | Bundle id | 和 Mac 共用 `com.s1dashu.quietmd` / 单独 `…quietmd.ios` | **共用**，以后方便通用购买；要先确认对现有 Developer ID 版和自动更新没有影响。显示名两端都用「Quiet.md」 |
+| M8 | Bundle id | 和 Mac 共用 `com.s1dashu.quietmd` / 单独 `…quietmd.ios` | **共用**，以后方便通用购买；要先确认对现有 Developer ID 版和自动更新没有影响。显示名两端都用「Quiet」 |
 | M9 | 最低系统 | iOS 17 / iOS 18 | **iOS 17**，spike 时确认 `gpui_ios` 没用到 18 才有的接口 |
-| M10 | iOS 工程放哪 | 本仓库 `packaging/ios/` / 单独私有仓库 | **本仓库**，签名材料不进仓库 |
+| M10 | iOS 工程放哪 | 本仓库 `packaging/quiet-ios/` / 单独私有仓库 | **本仓库**，签名材料不进仓库 |
 | M11 | 是否先跑 1–3 天验证 | 先验证 / 直接开工 | **先验证**，第 1–2 天的结果足以决定 M1 |
+
+## 8. 官方云同步上 iOS（2026-12-03，`feat/mobile-sync`）
+
+iOS 改为只用官方云同步（cloud-sync.md），不再走第 6 节的 iCloud 容器方案。手机上只放账户里的云端文件夹。
+
+- **先登录**：首次打开是整屏登录页（`src/cloud/ui/mobile.rs` 的 `render_sign_in`）。登录后才进入应用。登录方式列在 `PROVIDERS` 里，目前只有 Google，Sign in with Apple 以后加一项即可。
+- **Google 登录**：和桌面版共用一套流程（`signin`：PKCE、本机回环端口、桌面 OAuth 客户端），只是页面开在 ASWebAuthenticationSession 弹层里（`src/ios_auth.rs`）。换取令牌后，端口把弹层带到 `quietmd://signed-in`，弹层自动关闭。不需要单独的 iOS OAuth 客户端。
+- **没有凌驾在顶层文件夹之上的页面**（2026-12-03 去掉了「文件夹」总览页，和桌面一致）：启动直接进一个顶层文件夹的页面（`folders.rs` 的 `start_top`）：上次打开的那个，没有就进第一个同步中的，再没有就进默认/第一个。顶层文件夹页是根，没有「‹」；切换顶层文件夹只走侧栏（手机是抽屉）。
+  - 登录后自动同步账户里的全部文件夹，不用点下载（`desktop::join_all`）。以后云端新出现、本机还没有的文件夹，也自动同步下来。
+  - 首次下载中的文件夹：页面内容区显示和宫格同形状的骨架卡（`folder_card::folder_skeleton`，一道微光扫过，不写 loading 文字），已经到的卡片排在前面；侧栏里它的名字微光闪烁，右边转圈。正在加入、还没连上云端的文件夹也算首次下载。
+  - 本机还一个文件夹都没有时，顶层文件夹页的位置（`render_cloud_home`，`phone_nav::Place::Home`）显示骨架卡（账户的文件夹正在来）或空状态，空状态带「新建文件夹」：在本机建「笔记」并同步成新的云端文件夹（名字避开云端已有的文件夹，否则会加入那一个）。侧栏的空状态也有「新建文件夹」。
+- **手机上移除文件夹只有「从云端删除」**（用户 2026-12-03 定的方案 B）：文件夹菜单、文件夹页的「…」和 设置 › 文档库 的「移除」，对同步中的文件夹都是「从云端删除…」。确认框说明所有设备都不再同步它、这台设备的副本也会移除、其他设备上已有的文件保留、30 天内可在 设置 › 同步 找回。要等文件夹同步完才能删；删成功后这台设备从侧栏去掉它并删掉本机副本（只删 App 文稿目录里的）。手机上没有「停止同步」「从侧栏移除」，也没有「这台设备不同步」的名单。
+- **首次同步不占整库内存**（`engine.rs`）：先只取文件清单，小文件（≤ 4 MB）按批取，每批不超过 16 MB、200 个，到一批写一批，整批写完统一落盘一次（每个文件只保证顺序写入，不各自 fsync）；这批的路径先记进同步状态的 `writing`，落盘后才清掉，断电后只重下这一批；大文件逐块（8 MB）写进临时文件，整份校验后再换上。中途断网、App 被杀，下次同步时已经写好的文件和云端一致，直接跳过，只取剩下的。断点续传期间文件夹仍报「首次下载」，页面继续显示骨架卡。
+- **首屏不等钥匙串**：配置里记着已登录的账户时，先进顶层文件夹页，钥匙串读完再确认；配置里没有账户时直接显示登录页。读钥匙串超过 1 秒会写日志。
+- **账户的位置和桌面、网页端一致**：侧栏（手机是抽屉）左下角的账户行（shadcn NavUser：头像、名字、邮箱、上下箭头），点开菜单：设置、账号（进 设置 › 同步：用量、退出登录、注销账号）、退出登录。没有单独的「设置」行。手机的设置列表里也有「同步」。iOS 上的同步页不显示每个文件夹的开关：账户里的文件夹都保持同步。
+- **拖进文件夹靠长按**（2026-12-03）：点按只打开，文件夹卡片不再播展开动画（触摸没有悬停，之前点一下，手指最后停留处的卡片会一直「悬停」着张开）。长按文件、文件夹（卡片、列表行、侧栏抽屉里的行）先出菜单并轻震，手指接着移动就拿起来跟手走、菜单收起；拖到文件夹上方，那个文件夹张开（原来的展开动画）并轻震，停 0.8 秒就进入那一层，在新的一页松手：落在文件夹上就放进那个文件夹，落在空白处就放进刚进入的这一层。还没进入别的层时，松手不在文件夹上就飞回原位。拖着停在「‹」上 0.8 秒（轻震、按钮高亮）退回上一层，一直停着就一层层往上退，到顶层（没有「‹」）就停；iPad 上停在路径栏里的某个文件夹上，退到那一层。返回只退到文件夹页，不会退到文档或首页。侧栏抽屉是整棵树，不需要退层。移动走桌面端同一个 `move_into_folder` / 侧栏拖拽，文件夹不能放进自己或子文件夹。靠近列表上下边缘自动滚动；拖动中手势归长按，列表不滚。
+- **编辑器的触摸交互照飞书 iOS**（2026-12-03，`src/editor/touch.rs`）：
+  - 块手柄只在页面左侧留白放得下时出现，永远不盖正文。手机的页面没有那么宽的留白，所以手机上点段落只出光标、不出手柄（和飞书一样）；块的菜单从键盘工具条进。iPad 上手柄照旧在留白里。
+  - 键盘弹起时，键盘上方贴一条工具条（44pt）：Aa（格式面板）、＋（在光标处打开斜杠菜单）、块菜单、待办、缩进、取消缩进、撤销、重做，最右边是收起键盘。窄屏放不下时横向滚动。光标自动滚动时躲开这条工具条。
+  - Aa 打开格式面板，挂在 Aa 按钮上方（shadcn 的 side top）：粗体、斜体、下划线、删除线、行内代码、链接（点了面板不收，可以连着加），下面是正文、H1–H3、无序、有序、待办、引用、代码块（点了就收）。光标处点粗体等，接着打的字带格式。
+  - 选中文字或整块时，只出一个编辑菜单，不再同时浮出桌面端的格式工具条。菜单居中挂在选区上方，上方放不下就翻到下方；拖选区手柄、长按拖选的过程中不出现，松手后才出。文字：剪切、拷贝、粘贴、全选；整块（文字块）：剪切、拷贝、删除；图片、文件、表格选中时用它们自己的工具条。光标再点一下出粘贴、选择、全选。
+  - 何时收起：点菜单项、开始拖动、打开别的菜单或格式面板、收起键盘或打开抽屉时收起。
+- **不建本地文档库**：iOS 不建默认库，也不放开始指南（`main.rs` 的 `local`），侧栏里也没有「添加文件夹」。
+- **引擎在 iOS 上**：
+  - HTTP 走 NSURLSession（`url_session::NsHttp`）。
+  - 会话存在数据保护钥匙串里（keyring-core + apple-native-keyring-store 的 `protected`）。
+  - 实时通道的 TLS 用 rustls + ring。
+- **App 容器换路径**：iOS 重装或更新时会给数据容器换一个新路径。folders.json、library.json 和云同步配置里记下的绝对路径，读取时由 `fdl_core::paths::rehome` 换到这次的 `HOME` 下。
+- **加入云端文件夹**：下载进来的文件夹里，Quiet 会先写好自己的 `.quiet/format.json`。首次同步时这个文件以云端为准（`engine.rs` 的 `FORMAT_FILE`），不算冲突。
+- **模拟器**：`CARGO_BUILD_JOBS=6 packaging/quiet-ios/simulator.sh <UDID>`，默认连正式环境 `api.quiet.md`（手测都用正式环境）。
+  - 自动化端到端才加 `QUIET_CLOUD_API=https://staging.api.quiet.md`，再带上 `QUIET_CLOUD_TEST_SECRET` 和 `QUIET_CLOUD_TEST_EMAIL`，走 staging 的测试登录，不弹 Google。
+  - Google 的桌面密钥从钥匙串的 `quiet-google-desktop-secret` 读，编进 App。

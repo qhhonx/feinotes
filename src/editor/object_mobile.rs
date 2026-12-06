@@ -214,7 +214,7 @@ impl Editor {
         self.autoscroll = false;
         self.reveal = Some((if offset > 0 { super::render::Reveal::Find(pos) } else { super::render::Reveal::Block(block) },0));
         if preview {
-            if kind == "file-preview" && let Some((file,_)) = self.mobile_file_at(pos) { self.preview_file(&file,cx); }
+            if kind == "file-preview" && let Some((file,_)) = self.mobile_file_at(pos) { let path = super::file::local_path(&self.library_root, &file); self.preview_file(path.as_deref(),cx); }
             if kind == "image" { self.preview_mobile_image(block,cx); }
         }
         cx.notify();
@@ -388,8 +388,8 @@ unsafe extern "C" {
 pub(super) fn alignment_field(align: crate::model::Align) -> Value {
     use crate::model::Align;
     use crate::settings::tr;
-        let mut alignment = field("alignment",tr("对齐","Alignment"),"choice",match align { Align::Left=>"left",Align::Center=>"center",Align::Right=>"right" });
-        alignment["options"] = json!([{"value":"left","title":tr("左对齐","Align left")},{"value":"center","title":tr("居中对齐","Align center")},{"value":"right","title":tr("右对齐","Align right")}]);
+        let mut alignment = field("alignment",tr("对齐","Alignment"),"choice",match align { Align::Left=>"left",Align::Center=>"center",Align::Right=>"right",Align::Justify=>"justify" });
+        alignment["options"] = json!([{"value":"left","title":tr("左对齐","Align left")},{"value":"center","title":tr("居中对齐","Align center")},{"value":"right","title":tr("右对齐","Align right")},{"value":"justify","title":tr("两端对齐","Justify")}]);
     alignment
 }
 
@@ -399,6 +399,7 @@ pub(super) fn alignment_value(value: &str) -> Option<crate::model::Align> {
         "left" => Some(Align::Left),
         "center" => Some(Align::Center),
         "right" => Some(Align::Right),
+        "justify" => Some(Align::Justify),
         _ => None,
     }
 }

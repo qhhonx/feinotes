@@ -159,7 +159,6 @@ impl Theme {
     pub fn block_bg_area() -> Hsla { ta(100, 106, 115, 0.05) }
     /// Done to-do text: text-caption at the 0.7 opacity used on done spans.
     pub fn todo_done() -> Hsla { ta(100, 106, 115, 0.7) }
-    pub fn scrollbar_thumb() -> Hsla { ta(31, 35, 41, 0.3) }
     pub fn shadow() -> Hsla { ta(31, 35, 41, 0.10) }
     /// `--B200`: ring of a code block / callout whose handle menu is open.
     pub fn code_hover_ring() -> Hsla { c(ud::B200) }
@@ -175,6 +174,10 @@ impl Theme {
     pub fn danger_bar() -> Hsla { c(ud::R350) }
     pub fn danger_cell() -> Hsla { c(ud::R50) }
     pub fn danger() -> Hsla { c(ud::R400) }
+    /// 拼写检查's wavy line under a misspelled word (`--R400`).
+    pub fn spelling() -> Hsla { c(ud::R400) }
+    /// The one under a grammar issue: green, as macOS draws it.
+    pub fn grammar() -> Hsla { c(ud::old::G500) }
 }
 
 pub use crate::palette::{HUES, FONT_COLORS, BG_COLORS, CALLOUT_BG_COLORS, CELL_BG_COLORS, bg_canon};
@@ -245,7 +248,7 @@ pub fn heading_metrics(level: u8) -> BlockMetrics {
 
 pub const TITLE: BlockMetrics = BlockMetrics { size: 34.0, line_height: 55.25, mt: 0.0, mb: 0.0 };
 
-pub use crate::theme::{craft, ca, mix, ta, shadow_button};
+pub use crate::theme::{craft, ca, mix, ta};
 
 impl Theme { pub fn link_hover() -> Hsla { crate::theme::lift(c(ud::old::B600), 4.5) } }
 
@@ -265,6 +268,10 @@ impl Theme { pub fn sidebar_section() -> Hsla { c(0x333739) } }
 impl Theme { pub fn button_border() -> Hsla { ca(craft::N1000, 0.075) } }
 
 impl Theme { pub fn code_chip() -> Hsla { c(0xf8f8f8) } }
+/// 评论's marker: as the base style's (`theme::Theme::comment_bg`).
+impl Theme { pub fn comment_bg() -> Hsla { crate::theme::Theme::comment_bg() } }
+impl Theme { pub fn comment_bg_active() -> Hsla { crate::theme::Theme::comment_bg_active() } }
+impl Theme { pub fn comment_line() -> Hsla { crate::theme::Theme::comment_line() } }
 
 impl Theme { pub fn code_chip_border() -> Hsla { c(0xe2e3e3) } }
 

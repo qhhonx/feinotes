@@ -9,7 +9,6 @@ use super::render::{Env, Item, R, TOP, flattens, gap_before, margins, visible_wi
 use super::view::Editor;
 use crate::model::*;
 use crate::editor_theme::Theme;
-use crate::feishu_theme as theme;
 use crate::sidebar_drag::{Fade, QUICK, Spring};
 use gpui::{prelude::FluentBuilder, *};
 use rustc_hash::FxHashMap;
@@ -454,7 +453,7 @@ impl Editor {
                 let card = d.at - d.grab;
                 let by = [f32::from(card.x - slot.x), f32::from(card.y - slot.y)];
                 for id in &d.ids {
-                    fx.moves.insert(*id, (Spring { p: by, v: [0.; 2], target: [0.; 2] }, fx.frame, true));
+                    fx.moves.insert(*id, (Spring::from_to(by, [0.; 2]), fx.frame, true));
                 }
             }
             self.drop_flash = Some((d.ids, Instant::now()));
@@ -498,6 +497,8 @@ impl Editor {
             l
         });
         if let Some(d) = &mut self.block_drag {
+            // Touch: a tick as the line snaps to another place.
+            if drop.as_ref().map(|n| (n.target, n.place)) != d.drop.as_ref().map(|o| (o.target, o.place)) && drop.is_some() { crate::phone::haptic(crate::phone::Haptic::Selection); }
             d.drop = drop;
             d.land = land;
         }
@@ -1040,7 +1041,7 @@ impl Editor {
             .overflow_hidden()
             .rounded(px(crate::sidebar::ROW_R))
             .bg(crate::theme::raised(Theme::bg_body()))
-            .shadow(theme::shadow_panel())
+            .shadow(crate::design::shadow::toast())
             .child(col);
         let (id, at) = d.handle;
         Some(
@@ -1062,9 +1063,9 @@ fn ids_union(w: &Walk, index: &rustc_hash::FxHashMap<BlockId, &Block>, ids: &[Bl
 impl R<'_> {
     /// A table on the drag card: cells and borders only (the page's table
     /// keeps its own bar and scroll state).
-    pub(super) fn ghost_table(&self, b: &Block, t: &Table, cx: &mut Context<Editor>) -> AnyElement {
+    pub(super) fn ghost_table(&self, b: &Block, t: &Table, avail: f32, cx: &mut Context<Editor>) -> AnyElement {
         let env = Env { cell: true, root: false, ..TOP };
-        let widths = self.ed.table_widths(b.id, t);
+        let widths = self.ed.table_widths(b.id, t, avail);
         let n = widths.len();
         let mut grid = crate::gpui_compat::grid_columns(div().grid(), widths.clone()).w(px(widths.iter().sum()));
         for (r, c, cell) in t.cells() {

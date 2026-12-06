@@ -1453,6 +1453,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
 
+    /// quiet.md: let the system input method compose (`true`) or keep it out of the way (`false`),
+    /// for a modal editor whose keys are commands outside its insert mode. Called every frame with
+    /// the same value; implementations act only on a change. A no-op where unsupported.
+    fn set_ime_active(&self, _active: bool) {}
+
     // Mobile platform methods.
 
     /// The regions of this window currently obscured or reserved by the
@@ -3225,6 +3230,7 @@ impl ClipboardItem {
             entries: vec![ClipboardEntry::String(ClipboardString {
                 text,
                 metadata: Some(metadata),
+                html: None,
             })],
         }
     }
@@ -3251,7 +3257,7 @@ impl ClipboardItem {
         let mut answer = String::new();
 
         for entry in self.entries.iter() {
-            if let ClipboardEntry::String(ClipboardString { text, metadata: _ }) = entry {
+            if let ClipboardEntry::String(ClipboardString { text, .. }) = entry {
                 answer.push_str(text);
             }
         }
@@ -3585,14 +3591,6 @@ impl Image {
     }
 }
 
-/// HTML offered with the browser's text/plain clipboard representation.
-#[cfg(target_family = "wasm")]
-#[derive(Serialize, Deserialize)]
-pub struct ClipboardHtml {
-    /// The clipboard's text/html fragment.
-    pub html: String,
-}
-
 /// A clipboard item that should be copied to the clipboard
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClipboardString {
@@ -3600,6 +3598,11 @@ pub struct ClipboardString {
     pub text: String,
     /// Optional metadata associated with this clipboard string.
     pub metadata: Option<String>,
+    /// quiet.md: the HTML flavor beside the text, as the platform stores it:
+    /// Windows' `HTML Format` (CF_HTML, header and all) or the `text/html`
+    /// target on Linux; a whole page in macOS's `public.html`. Read on
+    /// Windows and Linux (the app reads macOS's), written everywhere.
+    pub html: Option<String>,
 }
 
 impl ClipboardString {
@@ -3608,7 +3611,14 @@ impl ClipboardString {
         Self {
             text,
             metadata: None,
+            html: None,
         }
+    }
+
+    /// quiet.md: the same string with an HTML flavor (see [`Self::html`]).
+    pub fn with_html(mut self, html: String) -> Self {
+        self.html = Some(html);
+        self
     }
 
     /// Return a new clipboard item with the metadata replaced by the given metadata,
@@ -3652,6 +3662,7 @@ impl From<String> for ClipboardString {
         Self {
             text: value,
             metadata: None,
+            html: None,
         }
     }
 }

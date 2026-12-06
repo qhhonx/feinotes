@@ -1,5 +1,7 @@
 #![recursion_limit = "512"]
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+// std calls that panic in a browser (clippy.toml); natively web_time is std, so only here.
+#![cfg_attr(target_family = "wasm", deny(clippy::disallowed_methods))]
 
 #[cfg(not(all(target_os = "macos", feature = "cloudkit-restore")))]
 pub(crate) const APP_ID: &str = "com.s1dashu.quietmd";
@@ -49,6 +51,7 @@ mod ipad_notifications;
 mod ipad_session;
 #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
 mod ipad_import;
+mod agent_connect;
 #[cfg(unix)]
 mod big_alloc;
 mod board;
@@ -63,6 +66,8 @@ mod assets;
 mod changelog;
 mod guides;
 mod clipboard;
+mod cloud;
+mod feishu;
 #[cfg(feature = "devtools")]
 mod devtools;
 /// Without the `devtools` feature (release builds) nothing reads FDL_SCRIPT;
@@ -73,16 +78,29 @@ mod devtools {
     pub fn scripted() -> bool { crate::selftest::active() }
     pub fn start(_: &mut gpui::Window, _: &mut gpui::App) {}
     pub fn opened(_: &mut gpui::Window, _: &mut gpui::App) {}
+    pub fn parked(options: gpui::WindowOptions, _: &gpui::App) -> gpui::WindowOptions { options }
     pub fn take_pick() -> Option<Vec<std::path::PathBuf>> { None }
     pub fn file_drag() -> bool { false }
     pub fn rows_begin(_: &gpui::Window) {}
     pub fn row_probe(_: impl Into<gpui::SharedString>) -> Option<gpui::AnyElement> { None }
     pub fn anchor_probe(_: impl Into<gpui::SharedString>) -> Option<gpui::AnyElement> { None }
+    pub fn frame_begin() {}
+    pub fn frame_probe() -> Option<gpui::AnyElement> { None }
+    pub fn span(_: &'static str) -> Option<()> { None }
+    pub fn parks() -> bool { false }
+    pub fn hide_cursor(_cx: &mut gpui::App) {
+        #[cfg(not(fei_uikit))]
+        _cx.hide_cursor_until_mouse_moves();
+    }
+    pub fn before_windows() {}
 }
 mod design;
 #[cfg(all(target_family = "wasm", feature = "web-sync"))]
 mod web_accent;
+mod disk_watch;
+mod disk_poll;
 mod docinfo;
+mod copy_path;
 mod docmenu;
 mod editor;
 mod highlight;
@@ -90,13 +108,17 @@ mod history;
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
 mod library_location;
 mod home;
+mod folder_page;
+mod masonry;
 mod html;
 mod input;
 mod logging;
 mod modes;
+mod spelling;
 mod typewriter;
+mod zoom;
 mod import_sources;
-mod onboarding;
+mod nav_history;
 #[cfg(target_os = "macos")]
 mod native_header;
 #[cfg(not(target_os = "macos"))]
@@ -104,8 +126,19 @@ mod native_header;
 mod native_header;
 mod mermaid;
 mod on_top;
+#[cfg(not(target_family = "wasm"))]
+mod onboarding;
+mod focus;
+mod regions;
+#[cfg(not(any(target_os = "ios", all(target_os = "macos", feature = "cloudkit-sync"))))]
+mod reminders;
+mod tree_keys;
+mod page_keys;
 mod printing;
 mod search;
+mod comments_page;
+mod phone;
+mod phone_nav;
 mod siyuan;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 mod selftest;
@@ -118,20 +151,32 @@ mod sidebar;
 mod local_files;
 mod loading;
 mod local_folders;
+#[cfg(any(windows, target_os = "linux", test))]
+mod single_instance;
 mod sidebar_drag;
 mod sidebar_drop;
-mod home_folder;
+mod folder_card;
 mod folders;
 mod file_history;
+mod pin_drag;
 mod settings;
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
 mod sharing;
 mod table;
+mod tabs;
 mod l10n;
 mod themes;
 mod fonts;
 mod font_classes;
 mod font_downloads;
+#[cfg(target_os = "ios")]
+mod url_session;
+#[cfg(target_os = "ios")]
+mod ios_auth;
+#[cfg(target_os = "ios")]
+mod ios_apple;
+#[cfg(target_os = "android")]
+mod android;
 #[cfg(not(any(target_os = "ios", target_family = "wasm")))]
 mod gallery;
 mod shortcuts;
@@ -146,12 +191,14 @@ mod transfer;
 mod web_clip;
 #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
 mod clipper_host;
+mod timeline;
 mod trash;
 mod tree;
 mod entries;
 mod tree_writes;
 mod ui;
 mod update;
+mod usage;
 #[cfg(target_family = "wasm")]
 mod web;
 #[cfg(all(target_family = "wasm", feature = "web-sync"))]
@@ -172,6 +219,8 @@ mod web_protocol;
 mod web_conflict;
 #[cfg(all(target_family = "wasm", feature = "web-sync"))]
 mod web_protocol_checks;
+#[cfg(target_family = "wasm")]
+mod web_state;
 
 use fdl_core::{docxml, lang, markdown, model, palette, paste, store, time, whiteboard};
 
@@ -264,9 +313,9 @@ pub(crate) fn main_window_options(scripted: bool, at: Option<Bounds<Pixels>>, cx
     }
 }
 
-/// The main window, at the remembered spot, or where first launch's window was.
+/// The main window, at `at` or else the remembered spot.
 pub(crate) fn open_main_window(scripted: bool, at: Option<Bounds<Pixels>>, cx: &mut App) {
-    let options = main_window_options(scripted, at, cx);
+    let options = devtools::parked(main_window_options(scripted, at, cx), cx);
     cx.open_window(options, |window, cx| {
         devtools::start(window, cx);
         selftest::start(window, cx);
@@ -279,11 +328,22 @@ pub(crate) fn open_main_window(scripted: bool, at: Option<Bounds<Pixels>>, cx: &
     .expect("open window");
 }
 
+/// A main window that isn't shown, to take Markdown files from outside the library: each opens in a
+/// window of its own and this one closes, so opening a file from the Finder brings up that file
+/// alone (#523).
+pub(crate) fn open_main_window_for_files(scripted: bool, cx: &mut App) {
+    let options = devtools::parked(WindowOptions { show: false, focus: false, ..main_window_options(scripted, None, cx) }, cx);
+    // A script plays in the window that shows (`devtools::opened`, or this one once it does): this one may close unseen.
+    cx.open_window(options, |window, cx| {
+        cx.new(|cx| { let mut w = app::Workspace::new(window, cx); w.for_files = true; w })
+    })
+    .expect("open window");
+}
+
 /// Everything that needs the library: run once it is chosen (at once for an
 /// existing one, after first launch's pages for a new one). The main view
 /// opens in a new window, or takes over `into` — first launch's own window,
 /// so the pages give way to the notes without a second window.
-#[cfg(not(target_os = "ios"))]
 pub(crate) fn start(existed: bool, scripted: bool, into: Option<&mut Window>, incoming: local_files::Incoming, cx: &mut App) -> Option<Entity<app::Workspace>> {
     if !FEI_NOTES { changelog::startup(existed); }
     shortcuts::init(cx);
@@ -298,15 +358,24 @@ pub(crate) fn start(existed: bool, scripted: bool, into: Option<&mut Window>, in
     for r in moved { changelog::migrated(&r); }
     // The root in front brings its own look (W21).
     settings::top_switched(cx);
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
     if !cloud_restore::local_only() && let Err(err) = cloud_sync::start(cx) { logging::fatal("无法打开同步测试库 / Could not open the sync test library", &err); }
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     cloud_subscription::watch(cx);
-    if !scripted && !in_shared_note() && !cfg!(target_family = "wasm") { quick_note::install(cx); }
+    if !in_shared_note() && !cfg!(target_family = "wasm") { quick_note::install(cx, !scripted); }
     app::set_menus(cx);
-    if !FEI_NOTES && !cfg!(all(target_os = "macos", feature = "cloudkit-restore")) { update::init(cx); }
+    if !FEI_NOTES {
+        update::init(cx);
+        cloud::init(cx);
+        feishu::init(cx);
+        usage::init(cx);
+    }
+    devtools::before_windows();
     let took = into.map(|window| window.replace_root(cx, app::Workspace::new));
-    if took.is_none() { open_main_window(scripted, None, cx); }
+    if took.is_none() {
+        if !FEI_NOTES && incoming.only_markdown() { open_main_window_for_files(scripted, cx); }
+        else { open_main_window(scripted, None, cx); }
+    }
     // A synced library (or one used elsewhere) moves to real folders only once the user agrees.
     if !cfg!(all(target_os = "macos", feature = "cloudkit-restore")) && let store::MigrationState::NeedsConsent(r) = store::Store::migration_state(&store::Store::root_dir()) && settings::migrate_ask_due() {
         match &took {
@@ -319,6 +388,7 @@ pub(crate) fn start(existed: bool, scripted: bool, into: Option<&mut Window>, in
     if !in_shared_note() { incoming.deliver(cx); }
     #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
     if !in_shared_note() { handoff::start(cx); }
+    if !FEI_NOTES { local_folders::follow_folder_list(cx); }
     took
 }
 
@@ -336,6 +406,8 @@ pub(crate) fn init_app(cx: &mut App) {
     editor::keymap::bind_keys(cx);
     editor::image::bind_keys(cx);
     board::bind_keys(cx);
+    app::bind_keys(cx);
+    regions::bind_keys(cx);
     settings::load();
     settings::apply_appearance(&settings::prefs().appearance);
     settings::sync_dark(cx);
@@ -350,7 +422,7 @@ fn main() { web::main() }
 #[cfg(all(target_family = "wasm", feature = "web-sync"))]
 fn main() {}
 
-#[cfg(not(any(target_os = "ios", target_family = "wasm")))]
+#[cfg(not(target_family = "wasm"))]
 fn main() {
     #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
     if FEI_NOTES && std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--clipper-native-host")) {
@@ -359,8 +431,10 @@ fn main() {
     #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
     cloud_sync::diagnostics::mark_app_start();
     // `--self-test`: runs the built-in release checks in launches of its own.
+    #[cfg(not(target_os = "ios"))]
     if !FEI_NOTES && let Some(code) = selftest::command() { std::process::exit(code) }
     logging::init();
+    #[cfg(not(target_os = "ios"))]
     if gallery::wanted() { return gallery::run(); }
     #[cfg(all(target_os = "macos", feature = "cloudkit-restore"))]
     {
@@ -397,9 +471,9 @@ fn main() {
     run_app(false);
 }
 
-#[cfg(not(any(target_os = "ios", target_family = "wasm")))]
+#[cfg(not(target_family = "wasm"))]
 fn run_app(_discover: bool) {
-    let app = gpui_platform::application().with_assets(assets::Assets);
+    let app = platform_application().with_assets(assets::Assets);
     // Markdown files opened from the Finder or the command line are edited in place.
     let incoming = local_files::Incoming::from_args();
     let urls = incoming.clone();
@@ -407,7 +481,9 @@ fn run_app(_discover: bool) {
     // macOS keeps running after ⌘W closes the last window (quick notes stay
     // available); clicking the Dock icon then brings the main window back.
     app.on_reopen(|cx| if cx.windows().is_empty() && cx.has_global::<shared_store::SharedStore>() && !onboarding::pending() { open_main_window(false, None, cx); });
-    app.run(move |cx: &mut App| {
+    let launch = move |cx: &mut App| {
+        #[cfg(target_os = "android")]
+        android::install_back();
         #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
         cloud_sync::diagnostics::start_cleanup(cx);
         app::bind_keys(cx);
@@ -442,30 +518,53 @@ fn run_app(_discover: bool) {
             return;
         }
         finish_launch(incoming,None,cx);
-    });
+    };
+    #[cfg(target_os = "android")]
+    gpui_android::run_with(app, launch);
+    #[cfg(not(target_os = "android"))]
+    app.run(launch);
 }
 
-#[cfg(not(any(target_os = "ios", target_family = "wasm")))]
+#[cfg(not(target_family = "wasm"))]
 fn finish_launch(incoming: local_files::Incoming, into: Option<&mut Window>, cx: &mut App) {
     let scripted = devtools::scripted();
+    // Windows and Linux start a copy for each file opened: the one running takes them (#436).
+    #[cfg(any(windows, target_os = "linux"))]
+    if !scripted {
+        if single_instance::hand_over(&incoming.handoff()) { return }
+        single_instance::listen();
+    }
     // No single-instance guard: copies may share a library (builds tested
-    // side by side). `Store` rereads an index another copy rewrote before
-    // writing its own, and `guides` seeds a new library only once.
+    // side by side; only files opened go to one running, `single_instance`).
+    // `Store` rereads an index another copy rewrote before writing its own,
+    // and `guides` seeds a new library only once.
     // The store asks the system whether a library is in iCloud through this.
     #[cfg(target_os = "macos")]
     store::set_ubiquity_probe(onboarding::ubiquitous);
+    // Other devices' conflict notes name this one "iPhone" / "iPad", not "iOS 15df".
+    #[cfg(target_os = "ios")]
+    if let Some(m) = ios_auth::device_model() { store::set_device_name(&m) }
     let root = if FEI_NOTES { store::Store::root_dir() } else { store::Store::legacy_root() };
     let fixed = std::env::var_os("QUIET_MD_HOME").is_some();
     logging::write(&format!("library {}", root.display()));
     let existed = if FEI_NOTES {
         guides::seeded(&root).unwrap_or(false)
     } else {
-        (!fixed && fdl_core::vfs::PathExt::fs_exists(fdl_core::home::Home::list_file().as_path())) || guides::seeded(&root).unwrap_or(false)
+        (!fixed && fdl_core::vfs::PathExt::fs_exists(fdl_core::top_folders::TopFolders::list_file().as_path())) || guides::seeded(&root).unwrap_or(false)
     };
-    let onboard = !cfg!(all(target_os = "macos", feature = "cloudkit-restore")) && onboarding::wanted(existed, scripted);
-    let seed = if FEI_NOTES { !scripted && !in_shared_note() } else { fixed && (!scripted || selftest::active()) };
-    if seed && !onboard && let Err(err) = guides::initialize(&root) {
+    let onboard = FEI_NOTES && !cfg!(all(target_os = "macos", feature = "cloudkit-restore"))
+        && onboarding::wanted(existed, scripted);
+    let local = !cloud::sync_first() || fixed;
+    let seed = if FEI_NOTES { !scripted && !in_shared_note() }
+        else { local && (fixed || !existed) && (!scripted || selftest::active()) };
+    let chinese = settings::prefs().lang() == settings::Lang::Zh;
+    if seed && !onboard && let Err(err) = guides::initialize(&root, chinese) {
         logging::fatal(&format!("无法初始化文档库 / Could not set up the library at {}", root.display()), &err);
+    }
+    if !FEI_NOTES {
+        let mut tops = fdl_core::top_folders::TopFolders::load();
+        if local && !existed && !scripted && !fixed { let _ = tops.add(&root); }
+        cx.set_global(shared_store::SharedStore::with_top_folders(tops));
     }
     #[cfg(feature = "devtools")]
     if scripted && std::env::var_os("FDL_IN_WINDOW_PROMPTS").is_some() {
@@ -532,4 +631,14 @@ impl Render for StartupHome {
         }
         home
     }
+}
+
+/// This system's GPUI application.
+pub(crate) fn platform_application() -> Application {
+    #[cfg(target_os = "android")]
+    return gpui_android::application();
+    #[cfg(fei_uikit)]
+    return Application::with_platform(std::rc::Rc::new(gpui_mobile::IosPlatform::new()));
+    #[cfg(not(any(target_os = "android", fei_uikit)))]
+    gpui_platform::application()
 }

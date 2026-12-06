@@ -13,33 +13,17 @@ pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
     svg().path(SharedString::from(format!("icons/{name}.svg"))).size(px(size)).flex_none().text_color(color)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ToastKind {
-    Success,
-    Error,
-    Info,
-}
+/// A toast's tone (`design::toast`).
+pub use crate::design::ToastTone as ToastKind;
 
 /// Toast: `design::Toast` 32px below the top, centred. It lasts 3s and fades over
 /// its last .3s; None once it is over.
-pub fn toast_el(kind: ToastKind, msg: &SharedString, t0: web_time::Instant, window: &mut Window) -> Option<AnyElement> {
-    let e = t0.elapsed().as_secs_f32();
-    if e >= 3. {
-        return None;
-    }
-    let op = if e > 2.7 {
-        window.request_animation_frame();
-        (3. - e) / 0.3
-    } else {
-        1.
-    };
-    Some(status_card(kind, msg, window, op))
-}
-
+#[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
 pub(crate) fn status_card(kind: ToastKind, msg: &SharedString, window: &Window, opacity: f32) -> AnyElement {
     status_card_with_action(kind, msg, window, opacity, None)
 }
 
+#[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
 pub(crate) fn status_card_with_action(kind: ToastKind, msg: &SharedString, window: &Window, opacity: f32, action: Option<AnyElement>) -> AnyElement {
     let (fill, mark, mark_size) = match kind {
         ToastKind::Success => (theme::c(craft::old::G500), "check", 10.),
@@ -144,7 +128,7 @@ pub fn list_line() -> Hsla {
 }
 
 /// The quiet list hover: a rounded fill that hides the row's own hairline
-/// at once (the one below follows `Home::list_hover`, see [`row_line`]).
+/// at once (the one below follows `FolderPage::list_hover`, see [`row_line`]).
 pub fn row_hover(s: StyleRefinement) -> StyleRefinement {
     s.bg(Theme::fill_hover()).border_color(transparent_black()).rounded(px(ROW_RADIUS))
 }
@@ -197,7 +181,7 @@ fn colored_button(id: &'static str, label: &'static str, danger: bool) -> Statef
 
 
 
-/// A list row's corners under the pointer (主页, 回收站).
+/// A list row's corners under the pointer (a folder's page, 回收站).
 pub const ROW_RADIUS: f32 = 6.;
 
 
@@ -354,11 +338,16 @@ impl Render for Tooltip {
 
 /// Tooltip anchored on the element rather than the mouse.
 pub trait TipExt: Sized {
-    /// Window chrome: below, shortcut in full-width parens ("展开面板（⌘ + ]）").
+    /// Window chrome: below, shortcut in full-width parens ("展开面板（⌘ + ⌥ + B）").
     fn tip(self, text: &str, keys: Option<&str>) -> Self {
         let text = crate::settings::label(text);
         let label = match keys {
-            Some(k) => format!("{text}（{k}）"),
+            // the language's own brackets: full-width in Chinese and Japanese, close in Korean, spaced elsewhere
+            Some(k) => match crate::settings::lang() {
+                crate::settings::Lang::Zh | crate::settings::Lang::ZhTw | crate::settings::Lang::Ja => format!("{text}（{k}）"),
+                crate::settings::Lang::Ko => format!("{text}({k})"),
+                _ => format!("{text} ({k})"),
+            },
             None => text.to_string(),
         };
         self.tip_label(label, TipSide::Below)
@@ -423,9 +412,13 @@ pub(crate) fn header_right_inset() -> f32 {
 
 pub(crate) fn window_controls(window: &Window) -> Option<Div> {
     if !cfg!(any(target_os = "windows", target_os = "linux")) { return None; }
+    // The header's ghost buttons' ink and fills (`ui::header_icon`), so the caption buttons match
+    // the search / new / more beside them in either look.
+    let (hover, pressed) = crate::design::toolbar::ghost_fills(false);
+    let ink = crate::design::color::foreground();
     // Windows must receive mouse-down to arm its native caption buttons.
     let button = |id: &'static str, area: WindowControlArea, label: &'static str| {
-        div().id(id).size(px(crate::app::HEADER_ACTIONS_H)).mx(px(7.)).rounded(px(8.)).flex_none().flex().items_center().justify_center().cursor_pointer()
+        div().id(id).size(px(crate::app::HEADER_ACTIONS_H)).mx(px(7.)).rounded(px(8.)).flex_none().flex().items_center().justify_center().cursor_default()
             .occlude()
             .when(cfg!(target_os = "linux"), |d| d.no_drag())
             .when(cfg!(target_os = "windows"), |d| d.window_control_area(area))
@@ -434,17 +427,17 @@ pub(crate) fn window_controls(window: &Window) -> Option<Div> {
                 WindowControlArea::Max => window.zoom_window(),
                 WindowControlArea::Close => window.dispatch_action(Box::new(crate::app::CloseWindow), cx),
                 WindowControlArea::Drag => {},
-            })).hover(|s| s.bg(Theme::fill_hover())).active(|s| s.bg(Theme::fill_pressed())).tip(label, None)
+            })).hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)).tip(label, None)
     };
     let maximized = window.is_maximized();
     // Native hit-test areas preserve Snap Layouts and the normal WM_CLOSE save guard.
     Some(div().absolute().top_0().right_0().h(px(crate::app::HEADER_H)).flex().items_center().title_bar()
         .child(div().mx(px(12.)).w(px(1.)).h(px(18.)).bg(Theme::line_divider()))
         .child(button("window-minimize", WindowControlArea::Min, crate::settings::tr("最小化", "Minimize"))
-            .child(icon("minus", 18., Theme::icon())))
-        .child(button("window-maximize", WindowControlArea::Max, if maximized { crate::settings::tr("还原", "Restore") } else { crate::settings::tr("最大化", "Maximize") }).child(icon(if maximized { "copy" } else { "expand" }, 18., Theme::icon())))
+            .child(icon("minus", 18., ink)))
+        .child(button("window-maximize", WindowControlArea::Max, if maximized { crate::settings::tr("还原", "Restore") } else { crate::settings::tr("最大化", "Maximize") }).child(icon(if maximized { "copy" } else { "expand" }, 18., ink)))
         .child(button("window-close", WindowControlArea::Close, crate::settings::tr("关闭", "Close"))
-            .child(icon("x", 18., Theme::icon()))))
+            .child(icon("x", 18., ink))))
 }
 
 /// "名称 (键 + 键)" plus an optional "Markdown: …" line.
@@ -598,12 +591,14 @@ pub fn cjk_punct_font() -> Option<&'static str> { crate::fonts::cjk_punct_instal
 /// caches its first, unconstrained measurement when nowrap).
 pub struct UiText {
     text: SharedString,
-    hit: Option<(std::ops::Range<usize>, Hsla)>,
-    align_end: bool,
+    hit: Option<(Vec<std::ops::Range<usize>>, Hsla)>,
+    optical: bool,
+    strut: bool,
+    end: bool,
 }
 
 pub fn ui_text(text: impl Into<SharedString>) -> UiText {
-    UiText { text: text.into(), hit: None, align_end: false }
+    UiText { text: text.into(), hit: None, optical: false, strut: false, end: false }
 }
 
 pub struct UiTextLayout {
@@ -612,23 +607,36 @@ pub struct UiTextLayout {
     line_height: Pixels,
     ellipsis: Option<SharedString>,
     full: Rc<RefCell<Option<ShapedLine>>>,
+    font: Font,
 }
 
 impl UiText {
-    /// Lay out against the right edge of the measured box, including subpixel width.
-    pub fn align_end(mut self) -> Self {
-        self.align_end = true;
-        self
-    }
+    /// Centred on its line by what it looks like, not by its font box: GPUI sets the baseline
+    /// half the line's ascent minus descent below the box's middle, and a CJK fallback's tall
+    /// ascent drops the text half a point under its neighbours (the header row, lined up on the
+    /// traffic lights). Lifted so the middle of the capitals sits on the line's middle.
+    pub fn optical(mut self) -> Self { self.optical = true; self }
 
-    pub fn hit(mut self, range: Option<std::ops::Range<usize>>, color: Hsla) -> Self {
-        self.hit = range.map(|r| (r, color));
+    /// Laid against the box's right edge: the box is the text's width rounded up to a whole point,
+    /// so text set at its left stops up to a point short of a right-aligned box's edge, where a
+    /// right-aligned `TextField` (the editor of a number cell) puts it; opened, the number slid right.
+    pub fn end(mut self) -> Self { self.end = true; self }
+
+    /// The baseline where the text's own font puts it, as a CSS strut does under a fixed line height
+    /// and as `TextField` (the editor's text) does: GPUI takes the tallest run's ascent, so a line with
+    /// a full-width bracket or comma (`CJK_PUNCT_FONT`) or a fallback face sat half a point off the
+    /// same text being edited.
+    pub fn strut(mut self) -> Self { self.strut = true; self }
+
+    /// `ranges` in `color` (搜索's hits; each term's, #467).
+    pub fn hits(mut self, ranges: Vec<std::ops::Range<usize>>, color: Hsla) -> Self {
+        self.hit = (!ranges.is_empty()).then_some((ranges, color));
         self
     }
 
     fn runs(&self, style: &TextStyle) -> Vec<TextRun> {
         match &self.hit {
-            Some((r, c)) => ui_runs(&self.text, style, std::slice::from_ref(r), *c),
+            Some((r, c)) => ui_runs(&self.text, style, r, *c),
             None => ui_runs(&self.text, style, &[], style.color),
         }
     }
@@ -695,6 +703,34 @@ fn truncated(line: &ShapedLine, runs: &[TextRun], suffix: &str, font_size: Pixel
     window.text_system().shape_line(s, font_size, &out, None)
 }
 
+thread_local! {
+    /// `cap_height`'s answers, by font and size (measured once, then read every frame).
+    static CAPS: RefCell<std::collections::HashMap<(FontId, u32), Option<Pixels>>> = RefCell::new(std::collections::HashMap::new());
+}
+
+/// The capitals' height from the outline of an "H", else the font's own cap height; None when
+/// neither is a height inside the font's ascent. CoreText and DirectWrite measure the outline;
+/// cosmic-text (Linux, the website) answers with the glyph's advance box, as wide as its advance
+/// (an outline is narrower: an H has side bearings) and as tall as its vertical advance, ascent +
+/// descent in a font without vertical metrics: taken as the cap height it pushed `optical` text
+/// down by the descent, 3 pt below the icons on its line.
+fn cap_height(ts: &WindowTextSystem, id: FontId, size: Pixels) -> Option<Pixels> {
+    let key = (id, f32::from(size).to_bits());
+    if let Some(c) = CAPS.with(|m| m.borrow().get(&key).copied()) { return c }
+    let advance = ts.advance(id, size, 'H').map(|a| a.width).unwrap_or_default();
+    let h = ts.typographic_bounds(id, size, 'H').ok().map(|b| b.size.map(|v| v.abs()));
+    let c = pick_cap(h, advance, ts.cap_height(id, size), ts.ascent(id, size));
+    CAPS.with(|m| m.borrow_mut().insert(key, c));
+    c
+}
+
+/// `cap_height`'s choice: the "H"'s box `h` when it is narrower than the H's `advance` (an outline),
+/// else the font's own cap height `font_cap`; either only inside the `ascent`.
+fn pick_cap(h: Option<Size<Pixels>>, advance: Pixels, font_cap: Pixels, ascent: Pixels) -> Option<Pixels> {
+    let fits = |c: &Pixels| *c > px(0.) && *c < ascent;
+    h.filter(|b| b.width < advance - px(0.01)).map(|b| b.height).filter(fits).or_else(|| Some(font_cap).filter(fits))
+}
+
 impl Element for UiText {
     type RequestLayoutState = UiTextLayout;
     type PrepaintState = Option<ShapedLine>;
@@ -736,7 +772,7 @@ impl Element for UiText {
             }
             size(w, line_height)
         });
-        (id, UiTextLayout { runs, font_size, line_height, ellipsis, full })
+        (id, UiTextLayout { runs, font_size, line_height, ellipsis, full, font: style.font() })
     }
 
     fn prepaint(
@@ -769,9 +805,25 @@ impl Element for UiText {
     ) {
         if let Some(line) = line {
             let mut origin = bounds.origin;
-            if self.align_end {
-                origin.x += (bounds.size.width - line.width).max(px(0.));
+            if self.optical && let Some(run) = layout.runs.first() {
+                let ts = window.text_system().clone();
+                // the capitals' height from an "H": PingFang's own cap height (0.86 em) is its ideographs',
+                // and taken at its word it pushed Latin text a point down instead of centring it
+                let id = ts.resolve_font(&run.font);
+                // the capitals' middle sits (ascent - descent - cap) / 2 below the box's; to whole device pixels
+                if let Some(cap) = cap_height(&ts, id, layout.font_size) {
+                    let sf = window.scale_factor();
+                    origin.y -= px((f32::from(line.ascent - line.descent - cap) / 2. * sf).round() / sf);
+                }
             }
+            if self.strut {
+                let ts = window.text_system().clone();
+                let id = ts.resolve_font(&layout.font);
+                let (a, d) = (ts.ascent(id, layout.font_size), px(f32::from(ts.descent(id, layout.font_size)).abs()));
+                // GPUI's baseline is (lh - ascent - descent) / 2 + ascent of the line's; moved to the font's
+                origin.y += ((a - d) - (line.ascent - line.descent)) / 2.;
+            }
+            if self.end { origin.x += (bounds.size.width - line.width).max(px(0.)); }
             let _ = crate::gpui_compat::paint_line(line, origin, layout.line_height, window, cx);
         }
     }
@@ -885,41 +937,9 @@ pub fn squircle_outline(radius: f32, width: f32, color: Hsla) -> impl IntoElemen
     }).absolute().inset_0()
 }
 
-/// A capsule filled to `fraction` from the left, its edge a moving wave (the
-/// update pill's download progress). Redraws every frame while shown.
-pub fn wave_fill(fraction: f32, color: Hsla) -> impl IntoElement {
-    static START: std::sync::OnceLock<web_time::Instant> = std::sync::OnceLock::new();
-    let t = START.get_or_init(web_time::Instant::now).elapsed().as_secs_f32();
-    canvas(|bounds, _, _| bounds, move |_, b, window, _| {
-        window.request_animation_frame();
-        let f = fraction.clamp(0., 1.);
-        if f <= 0. { return }
-        let (x, y) = (f32::from(b.left()), f32::from(b.top()));
-        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-        let r = h / 2.;
-        // The capsule's left and right walls at height v (0 = top).
-        let wall = |v: f32| (r * r - (v - r).powi(2)).max(0.).sqrt();
-        // A 2pt swell, one crest per pill height, drifting downwards; flat when full.
-        let amp = if f >= 1. { 0. } else { 2. };
-        let edge = |v: f32| (x + f * w + amp * (std::f32::consts::TAU * v / h - t * 5.).sin()).clamp(x + r - wall(v), x + w - r + wall(v));
-        const N: usize = 24;
-        let mut path = PathBuilder::fill();
-        path.move_to(point(px(edge(0.)), px(y)));
-        for i in 1..=N { let v = h * i as f32 / N as f32; path.line_to(point(px(edge(v)), px(y + v))); }
-        for i in (0..=N).rev() { let v = h * i as f32 / N as f32; path.line_to(point(px(x + r - wall(v)), px(y + v))); }
-        path.close();
-        if let Ok(path) = path.build() { window.paint_path(path, color); }
-    }).absolute().inset_0()
-}
-
 
 
 pub(crate) fn toolbar_color(key: &str) -> Option<Hsla> { crate::themes::interface_chrome().color(key) }
-
-/// Paint on the existing control without changing its layout or hit area.
-pub(crate) fn toolbar_control(d: Stateful<Div>, base_radius: f32, hover: fn() -> Hsla, active: Option<fn() -> Hsla>) -> Stateful<Div> {
-    paint_toolbar_control(d, base_radius, hover, active, false)
-}
 
 pub(crate) fn grouped_toolbar_control(d: Stateful<Div>, base_radius: f32, hover: fn() -> Hsla, active: Option<fn() -> Hsla>) -> Stateful<Div> {
     paint_toolbar_control(d, base_radius, hover, active, toolbar_color("toolbar.group.bg").is_some())
@@ -942,11 +962,6 @@ pub(crate) fn toolbar_group(d: Div) -> Div {
         .when_some(toolbar_color("toolbar.group.border"), |d, c| d.child(div().absolute().inset_0().rounded(radius).border_1().border_color(c)))
 }
 
-pub(crate) fn grouped_header_icon(id: &'static str, name: &'static str) -> Stateful<Div> {
-    grouped_toolbar_control(div().id(id).no_drag().size(px(header_action_size())).flex_none().flex().items_center().justify_center().cursor_pointer(),
-        8., Theme::fill_hover, Some(Theme::fill_pressed)).child(toolbar_icon(name, navigation_icon_size(18.)))
-}
-
 pub(crate) fn toolbar_icon(name: &str, size: f32) -> Svg {
     icon(name, size, toolbar_color("toolbar.button.color").unwrap_or_else(Theme::icon))
 }
@@ -959,9 +974,9 @@ pub(crate) fn tilde(p: &std::path::Path) -> String {
     }
 }
 
-/// The breadcrumbs' size in every page header (a document's, a folder's, 主页's): shadcn's
+/// The breadcrumbs' size in every page header (a document's, a folder's): shadcn's
 /// Breadcrumb, text-sm.
-const CRUMB_SIZE: f32 = 14.;
+pub(crate) const CRUMB_SIZE: f32 = 14.;
 
 pub(crate) fn navigation_font_size() -> f32 { CRUMB_SIZE + theme::navigation_offset() }
 pub(crate) fn navigation_line_height() -> f32 { 20. + theme::navigation_offset() }
@@ -1251,5 +1266,32 @@ impl crate::app::Workspace {
                 .overflow_y_scroll().child(body).on_mouse_down_out(cx.listener(move |w, event: &MouseDownEvent, _, cx| {
                     if !anchor.contains(&event.position) { w.web_share_panel = None; cx.notify(); }
                 })))).with_priority(2).into_any_element())
+    }
+}
+
+/// 展开侧栏 in a page's header, with the sidebar hidden. Without traffic lights it takes the place
+/// of the sidebar's 收起侧栏 (`sidebar_header`) at its size, so the icon stays put as the sidebar opens
+/// and closes; by the traffic lights, the plain button.
+pub fn sidebar_opener(id: &'static str) -> crate::design::Button {
+    if theme::traffic_lights() { crate::design::Button::ghost(id).icon("sidebar").no_drag() } else { header_icon(id, "sidebar") }
+}
+
+#[cfg(test)]
+mod cap_tests {
+    use super::pick_cap;
+    use gpui::{px, size};
+
+    /// The three answers `typographic_bounds('H')` gives at 14 px (the breadcrumbs, 2026-12-04).
+    #[test]
+    fn the_cap_height_comes_from_an_outline_only() {
+        // CoreText (SF): the outline, side bearings and all
+        assert_eq!(pick_cap(Some(size(px(7.875), px(9.864))), px(10.4), px(9.864), px(13.535)), Some(px(9.864)));
+        // DirectWrite (Microsoft YaHei UI): the outline
+        assert_eq!(pick_cap(Some(size(px(8.094), px(10.589))), px(10.8), px(10.6), px(14.219)), Some(px(10.589)));
+        // cosmic-text (Arial): the advance box, ascent + descent tall; the font's cap height instead
+        assert_eq!(pick_cap(Some(size(px(10.11), px(15.64))), px(10.11), px(10.03), px(12.67)), Some(px(10.03)));
+        // ... and a font without one (DejaVu Sans: 0): no lift, the font's box centred as it is
+        assert_eq!(pick_cap(Some(size(px(10.53), px(16.30))), px(10.53), px(0.), px(13.0)), None);
+        assert_eq!(pick_cap(None, px(10.), px(10.03), px(12.67)), Some(px(10.03)));
     }
 }

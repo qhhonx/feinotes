@@ -1,4 +1,4 @@
-//! 数据表 block: the table drawn in the page itself (`crate::table::TableView`,
+//! 数据库 block: the table drawn in the page itself (`crate::table::TableView`,
 //! editable where it is, as tall as its rows), and 全屏 over
 //! the whole note pane the way a 画板 opens. In Fei Notes a new block stores
 //! its table in the host document. Existing document and file references retain their source. A standalone
@@ -42,7 +42,7 @@ impl R<'_> {
                 .text_size(px(13.)).text_color(Theme::text_placeholder())
                 .child(if crate::FEI_NOTES && !self.ghost {
                     crate::settings::tr("无法读取内嵌数据表，请确认来源表或配套的 .sqlite 附件可用", "Embedded database unavailable. Check the source table or its companion .sqlite attachment.").to_owned()
-                } else { crate::settings::label("数据表") }).into_any_element();
+                } else { crate::settings::label("数据库") }).into_any_element();
         };
         let covered = self.ed.datatables.open == Some(id);
         // the view is as tall as its rows (`TableView::render`); while it is full-pane, a gap of its height stays
@@ -187,6 +187,7 @@ impl Editor {
 
     /// A view for every 数据表 block of the page; views of blocks that are gone are dropped.
     pub(super) fn sync_tables(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // a build without 数据库: no view ever opens its file; the block stays a placeholder
         if !crate::FEI_NOTES && (!crate::DATATABLE || self.read_only || self.preview) { return; }
         let mut blocks: Vec<(BlockId, TableRef)> = vec![];
         self.core.doc.for_each_block(|b| if let BlockKind::DataTable(t) = &b.kind { blocks.push((b.id, t.clone())) });
@@ -268,6 +269,7 @@ impl Editor {
                 TableEvent::OpenNote(doc) => cx.emit(EditorEvent::OpenDoc(doc.clone())),
                 TableEvent::LibraryChanged => cx.emit(EditorEvent::LibraryChanged),
                 TableEvent::NoteSaved(n) => cx.emit(EditorEvent::NoteSaved(n.clone())),
+                TableEvent::Toast(msg) => e.toast_kind(crate::ui::ToastKind::Info, msg, cx),
             });
             self.datatables.views.insert(id, (view, sub));
         }
@@ -304,14 +306,14 @@ impl Editor {
         self.set_table_width(id, ((w - content).abs() > 4.).then_some(w.round()), window, cx);
     }
 
-    /// A 数据表 block's width (None: the text column's), as one undo step.
+    /// A 数据库 block's width (None: the text column's), as one undo step.
     fn set_table_width(&mut self, id: BlockId, width: Option<f32>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(BlockKind::DataTable(old)) = self.core.block(id).map(|b| b.kind.clone()) else { return };
         if self.core.set_table_ref(id, TableRef { width, ..old }) { self.changed(window, cx); }
         cx.notify();
     }
 
-    /// A standalone 数据表: its one table fills the pane at once.
+    /// A standalone 数据库: its one table fills the pane at once.
     pub fn open_table_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.table_file || self.datatables.open.is_some() { return }
         self.sync_tables(window, cx);
@@ -393,6 +395,17 @@ impl Editor {
         restored
     }
 
+    /// ⌘F with a 数据库 in front: its own 查找 (the table full-pane, a database file's page, or a table
+    /// in the page holding the keys), as the page's is for its text. False: the page's find is meant.
+    pub fn find_in_table(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let view = self.datatables.open.and_then(|id| self.datatables.views.get(&id))
+            .or_else(|| self.datatables.views.values().find(|v| v.0.focus_handle(cx).contains_focused(window, cx)))
+            .map(|v| v.0.clone());
+        let Some(view) = view else { return false };
+        view.update(cx, |v, cx| v.open_find(window, cx));
+        true
+    }
+
     /// The open table belongs to the page (not a standalone file).
     pub fn table_block_open(&self) -> bool { self.datatables.open.is_some() && !self.table_file }
 
@@ -402,20 +415,16 @@ impl Editor {
         Some(self.with_object_attribution(id, view.into_any_element()))
     }
 
-    #[cfg(not(target_os = "ios"))]
-    pub(crate) fn find_in_table(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let view = self.datatables.open.and_then(|id| self.datatables.views.get(&id))
-            .or_else(|| self.datatables.views.values().find(|(view, _)| {
-                view.focus_handle(cx).contains_focused(window, cx)
-            }));
-        let Some((view, _)) = view else { return false; };
-        view.update(cx, |table, cx| table.open_find(window, cx));
-        true
-    }
-
     /// A table in the page holds the keyboard: the page's own shortcuts stand aside.
     pub(super) fn tables_focused(&self, window: &Window, cx: &App) -> bool {
         self.datatables.views.values().any(|v| v.0.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    /// The page has the keys: its text, a 数据库 in it or full-pane, its 画板, or anything open over them
+    /// (a cell being edited, a dialog). ⌘Z / ⌘⇧Z are then this document's own, never the folders'.
+    pub fn holds_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx) || self.tables_focused(window, cx)
+            || self.board_view().is_some_and(|b| b.read(cx).focus.contains_focused(window, cx))
     }
 
     /// The page is about to be replaced by another copy of itself (a version previewed, or back to

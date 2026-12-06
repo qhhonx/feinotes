@@ -53,7 +53,16 @@ pub fn heading_color(level: u8) -> Option<gpui::Hsla> { style().color(&format!("
 /// The page title.
 pub fn title() -> BlockMetrics { title_for(style()) }
 pub fn title_for(s: &crate::themes::Style) -> BlockMetrics {
-    BlockMetrics { size: mobile_metric_for(s,"mobile.title.size",page_metric(s,"title.size","web.title.size"),26.), line_height: mobile_metric_for(s,"mobile.title.line",page_metric(s,"title.line","web.title.line"),32.), mt: 0., mb: 0. }
+    let mut size = page_metric(s, "title.size", "web.title.size");
+    let mut line = page_metric(s, "title.line", "web.title.line");
+    if crate::typewriter::SUPPORTED && crate::settings::title_mode() == 1 {
+        (size, line) = (size.min(s.num("h1.size")), line.min(s.num("h1.line")));
+    }
+    BlockMetrics {
+        size: mobile_metric_for(s, "mobile.title.size", size, 26.),
+        line_height: mobile_metric_for(s, "mobile.title.line", line, 32.),
+        mt: 0., mb: 0.,
+    }
 }
 /// Document text's family: 外观 › 文档字体 when the reader picked one, else the
 /// theme's. UI fonts stay the system's.
@@ -86,12 +95,12 @@ tokens!(
     bg_overlay, line_divider, line_border, fill_hover, fill_hover_strong, fill_pressed,
     fill_turninto_active, selection, block_hover, block_selected, handle_active, size_cell,
     size_cell_border, size_cell_active, size_cell_disabled, swatch_border, block_bg_area, todo_done,
-    scrollbar_thumb, shadow, code_hover_ring, quote_bar, caret, pinned,
+    shadow, code_hover_ring, quote_bar, caret, pinned,
     table_header, table_line, table_bar_hover, table_bar_selected, danger_bar, danger_cell,
     danger, window, sidebar_text, sidebar_hover, sidebar_selected, sidebar_section,
     button_border, code_chip, code_chip_border, code_bg, code_gutter, code_gutter_line,
     code_border, code_line_number, caption, menu_highlight, popover_bg, separator_dots,
-    todo_box, code_text,
+    todo_box, code_text, spelling, grammar, comment_bg, comment_bg_active, comment_line,
 );
 fn hue(name: &str) -> &str { name.strip_prefix("light-").or_else(|| name.strip_prefix("medium-")).unwrap_or(name) }
 pub fn text_color(name: &str) -> Option<gpui::Hsla> { style().palette("color", name).or_else(|| if crate::settings::feishu() { crate::feishu_theme::text_color(name) } else { crate::theme::text_color(name) }) }
@@ -117,7 +126,7 @@ pub fn callout_border(name: &str) -> Option<gpui::Hsla> { style().palette("borde
 pub fn callout_border_swatch(name: &str) -> Option<gpui::Hsla> { style().palette("border", hue(name)).or_else(|| if crate::settings::feishu() { crate::feishu_theme::callout_border_swatch(name) } else { crate::theme::callout_border_swatch(name) }) }
 pub use crate::theme::{shadow_button, shadow_menu, shadow_panel, shadow_dialog};
 
-pub fn mono_font() -> &'static str { style().font("pre.font") }
+pub fn mono_font() -> &'static str { crate::themes::doc_font("pre.font") }
 
 impl Theme {
     /// Keep labels readable on both dark accents and the Notes gold fill.

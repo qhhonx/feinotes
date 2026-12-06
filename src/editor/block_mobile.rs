@@ -401,7 +401,7 @@ impl Editor {
         };
         if !selected && matches!(action,BlockAct::Indent | BlockAct::Outdent) {
             let cells = self.core.cell_sel;
-            self.apply_block_menu_action(id,action,cx);
+            self.apply_block_menu_action(id,action,window,cx);
             self.core.clear_block_sel();
             self.core.cell_sel = cells;
             self.changed(window,cx);

@@ -1,5 +1,5 @@
-//! 双向链接: the @文档 panel and the 反向引用 / 本文引用 list at the end of
-//! the document. The library side (titles, who links here) comes from the
+//! 双向链接: the @文档 panel and the 子文档 / 反向引用 / 本文引用 list at the
+//! end of the document. The library side (titles, who links here) comes from the
 //! workspace (`Editor::set_links`).
 
 use std::collections::HashSet;
@@ -14,6 +14,7 @@ use crate::editor_theme::Theme;
 use crate::editor_ui::{TipExt, icon, ui_text};
 use crate::design::{Button, ButtonSize, MenuItem, Popover, color};
 use gpui::{prelude::FluentBuilder, *};
+use crate::design::Pointer;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocRef {
@@ -33,19 +34,64 @@ pub struct Backlink {
     pub lines: Vec<DocLink>,
 }
 
+/// A child page under the open document (子文档), as its sidebar row shows it.
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub struct Child {
+    pub id: String,
+    pub title: String,
+    pub glyph: Glyph,
+}
+
+/// The sidebar row's icon.
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub enum Glyph {
+    Folder,
+    /// A file named by its file (an image, a PDF…): `search::file_glyph`.
+    File(&'static str),
+    Emoji(String),
+    Doc,
+}
+
+/// The reference list's tabs, in their order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tab {
+    Children,
+    Back,
+    Refs,
+}
+
+impl Tab {
+    /// The tab shown: the chosen one while it still has a reason to be there,
+    /// else 子文档 when there are any, else 反向引用 unless only 本文引用 has
+    /// something; `None` when there is nothing in any of them.
+    pub fn shown(chosen: Option<Tab>, children: usize, back: usize, refs: usize) -> Option<Tab> {
+        if children + back + refs == 0 {
+            return None;
+        }
+        match chosen {
+            Some(Tab::Children) if children == 0 => {}
+            Some(t) => return Some(t),
+            None => {}
+        }
+        Some(if children > 0 { Tab::Children } else if back == 0 && refs != 0 { Tab::Refs } else { Tab::Back })
+    }
+}
+
 #[derive(Default)]
 pub struct Links {
     /// The library, the open document included.
     pub docs: Rc<Vec<DocRef>>,
     pub me: String,
     pub backlinks: Vec<Backlink>,
+    /// 子文档: the pages under this one in the sidebar, in its order.
+    pub children: Vec<Child>,
     /// 显示引用列表 off.
     pub hidden: bool,
-    /// The chosen tab (true: 反向引用); unset follows the counts.
-    pub tab: Option<bool>,
+    /// The chosen tab; unset follows the counts (`Tab::shown`).
+    pub tab: Option<Tab>,
     pub collapsed: HashSet<String>,
-    /// 查看更多 clicked, per tab (反向引用, 本文引用).
-    pub more: [bool; 2],
+    /// 查看更多 clicked, per tab (`Tab as usize`).
+    pub more: [bool; 3],
     /// Bumped when a title changes (links re-shape).
     pub generation: u64,
     /// 本文引用, cached against `core.generation`.
@@ -82,6 +128,18 @@ fn folder_avatar(size: f32) -> Div {
         .child(crate::ui::icon("folder", size * 0.625, Theme::bg_body()))
 }
 
+/// A document's glyph in the @ panels: its emoji, the folder tile, or the blue page.
+pub(super) fn doc_avatar(d: &DocRef, size: f32) -> AnyElement {
+    if d.folder { return folder_avatar(size).into_any_element() }
+    match &d.icon {
+        Some(e) => div().size(px(size)).flex_none().flex().items_center().justify_center().text_size(px(size * 0.75)).child(e.clone()).into_any_element(),
+        None => div().relative().flex_none().size(px(size))
+            .child(icon("doc-blue", size, Theme::primary_500()).absolute())
+            .child(icon("doc-blue-lines", size, Theme::bg_body()).absolute())
+            .into_any_element(),
+    }
+}
+
 impl Links {
     fn doc(&self, id: &str) -> Option<&DocRef> {
         self.docs.iter().find(|d| d.id == id)
@@ -89,7 +147,7 @@ impl Links {
 }
 
 impl Editor {
-    pub fn set_links(&mut self, me: String, docs: Vec<DocRef>, backlinks: Vec<Backlink>, hidden: bool, cx: &mut Context<Self>) {
+    pub fn set_links(&mut self, me: String, docs: Vec<DocRef>, backlinks: Vec<Backlink>, children: Vec<Child>, hidden: bool, cx: &mut Context<Self>) {
         let l = &mut self.links;
         if l.me != me {
             *l = Links { generation: l.generation, ..Links::default() };
@@ -109,6 +167,7 @@ impl Editor {
             l.generation += 1;
         }
         l.backlinks = backlinks;
+        l.children = children;
         l.hidden = hidden;
         cx.notify();
     }
@@ -137,7 +196,7 @@ impl Editor {
         let mut h = rustc_hash::FxHasher::default();
         self.doc_refs().hash(&mut h);
         let l = &self.links;
-        (l.generation, l.hidden, l.tab, l.more, l.backlinks.len()).hash(&mut h);
+        (l.generation, l.hidden, l.tab, l.more, l.backlinks.len(), &l.children).hash(&mut h);
         for b in &l.backlinks {
             (&b.id, b.lines.len(), l.collapsed.contains(&b.id)).hash(&mut h);
             for d in &b.lines {
@@ -192,8 +251,11 @@ impl Editor {
     }
 
     /// Matching documents: the most recently opened first, or title matches.
-    fn mention_results(&self) -> Vec<DocRef> {
-        let q = self.mention_query().to_lowercase();
+    fn mention_results(&self) -> Vec<DocRef> { self.doc_matches(&self.mention_query()) }
+
+    /// Documents for an @ query (the panel here and in a comment's box).
+    pub(super) fn doc_matches(&self, q: &str) -> Vec<DocRef> {
+        let q = q.to_lowercase();
         let mut out: Vec<DocRef> = self.links.docs.iter().filter(|d| d.id != self.links.me).cloned().collect();
         if q.is_empty() {
             out.sort_by(|a, b| b.opened.cmp(&a.opened).then(b.modified.cmp(&a.modified)));
@@ -275,20 +337,7 @@ impl Editor {
                 .filter(|(r, _)| !r.is_empty())
                 .map(|(r, c)| TextRun { len: r.len(), font: font.clone(), color: c, background_color: None, underline: None, strikethrough: None })
                 .collect();
-            let avatar = if d.folder {
-                folder_avatar(32.).into_any_element()
-            } else {
-                match &d.icon {
-                    Some(e) => div().size(px(32.)).flex_none().flex().items_center().justify_center().text_size(px(24.)).child(e.clone()).into_any_element(),
-                    None => div()
-                        .relative()
-                        .flex_none()
-                        .size(px(32.))
-                        .child(icon("doc-blue", 32., Theme::primary_500()).absolute())
-                        .child(icon("doc-blue-lines", 32., Theme::bg_body()).absolute())
-                        .into_any_element(),
-                }
-            };
+            let avatar = doc_avatar(&d, 32.);
             let pick = d.clone();
             list = list.child(
                 MenuItem::new(("mention", k))
@@ -345,7 +394,7 @@ impl Editor {
         Some(if vh - f32::from(below.y) < 380. { at(self.rel(p), Anchor::BottomLeft, el) } else { at(self.rel(below), Anchor::TopLeft, el) })
     }
 
-    // ---- 反向引用 / 本文引用
+    // ---- 子文档 / 反向引用 / 本文引用
 
     /// The list, or nothing when there are no links either way (or the list
     /// is hidden).
@@ -353,16 +402,17 @@ impl Editor {
         // Refreshed by `links_key` in `sync_items`.
         let refs = self.links.refs.1.clone();
         let l = &self.links;
-        let (nb, nr) = (l.backlinks.len(), refs.len());
-        if l.hidden || nb + nr == 0 {
+        let (nc, nb, nr) = (l.children.len(), l.backlinks.len(), refs.len());
+        if l.hidden {
             return None;
         }
-        let back = l.tab.unwrap_or(!(nb == 0 && nr != 0));
+        let shown_tab = Tab::shown(l.tab, nc, nb, nr)?;
         let size = crate::editor_theme::body_size();
         let line = crate::editor_theme::body_line();
         // The tabs: the chosen one in the accent and semibold over a
         // 2pt accent bar, the other secondary.
-        let tab = |id: &'static str, name: &str, n: usize, active: bool, b: bool| {
+        let tab = |id: &'static str, name: &str, n: usize, t: Tab| {
+            let active = t == shown_tab;
             div()
                 .id(id)
                 .mr(px(32.))
@@ -373,12 +423,12 @@ impl Editor {
                 .px(px(2.))
                 .text_size(px(size.min(13.)))
                 .line_height(px(line.min(20.)))
-                .cursor_pointer()
+                .cursor_control()
                 .text_color(if active { crate::design::color::foreground() } else { Theme::text_caption() })
                 .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .when(!active, |d| d.hover(|s| s.text_color(Theme::text())))
                 .on_click(cx.listener(move |e, _, _, cx| {
-                    e.links.tab = Some(b);
+                    e.links.tab = Some(t);
                     cx.notify();
                 }))
                 .child(ui_text(format!("{name} ({n})")))
@@ -401,7 +451,15 @@ impl Editor {
             .mr(px(20.))
             .border_b_1()
             .border_color(Theme::line_divider())
-            .child(div().flex().items_center().child(tab("refs-tab-back", crate::settings::text("反向引用"), nb, back, true).child(help)).child(tab("refs-tab-refs", crate::settings::text("本文引用"), nr, !back, false)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    // 子文档 only when there are any: a page without children keeps the two tabs it had.
+                    .when(nc > 0, |d| d.child(tab("refs-tab-children", crate::settings::text("子文档"), nc, Tab::Children)))
+                    .child(tab("refs-tab-back", crate::settings::text("反向引用"), nb, Tab::Back).child(help))
+                    .child(tab("refs-tab-refs", crate::settings::text("本文引用"), nr, Tab::Refs)),
+            )
             .child(close);
         let mut list = div().py(px(12.)).pr(px(20.)).flex().flex_col();
         let docs = self.links.docs.clone();
@@ -426,7 +484,10 @@ impl Editor {
                 }
             };
             let open = id.clone();
+            // A long title ends in "…" at the panel's edge (narrow panes, a phone).
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .py(px(3.))
@@ -451,12 +512,13 @@ impl Editor {
                     div()
                         .id(("refs-doc", row))
                         .min_w_0()
+                        .flex_shrink(1.)
                         .h(px(26.))
                         .px(px(4.))
                         .rounded(px(ROW))
                         .flex()
                         .items_center()
-                        .cursor_pointer()
+                        .cursor_control()
                         .hover(|s| s.bg(Theme::fill_hover_strong()))
                         .active(|s| s.bg(Theme::fill_pressed()))
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::OpenDoc(open.clone()))))
@@ -464,7 +526,8 @@ impl Editor {
                         .child(div().min_w_0().truncate().text_size(px(size.min(15.))).line_height(px(line.min(22.))).text_color(Theme::link()).child(ui_text(name))),
                 )
         };
-        let (count, more_ix) = if back { (nb, 0) } else { (nr, 1) };
+        let back = shown_tab == Tab::Back;
+        let (count, more_ix) = match shown_tab { Tab::Children => (nc, 0), Tab::Back => (nb, 1), Tab::Refs => (nr, 2) };
         let shown = if count > INIT_RENDER + 2 && !self.links.more[more_ix] { INIT_RENDER } else { count };
         if count == 0 {
             list = list.child(
@@ -479,6 +542,35 @@ impl Editor {
                     .text_color(Theme::text_caption())
                     .child(ui_text(if back { crate::settings::text("本文暂未被其它文档引用") } else { crate::settings::text("本文暂未引用其它文档") })),
             );
+        } else if shown_tab == Tab::Children {
+            // The sidebar row's glyph and name, in the reference rows' link style.
+            for (row, c) in self.links.children.clone().into_iter().take(shown).enumerate() {
+                let glyph = div().mr(px(4.)).size(px(16.)).flex_none().flex().items_center().justify_center().map(|d| match &c.glyph {
+                    Glyph::Folder => d.child(crate::ui::icon("folder", 16., crate::theme::Theme::icon())),
+                    Glyph::File(g) => d.child(crate::ui::icon(g, 16., crate::theme::Theme::icon())),
+                    Glyph::Emoji(e) => d.text_size(px(14.)).child(e.clone()),
+                    Glyph::Doc => d.child(crate::ui::icon("doc", 16., crate::theme::Theme::icon())),
+                });
+                let open = c.id.clone();
+                list = list.child(
+                    div().h(px(32.)).flex().items_center().child(
+                        div()
+                            .id(("refs-child", row))
+                            .min_w_0()
+                            .h(px(26.))
+                            .px(px(4.))
+                            .rounded(px(ROW))
+                            .flex()
+                            .items_center()
+                            .cursor_control()
+                            .hover(|s| s.bg(Theme::fill_hover_strong()))
+                            .active(|s| s.bg(Theme::fill_pressed()))
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::OpenDoc(open.clone()))))
+                            .child(glyph)
+                            .child(div().min_w_0().truncate().text_size(px(15.)).text_color(Theme::link()).child(ui_text(display_title(&c.title).to_string()))),
+                    ),
+                );
+            }
         } else if back {
             let backlinks = self.links.backlinks.clone();
             for (row, b) in backlinks.into_iter().take(shown).enumerate() {
@@ -517,7 +609,7 @@ impl Editor {
                             .pl(px(24.))
                             .pr(px(6.))
                             .rounded(px(ROW))
-                            .cursor_pointer()
+                            .cursor_control()
                             .hover(|s| s.bg(Theme::fill_hover_strong()))
                             .active(|s| s.bg(Theme::fill_pressed()))
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::OpenDocAt(target.clone(), ordinal))))
@@ -540,7 +632,7 @@ impl Editor {
                     .text_size(px(size.min(13.)))
                     .line_height(px(line.min(20.)))
                     .text_color(crate::design::color::foreground())
-                    .cursor_pointer()
+                    .cursor_control()
                     .on_click(cx.listener(move |e, _, _, cx| {
                         e.links.more[more_ix] = true;
                         cx.notify();
@@ -559,10 +651,37 @@ impl Editor {
                 .pt(px(8.))
                 .rounded(px(CARD))
                 .bg(Theme::bg_overlay())
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                // the caret stays where it is; the keys, though, come back to the page (from the sidebar, say)
+                .on_mouse_down(MouseButton::Left, cx.listener(|e, _, window, cx| {
+                    cx.stop_propagation();
+                    if !e.holds_focus(window, cx) { window.focus(&e.focus, cx); }
+                }))
                 .child(tabs)
                 .child(list)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Tab;
+
+    /// 子文档 comes first and is chosen when the page has children; without
+    /// them it is not there and the old choice (反向引用 unless only 本文引用) holds.
+    #[test]
+    fn children_tab_leads_when_there_are_children() {
+        assert_eq!(Tab::shown(None, 3, 2, 1), Some(Tab::Children));
+        assert_eq!(Tab::shown(None, 1, 0, 0), Some(Tab::Children));
+        assert_eq!(Tab::shown(None, 0, 2, 1), Some(Tab::Back));
+        assert_eq!(Tab::shown(None, 0, 0, 1), Some(Tab::Refs));
+        assert_eq!(Tab::shown(None, 0, 0, 0), None);
+        // A choice holds…
+        assert_eq!(Tab::shown(Some(Tab::Back), 3, 0, 0), Some(Tab::Back));
+        assert_eq!(Tab::shown(Some(Tab::Refs), 3, 2, 0), Some(Tab::Refs));
+        // …except 子文档 once the last child is gone.
+        assert_eq!(Tab::shown(Some(Tab::Children), 0, 2, 1), Some(Tab::Back));
+        assert_eq!(Tab::shown(Some(Tab::Children), 0, 0, 1), Some(Tab::Refs));
+        assert_eq!(Tab::shown(Some(Tab::Children), 0, 0, 0), None);
     }
 }

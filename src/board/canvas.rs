@@ -98,7 +98,7 @@ pub fn canvas_element(me: &BoardView, cx: &mut Context<BoardView>) -> impl IntoE
             let Some(e) = entity.upgrade() else { return };
             #[cfg(target_os = "ios")]
             {
-                use crate::editor::touch::{HorizontalScroll, record_pan_region};
+                use crate::editor::touch_native::{HorizontalScroll, record_pan_region};
                 record_pan_region(HorizontalScroll::Board, b, px(e.read(cx).viewport().scroll_x as f32), window);
                 let hitbox = _hitbox.clone();
                 let board = e.downgrade();

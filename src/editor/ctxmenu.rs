@@ -48,9 +48,15 @@ impl Panel {
     }
 }
 
-/// A submenu panel, hung at `top` beside the main one.
-fn sub_menu(id: &'static str, top: f32) -> Popover {
-    Popover::new(id).menu().absolute().left(px(MENU_W + SUB_DX)).top(px(top)).w(px(MENU_W))
+/// A submenu panel, to hang at `top` beside the main one (`hang_sub`).
+fn sub_menu(id: &'static str) -> Popover {
+    Popover::new(id).menu().submenu().w(px(MENU_W))
+}
+
+/// `sub` beside the main menu, its top at `top`: on the right, or on the left when the right
+/// has no room (Radix's collision handling, `design::beside`).
+fn hang_sub(top: f32, sub: Popover) -> AnyElement {
+    crate::design::beside_in(MENU_W, top, SUB_DX, sub)
 }
 
 fn item(id: impl Into<ElementId>, icon_name: &str, label: impl Into<SharedString>) -> MenuItem {
@@ -87,15 +93,16 @@ where
 
 /// Hovering a row opens (`Some`) or closes (`None`) its submenu.
 fn hover(s: Option<CtxSub>, cx: &Context<Editor>) -> impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static {
-    cx.listener(move |e: &mut Editor, _: &MouseMoveEvent, window, cx| {
-        if window.last_input_was_touch() { return; }
+    crate::design::sub_move(cx.listener(move |e: &mut Editor, _: &MouseMoveEvent, _window, cx| {
+        #[cfg(target_os = "ios")]
+        if _window.last_input_was_touch() { return; }
         if let Some(Menu::Ctx { sub, .. }) = &mut e.menu
             && *sub != s
         {
             *sub = s;
             cx.notify();
         }
-    })
+    }))
 }
 
 /// A row that runs an action.
@@ -103,16 +110,18 @@ fn fire_row<A: Action + Clone + 'static>(cx: &Context<Editor>, id: impl Into<Ele
     item(id, icon_name, label).on_mouse_move(hover(None, cx)).on_mouse_down(MouseButton::Left, fire(cx, a))
 }
 
-/// A submenu row keeps its menu open as the pointer moves across it.
-fn sub_fire<A: Action + Clone + 'static>(cx: &Context<Editor>, sub: CtxSub, id: impl Into<ElementId>, icon_name: &str, label: impl Into<SharedString>, action: A) -> MenuItem {
-    item(id, icon_name, label).on_mouse_move(hover(Some(sub), cx)).on_mouse_down(MouseButton::Left, fire(cx, action))
+/// A row of the open submenu `s`: hovering it keeps that submenu (a main row's `hover(None)`
+/// would shut it under the pointer, #567).
+fn sub_fire<A: Action + Clone + 'static>(cx: &Context<Editor>, s: CtxSub, id: impl Into<ElementId>, icon_name: &str, label: impl Into<SharedString>, a: A) -> MenuItem {
+    item(id, icon_name, label).on_mouse_move(hover(Some(s), cx)).on_mouse_down(MouseButton::Left, fire(cx, a))
 }
 
-fn sub_act<F>(cx: &Context<Editor>, sub: CtxSub, id: impl Into<ElementId>, icon_name: &str, label: impl Into<SharedString>, run: F) -> MenuItem
+/// `sub_fire` for a row that runs editor code.
+fn sub_act<F>(cx: &Context<Editor>, s: CtxSub, id: impl Into<ElementId>, icon_name: &str, label: impl Into<SharedString>, f: F) -> MenuItem
 where
     F: Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
 {
-    item(id, icon_name, label).on_mouse_move(hover(Some(sub), cx)).on_mouse_down(MouseButton::Left, act(cx, run))
+    item(id, icon_name, label).on_mouse_move(hover(Some(s), cx)).on_mouse_down(MouseButton::Left, act(cx, f))
 }
 
 /// A row that runs editor code.
@@ -136,6 +145,31 @@ fn sub_row(cx: &Context<Editor>, id: impl Into<ElementId>, icon_name: &str, labe
     row(id, icon_name, label, true, open).on_mouse_move(hover(Some(s), cx))
 }
 
+/// 拼写和语法's rows over a flagged word's menu: a grammar issue's explanation,
+/// the corrections (each replaces the word), 学习拼写 and 忽略.
+fn spell_rows(mut p: Panel, m: &super::proof::SpellMenu, cx: &Context<Editor>) -> Panel {
+    use crate::spelling::Kind;
+    use crate::design::color;
+    if m.kind == Kind::Grammar && !m.detail.is_empty() {
+        p = p.push(div().pl(px(36.)).pr(px(8.)).py(px(4.)).text_size(px(12.)).line_height(px(16.)).text_color(color::muted_foreground()).child(m.detail.clone()));
+    }
+    if m.guesses.is_empty() {
+        let none = if m.kind == Kind::Grammar { crate::settings::tr("无语法建议", "No Grammar Suggestions") } else { crate::settings::tr("无拼写建议", "No Guesses Found") };
+        p = p.push(MenuItem::new("ctx-sp-none").label(none).inset().disabled(true));
+    }
+    for (i, g) in m.guesses.iter().enumerate() {
+        let g = g.clone();
+        p = p.push(MenuItem::new(("ctx-sp-guess", i)).label(g.clone()).inset().on_mouse_move(hover(None, cx))
+            .on_mouse_down(MouseButton::Left, act(cx, move |e, window, cx| e.spell_replace(&g, window, cx))));
+    }
+    p = p.rule();
+    if m.kind == Kind::Spelling {
+        p = p.push(act_row(cx, "ctx-sp-learn", "check", crate::settings::tr("学习拼写", "Learn Spelling"), |e, _, cx| e.spell_learn(cx)));
+    }
+    let ignore = if m.kind == Kind::Grammar { crate::settings::tr("忽略语法", "Ignore Grammar") } else { crate::settings::tr("忽略拼写", "Ignore Spelling") };
+    p.push(act_row(cx, "ctx-sp-ignore", "eye", ignore, |e, _, cx| e.spell_ignore(cx)))
+}
+
 /// 转换为's rows: 正文 through 标题 3, lists, 引用, 代码块 (by kind, not label).
 fn turn_items() -> impl Iterator<Item = (usize, &'static TurnItem)> {
     TURN_ITEMS.iter().enumerate().filter(|(_, t)| !t.action.is_empty() && !matches!((t.kind)(), BlockKind::Heading { level: 4.., .. }))
@@ -152,6 +186,7 @@ impl Editor {
 
         match kind {
             CtxKind::Selection => {
+                if let Some(m) = self.spell_menu() { p = spell_rows(p, m, cx).rule() }
                 let blocks = self.core.block_sel_ids();
                 p = p
                     .push(fire_row(cx, "ctx-cut", "scissors", crate::settings::text("剪切"), k::Cut))
@@ -169,6 +204,7 @@ impl Editor {
                     .rule()
                     .push(fire_row(cx, "ctx-link", "link", crate::settings::text("插入链接"), k::Link))
                     .push(fire_row(cx, "ctx-code", "code", crate::settings::text("行内代码"), k::InlineCode))
+                    .push(fire_row(cx, "ctx-comment", "comment", crate::settings::text("评论"), k::AddComment))
                     .push(
                         danger_row("ctx-delete", "trash-2", crate::settings::text("删除"))
                             .on_mouse_move(hover(None, cx))
@@ -179,7 +215,9 @@ impl Editor {
                 if sel {
                     p = p
                         .push(fire_row(cx, "ctx-copy", "copy", crate::settings::text("复制"), k::Copy))
-                        .push(fire_row(cx, "ctx-md", "export", crate::settings::text("复制为 Markdown"), k::CopyMarkdown));
+                        .push(fire_row(cx, "ctx-md", "export", crate::settings::text("复制为 Markdown"), k::CopyMarkdown))
+                        // a comment is not an edit: reading mode takes it
+                        .push(fire_row(cx, "ctx-comment", "comment", crate::settings::text("评论"), k::AddComment));
                 }
                 p = p.push(fire_row(cx, "ctx-all", "batch", crate::settings::text("全选"), k::SelectAll));
             }
@@ -284,34 +322,35 @@ impl Editor {
 
         // The open submenu, hung beside the row that opened it.
         let sub_el: Option<AnyElement> = match (kind, sub) {
-            (CtxKind::Caret | CtxKind::Title, Some(CtxSub::Insert)) => Some(
-                sub_menu("ctx-insert-sub", insert_y)
+            (CtxKind::Caret | CtxKind::Title, Some(CtxSub::Insert)) => Some(hang_sub(
+                insert_y,
+                sub_menu("ctx-insert-sub")
                     .child(sub_fire(cx, CtxSub::Insert, "ctx-ins-link", "link", crate::settings::text("链接"), k::Link))
                     .child(sub_fire(cx, CtxSub::Insert, "ctx-ins-table", "table", crate::settings::text("表格"), k::InsertTable))
                     .child(sub_fire(cx, CtxSub::Insert, "ctx-ins-divider", "divider", crate::settings::text("分隔线"), k::InsertDivider))
                     // A Markdown file can't keep a reminder.
-                    .when(!self.markdown, |m| m.child(sub_fire(cx, CtxSub::Insert, "ctx-ins-reminder", "reminder", crate::settings::text("提醒"), k::InsertReminder)))
-                    .into_any_element(),
-            ),
+                    .when(!self.markdown, |m| m.child(sub_fire(cx, CtxSub::Insert, "ctx-ins-reminder", "reminder", crate::settings::text("提醒"), k::InsertReminder))),
+            )),
             (CtxKind::Caret, Some(CtxSub::Turn)) => {
                 // 正文 through 标题 3, lists, 引用, 代码块: 标题 4–9 and 高亮块
                 // stay in the handle menu, which can hold a whole grid.
-                let mut m = sub_menu("ctx-turn-sub", turn_y);
+                let mut m = sub_menu("ctx-turn-sub");
                 for (i, it) in turn_items() {
                     let kind = (it.kind)();
                     m = m.child(sub_act(cx, CtxSub::Turn, ("ctx-turn", i), it.icon, crate::settings::text(it.label), move |e, window, cx| {
                         e.turn(kind.clone(), false, window, cx);
                     }));
                 }
-                Some(m.into_any_element())
+                Some(hang_sub(turn_y, m))
             }
-            (CtxKind::Caret, Some(CtxSub::Align)) => Some(
-                sub_menu("ctx-align-sub", align_y)
+            (CtxKind::Caret, Some(CtxSub::Align)) => Some(hang_sub(
+                align_y,
+                sub_menu("ctx-align-sub")
                     .child(sub_fire(cx, CtxSub::Align, "ctx-al-left", "align-left", crate::settings::text("左对齐"), k::AlignLeft))
                     .child(sub_fire(cx, CtxSub::Align, "ctx-al-center", "align-center", crate::settings::text("居中对齐"), k::AlignCenter))
                     .child(sub_fire(cx, CtxSub::Align, "ctx-al-right", "align-right", crate::settings::text("右对齐"), k::AlignRight))
-                    .into_any_element(),
-            ),
+                    .child(sub_fire(cx, CtxSub::Align, "ctx-al-justify", "align-justify", crate::settings::tr("两端对齐", "Justify"), k::AlignJustify)),
+            )),
             _ => None,
         };
 

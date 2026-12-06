@@ -6,7 +6,7 @@ use crate::app::{RowMenu, View, Workspace};
 use crate::settings::display_title;
 use crate::store::Entry;
 use crate::theme::{self, Theme};
-use crate::design::{Button, MenuItem, MenuLabel, MenuSeparator, Popover, menu};
+use crate::design::{Button, MenuItem, MenuLabel, MenuSeparator, Pointer, Popover, menu};
 use crate::ui::{TipExt, TitleBarExt, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
 
@@ -24,6 +24,7 @@ impl SidebarEntry {
 
 /// Minimum width of a sidebar row menu.
 pub(crate) const ROW_MENU_W: f32 = 180.;
+const ROW_DIVIDER: f32 = crate::design::menu::SEP_H;
 const ROW_ITEMS: usize = 8;
 const ROW_DIVIDERS: usize = 2;
 
@@ -34,7 +35,20 @@ const ROW_DIVIDERS: usize = 2;
 /// labels start at 54pt; groups are 16pt apart, a section header is 34pt
 /// (6 above its 28pt label).
 pub(crate) const SB_X: f32 = 14.;
-pub(crate) fn row_height() -> f32 { 30. + theme::navigation_offset() }
+pub(crate) const ROW_H: f32 = if crate::design::touch() { 44. } else { 30. };
+pub(crate) const ROW_ICON: f32 = if crate::design::touch() { 22. } else { 18. };
+pub(crate) const INDENT: f32 = 14.;
+pub(crate) const TOP_GAP: f32 = 12.;
+pub(crate) const LIST_LIFT: f32 = 4.;
+pub(crate) const TOUCH_BUTTON_X: f32 = SB_X + 6. + 10. - crate::design::T.tool_h / 2.;
+/// The sidebar button's glyph: a phone's drawer opens and closes on the
+/// three bars, the desktop's panel on its show / hide pair.
+pub(crate) fn toggle_glyph(_open: bool) -> &'static str {
+    if crate::design::touch() { "menu" } else { "sidebar" }
+}
+
+
+pub(crate) fn row_height() -> f32 { ROW_H + theme::navigation_offset() }
 pub(crate) const ROW_R: f32 = 9.;
 pub(crate) const ROW_GAP: f32 = crate::design::G.sidebar_gap;
 pub(crate) fn row_icon() -> f32 { crate::ui::navigation_icon_size(18.) }
@@ -134,8 +148,8 @@ pub(crate) fn entry_icon(entry: &Entry, open: bool, mark_shared: bool, folder_fo
 
 /// The footer row: like 主页 (same pill, glyph and label columns) under
 /// the footer line, so the bottom corner mirrors the top.
-pub(crate) fn footer_row(id: &'static str, glyph: &'static str, label: &'static str) -> Stateful<Div> {
-    div()
+pub(crate) fn footer_row(id: &'static str, glyph: &'static str, label: &'static str) -> crate::design::focus::Focusable {
+    crate::design::focus::focusable(div()
         .id(id)
         .h(px(row_height()))
         .pl(px(6.))
@@ -143,14 +157,91 @@ pub(crate) fn footer_row(id: &'static str, glyph: &'static str, label: &'static 
         .flex()
         .items_center()
         .rounded(px(ROW_R))
-        .cursor_pointer()
+        .cursor_default()
         .text_size(px(theme::ui_font()))
         .line_height(px(crate::ui::navigation_line_height()))
         .text_color(text_color())
         .hover(|s| s.bg(hover()))
         .child(div().size(px(leading_icon_width())).flex_none().flex().items_center().justify_center().mr(px(9.)).child(icon(glyph, row_icon(), Theme::icon())))
         .child(label)
-        .relative().children(crate::devtools::row_probe(label))
+        .relative().children(crate::devtools::row_probe(label)), ROW_R)
+}
+
+impl Workspace {
+    /// The web client's footer row (cloud-sync.md §12), shadcn's NavUser (sidebar-07): the avatar,
+    /// the name over the email and ChevronsUpDown, opening a menu with 设置, 账号 and 退出登录;
+    /// signed out, one 登录 row, which goes to Google.
+    fn account_row(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        use fdl_core::remote::cloud::status::AccountState;
+        let who = match &crate::cloud::Cloud::status(cx).account {
+            AccountState::SignedIn { email, name, picture } => Some((name.clone(), email.clone(), picture.clone())),
+            _ => None,
+        };
+        let open = self.account_menu.is_some();
+        let row = div().id("ft-account").pl(px(6.)).pr(px(4.)).flex().items_center().rounded(px(ROW_R)).cursor_default()
+            .text_size(px(theme::ui_font())).text_color(Theme::sidebar_text()).hover(|s| s.bg(Theme::sidebar_hover()))
+            .when(open, |d| d.bg(Theme::sidebar_hover()));
+        match who {
+            Some((name, email, picture)) => {
+                let (record, lookup) = (self.more_bounds.clone(), self.more_bounds.clone());
+                row.h(px(ACCOUNT_H)).relative()
+                    .child(account_who(&name, &email, picture, ACCOUNT_AVATAR))
+                    .child(icon("chevrons-up-down", 16., Theme::icon()).flex_none().ml(px(8.)))
+                    .child(canvas(move |b, _, _| { record.borrow_mut().insert(ACCOUNT_SLOT.into(), b); }, |_, _, _, _| {}).absolute().inset_0())
+                    // The menu's outside-press has closed it on this press already: a press on the row
+                    // closes it rather than reopening it. Where it opens comes from the row (`account_menu`).
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |w, _: &MouseDownEvent, _, cx| { cx.stop_propagation(); w.account_menu = if open { None } else { lookup.borrow().get(ACCOUNT_SLOT).copied() }; cx.notify(); }))
+            }
+            // One action, as ChatGPT's or Linear's signed-out sidebars: the whole row is 登录, the
+            // person in the avatar's place, so nothing moves when it turns into the account.
+            None => row.h(px(ACCOUNT_H)).gap(px(8.)).line_height(px(18.))
+                .child(div().size(px(ACCOUNT_AVATAR)).flex_none().flex().items_center().justify_center().child(icon("ft-person", ROW_ICON, Theme::icon())))
+                .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(crate::settings::tr("登录", "Sign in")))
+                .on_click(cx.listener(|_, _, _, cx| crate::cloud::Cloud::sign_in(cx))),
+        }
+    }
+
+    /// The account row's menu, hung off the row's measured bounds (side top, align start, sideOffset 4,
+    /// flipped and kept in the window as `hang` does), as wide as the row and no narrower than
+    /// shadcn's min-w-56; its label repeats who is signed in.
+    fn account_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use fdl_core::remote::cloud::status::AccountState;
+        let b = self.account_menu?;
+        let AccountState::SignedIn { email, name, picture } = crate::cloud::Cloud::status(cx).account.clone() else { return None };
+        let item = |id: &'static str, label: &'static str| MenuItem::new(id).label(label);
+        let menu_h = 2. * crate::design::menu::PAD + ACCOUNT_LABEL_H + 3. * crate::design::menu::row_height() + 2. * ROW_DIVIDER;
+        let (pos, corner) = crate::design::hang(b, crate::design::Align::Start, Some(menu_h));
+        let menu = Popover::new("account-menu").menu().w(px(f32::from(b.size.width).max(224.)))
+            .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.account_menu = None; cx.notify(); }))
+            .child(div().h(px(ACCOUNT_LABEL_H)).px(px(4.)).flex().items_center().child(account_who(&name, &email, picture, 32.)))
+            .child(MenuSeparator::new())
+            .child(item("am-settings", crate::settings::tr("设置", "Settings")).on_click(cx.listener(|w, _, _, cx| { w.account_menu = None; w.show_view(View::Settings, cx); })))
+            .child(item("am-account", crate::settings::tr("账号", "Account")).on_click(cx.listener(|w, _, _, cx| { w.account_menu = None; w.open_settings(crate::settings::Page::Sync, cx); cx.notify(); })))
+            .child(MenuSeparator::new())
+            .child(item("am-sign-out", crate::settings::tr("退出登录", "Sign out")).on_click(cx.listener(|w, _, _, cx| { w.account_menu = None; crate::cloud::Cloud::sign_out(cx); cx.notify(); })));
+        Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(crate::design::menu::EDGE)).child(menu)).with_priority(2).into_any_element())
+    }
+}
+
+/// The account row's height (NavUser's size lg, h-12, held to the sidebar's scale) and avatar.
+const ACCOUNT_H: f32 = 44.;
+/// The account row's slot (`footer_slot`): the part of the sidebar's picture kept at the window's bottom.
+#[cfg(target_family = "wasm")]
+const SNAP_FOOT: f32 = 6. + ACCOUNT_H + 10.;
+const ACCOUNT_AVATAR: f32 = 28.;
+/// The account menu's label: a 32 avatar, py-1.5 round it.
+const ACCOUNT_LABEL_H: f32 = 44.;
+const ACCOUNT_SLOT: &str = "account-row";
+
+/// The avatar (the picture, else the initial), and the name over the email (one line when they're
+/// the same, or no name): NavUser's `grid text-sm leading-tight`, the email in text-xs.
+fn account_who(name: &str, email: &str, picture: Option<String>, avatar: f32) -> Div {
+    let shown = if name.is_empty() { email } else { name };
+    div().flex_1().min_w_0().flex().items_center().gap(px(8.))
+        .child(crate::design::Avatar::new(shown).sized(avatar).picture(picture))
+        .child(div().flex_1().min_w_0().flex().flex_col().line_height(px(18.))
+            .child(div().truncate().font_weight(FontWeight::MEDIUM).text_color(Theme::text()).child(shown.to_string()))
+            .when(!name.is_empty() && name != email, |d| d.child(div().truncate().text_size(px(12.)).line_height(px(16.)).text_color(Theme::text_caption()).child(email.to_string()))))
 }
 
 /// The footer's divider and padding around `row`.
@@ -204,9 +295,31 @@ impl Workspace {
         if crate::settings::prefs().sidebar_closed==open {self.set_pref(|p|p.sidebar_closed = !open,cx);} else {cx.notify();}
     }
 
+    /// The web client keeps a picture of the sidebar for the next visit's first moment (web/boot.js
+    /// `quietSnap`): what it shows, hashed, and whether it is at rest now (nothing open or moving,
+    /// the pointer elsewhere), so a picture is only taken of the sidebar as the next visit opens it.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn note_snap(&self, window: &Window, cx: &App) {
+        use std::hash::{Hash, Hasher};
+        let w = self.sidebar_w(window);
+        let mut h = std::hash::DefaultHasher::new();
+        let mut open: Vec<&String> = self.expanded.iter().chain(self.folded_tops.iter()).collect();
+        open.sort();
+        (self.list_key(), open, &self.current, &self.folder_current, self.view == View::Doc, self.folded, self.sidebar_open, w.to_bits(), theme::dark(), theme::ui_font().to_bits()).hash(&mut h);
+        format!("{:?}", crate::cloud::Cloud::status(cx).account).hash(&mut h);
+        let size = window.viewport_size();
+        let mouse = window.mouse_position();
+        let away = !self.sidebar_open || f32::from(mouse.x) > w + 16. || mouse.y < px(0.) || mouse.y > size.height;
+        let rest = away && matches!(self.view, View::Doc | View::Folder | View::Default) && self.row_menu.is_none() && self.account_menu.is_none()
+            && self.create_menu.is_none() && self.rename.is_none() && self.batch.is_none() && self.folder_drag.active.is_none()
+            && self.folder_drag.pins.active.is_none() && !crate::loading::phase(cx).moving();
+        crate::web::note_snap(h.finish(), rest, if self.sidebar_open { w } else { 0. }, SNAP_FOOT);
+    }
+
     pub(crate) fn sidebar_w(&self, window: &Window) -> f32 {
         let vw = f32::from(window.viewport_size().width);
         if crate::ui::web_compact() { return vw; }
+        if self.drawer(window) { return (vw * 0.8).min(300.); }
         let max = theme::SIDEBAR_MAX.min(vw - theme::SIDEBAR_MIN_CONTENT).max(theme::SIDEBAR_MIN);
         self.sidebar_width.clamp(theme::SIDEBAR_MIN, max)
     }
@@ -235,7 +348,73 @@ impl Workspace {
         });
     }
 
+    /// A phone (`theme::compact`): the sidebar is a drawer over the note
+    /// instead of a column beside it.
+    pub(crate) fn drawer(&self, window: &Window) -> bool { !crate::ui::web_compact() && theme::compact(f32::from(window.viewport_size().width)) }
+
+    /// What the sidebar takes from the pane's width: nothing when closed or a drawer.
+    pub(crate) fn sidebar_room(&self, window: &Window) -> f32 {
+        if self.sidebar_open && !self.drawer(window) { self.sidebar_w(window) } else { 0. }
+    }
+
+    /// The drawer: the sidebar over the note, a scrim behind it that closes it when tapped.
+    pub(crate) fn render_drawer(&self, sidebar: AnyElement, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        div().absolute().inset_0()
+            .child(div().id("drawer-scrim").absolute().inset_0().bg(crate::design::color::overlay()).occlude()
+                .on_mouse_down(MouseButton::Left, cx.listener(|w, _, _, cx| { cx.stop_propagation(); w.sidebar_open = false; cx.notify(); })))
+            .child(div().id("drawer").absolute().top_0().left_0().h_full().w(px(self.sidebar_w(window))).flex()
+                .bg(Theme::window()).shadow(crate::design::shadow::dialog()).occlude()
+                // The window's own press tracking sits behind the scrim: a row's tap opens it here.
+                .on_mouse_move(cx.listener(|w, ev: &MouseMoveEvent, window, cx| w.track_sidebar_press(ev, window, cx)))
+                .on_mouse_up(MouseButton::Left, cx.listener(|w, _, window, cx| {
+                    // A document tapped closes the drawer even when it is the one open.
+                    let doc = w.pressed_row().is_some_and(|id| w.entries.iter().any(|e| e.id == id && e.meta.folder.is_none()));
+                    w.finish_sidebar_click(window, cx);
+                    if doc { w.sidebar_open = false; cx.notify(); }
+                }))
+                .child(sidebar))
+            .into_any_element()
+    }
+
+    /// The window's header over the sidebar (macOS Notes): clear of the traffic lights, then
+    /// room to drag the window by, and at the sidebar's right end `first` (添加文件夹; 设置's and
+    /// 回收站's 返回) and the toggle that hides the sidebar, HEADER_ACTIONS_GAP apart like a folder
+    /// page's header buttons. The toggle sits in the same spot in every sidebar; hidden, it waits
+    /// by the traffic lights.
+    /// Windows and Linux have no traffic lights (their caption buttons are at the right): the
+    /// toggle starts the row at the window's left padding, where it also waits with the sidebar
+    /// hidden, 添加文件夹 after it, the 更新 pill after that. A phone's drawer has no `first`.
+    pub(crate) fn sidebar_header(&self, first: Option<impl IntoElement>, cx: &mut Context<Self>) -> Div {
+        let toggle = crate::ui::header_icon("collapse-sidebar", toggle_glyph(true))
+            .tip(crate::settings::tr("收起侧栏", "Hide sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
+            .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(false, cx)));
+        let head = div()
+            .h(px(crate::app::HEADER_H))
+            .mb(px(-LIST_LIFT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .title_bar();
+        if crate::design::touch() { return head.pl(px(TOUCH_BUTTON_X)).pr(px(SB_X + 4.)).child(div().flex_1())
+            .child(div().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP)).children(first).child(toggle)); }
+        if !theme::traffic_lights() {
+            return head.pl(px(theme::traffic_lights_w() + 4.)).pr(px(SB_X + 4.))
+                .child(div().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP)).child(toggle).children(first))
+                .children(crate::settings::update_pill(cx).map(|p| div().ml(px(crate::app::HEADER_ACTIONS_GAP)).flex().child(p)))
+                .child(div().flex_1());
+        }
+        head.pl(px(theme::traffic_lights_w()))
+            .pr(px(SB_X + 4.))
+            .child(div().flex_1())
+            .children(crate::settings::update_pill(cx))
+            .child(div().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP))
+                .children(first)
+                .child(toggle))
+    }
+
     pub(crate) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.update_sidebar_here();
+        self.tree_lit = self.tree_ring(window);
         let entries = self.personal_navigation_entries(cx);
         self.folder_drag.personal_rows = (self.is_shared() || cfg!(any(all(target_os = "macos", feature = "cloudkit-sync"),
             all(target_family = "wasm", feature = "web-sync")))).then(|| entries.clone());
@@ -257,7 +436,7 @@ impl Workspace {
         self.settle_sidebar_drop(cx);
         crate::devtools::rows_begin(window);
 
-        let header = div()
+        let mut web_header = || div()
             .h(px(crate::ui::navigation_height(false)))
             .flex_none()
             .flex()
@@ -283,6 +462,15 @@ impl Workspace {
             )
             .when(!crate::WEB_LIBRARY, |d| d.child(div().flex_1()))
             .children(crate::settings::update_pill(cx));
+        let header = if crate::ui::web_compact() {
+            web_header()
+        } else {
+            let add = (!self.drawer(window) && !crate::FEI_NOTES && !self.store.is_session()).then(|| {
+                crate::ui::header_icon("sidebar-add-folder", "folder-plus")
+                    .on_click(cx.listener(|w, _, window, cx| w.open_folder_dialog(window, cx)))
+            });
+            self.sidebar_header(add, cx)
+        };
 
         // The icon column is shared with 搜索 and the doc rows.
         let home_on = self.view == View::Home && !self.is_shared();
@@ -326,7 +514,11 @@ impl Workspace {
         let pin_height = if shared_rows.is_some_and(|rows| !rows.is_empty()) { pin_height.min(group_height / 3.) } else { pin_height };
         // Pinned docs are shortcuts: they stay in 我的文档 too.
         let order = self.home.order_rule();
-        pinned.sort_by(|a,b| order.cmp(a,b));
+        if library || crate::FEI_NOTES {
+            pinned.sort_by(|a,b| order.cmp(a,b));
+        } else {
+            pinned = fdl_core::pins::sorted(pinned.iter()).into_iter().cloned().collect();
+        }
         if library {
             list=list.child(self.library_groups(window,cx));
         } else {
@@ -334,11 +526,23 @@ impl Workspace {
             fixed = fixed.child(self.section(0, crate::settings::text("置顶"), cx));
             if !self.folded[0] {
                 let scroll = window.use_keyed_state("sidebar-pinned-scroll", cx, |_, _| ScrollHandle::new()).read(cx).clone();
-                let mut rows = div().flex().flex_col();
-                for e in pinned {
+                let manual_pins = !crate::FEI_NOTES && !self.store.is_session() && !self.is_shared();
+                let offsets = if manual_pins {
+                    self.pin_offsets(&pinned.iter().map(|entry| entry.id.clone()).collect::<Vec<_>>(), window)
+                } else {
+                    vec![0.; pinned.len()]
+                };
+                let mut rows = div().flex().flex_col()
+                    .when(manual_pins, |d| d.on_mouse_move(cx.listener(|w, ev: &MouseMoveEvent, window, cx| {
+                        w.move_pin_drag(ev.position, ev.pressed_button == Some(MouseButton::Left), window, cx);
+                    })).on_mouse_up(MouseButton::Left, cx.listener(|w, _, window, cx| {
+                        w.finish_pin_click(window, cx);
+                    })));
+                for (e, offset) in pinned.into_iter().zip(offsets) {
                     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
                     if self.shared_list_room(&e.id, cx).is_some() || e.meta.share_root.as_deref().is_some_and(|root| root != e.id) { rows = rows.child(self.shared_shortcut_row(&e, cx)); continue; }
-                    rows = rows.child(self.doc_row(&e, "pinned", 0, cx));
+                    let row = self.doc_row(&e, "pinned", 0, cx);
+                    rows = if manual_pins { rows.child(self.pin_row(&e.id, offset, row)) } else { rows.child(row) };
                 }
                 fixed = fixed.child(div().id("sidebar-pinned").max_h(pin_height)
                     .overflow_y_scroll().track_scroll(&scroll).child(rows)
@@ -377,7 +581,7 @@ impl Workspace {
         if library && (self.home.shared() || self.is_shared()) {
             // This scope has its own folder tree above.
         } else if roots.is_empty() {
-            list = list.child(self.empty_home(cx));
+            list = list.child(self.empty_sidebar(cx));
         } else {
             let heading = self.section(1, if library { crate::settings::tr("目录", "Contents") } else { crate::settings::text("我的文档") }, cx);
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -392,26 +596,6 @@ impl Workspace {
         if load.loading() { list = div().flex().flex_col().px(px(SB_X)).pb(px(8.)).child(crate::loading::sidebar_rows(load, crate::loading::t(cx))); }
         // The sidebar sits on the window's glass: nothing can cover the rows, so they fade in as the grey ones fade out.
         else if load.moving() { list = div().relative().child(list.opacity(1. - load.cover())).child(crate::loading::sidebar_rows(load, crate::loading::t(cx)).absolute().top_0().left(px(SB_X)).right(px(SB_X))); }
-        // 本机文件: Markdown files and folders edited where they are, outside the
-        // library. Files or folders from the Finder let go here open the same way.
-        let local = self.local_rows();
-        if !local.is_empty() {
-            let mut section = div().id("local-section").flex().flex_col().rounded(px(ROW_R))
-                .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(Theme::sidebar_hover()))
-                .on_drop(cx.listener(|w, paths: &ExternalPaths, window, cx| {
-                    cx.stop_propagation();
-                    w.sidebar_drop = None;
-                    w.open_paths(paths.paths(), window, cx);
-                }))
-                .child(self.section(2, crate::settings::tr("本机文件", "Files on this computer"), cx));
-            if !self.folded[2] {
-                for (e, depth) in local {
-                    section = section.child(self.doc_row(e, "local", depth, cx));
-                }
-            }
-            list = list.child(div().h(px(GROUP_GAP - SECTION_TOP))).child(section);
-        }
-
         // The footer holds one row: 设置 (存储管理 and 回收站 live in 设置).
         // The 批量操作 toolbar: ghost icon buttons.
         let footer_btn = |id: &'static str, name: &'static str, tip: &'static str, enabled: bool, on: bool| {
@@ -420,7 +604,8 @@ impl Workspace {
         let some = self.batch.as_ref().is_some_and(|b| !b.is_empty());
         let copy = some && self.batch_can_copy();
         // 设置; in 设置 the same row reads 返回 (`settings.rs`), so one spot toggles.
-        let settings_footer = self.batch.is_none().then(|| {
+        let separate_account = !crate::FEI_NOTES && (crate::cloud::web_client() || crate::cloud::sync_first());
+        let settings_footer = (self.batch.is_none() && !separate_account).then(|| {
             let row = footer_row("ft-settings", "settings-gear", crate::settings::tr("设置", "Settings"))
                 .on_click(cx.listener(|w, _, window, cx| w.open_global_settings(window, cx)));
             #[cfg(all(target_family = "wasm", feature = "web-sync"))]
@@ -433,6 +618,9 @@ impl Workspace {
             .flex()
             .flex_col()
             .children(settings_footer)
+            .when(self.batch.is_none() && separate_account, |d| {
+                d.child(footer_slot(self.account_row(cx))).children(self.account_menu(cx))
+            })
             // 批量操作 toolbar: 创建副本 | 移动到 | 删除, minus the cloud ones.
             .when(self.batch.is_some(), |d| {
                 d.child(
@@ -466,7 +654,7 @@ impl Workspace {
             .child(fixed)
             .child(self.sidebar_drop_zone(div().id("doc-list").flex_1().min_h_0().overflow_y_scroll()
                 .track_scroll(&self.list_scroll).child(list).child(crate::design::scroll::bar("doc-list", &self.list_scroll, 0.)), cx))
-            .children(crate::changelog::card(cx.listener(|_, _, _, cx| cx.notify())))
+            .when(!self.drawer(window), |d| d.children(crate::changelog::card(cx.listener(|_, _, _, cx| cx.notify()))))
             .child(footer)
             .into_any_element()
     }
@@ -606,7 +794,7 @@ impl Workspace {
                 .child(div().id("section-library").flex_1().min_w_0().h(px(section_height() - SECTION_TOP - ROW_GAP)).pl(px(8.))
                     .flex().items_center().rounded(px(ROW_R)).cursor_pointer()
                     .relative().children(crate::devtools::row_probe(crate::settings::label(title.as_ref())))
-                    .hover(|s| s.bg(hover())).when(self.sidebar_drop_top(), |d| d.bg(selection_fill()))
+                    .hover(|s| s.bg(hover())).when(self.sidebar_drop.as_ref().is_some_and(|drop| drop.parent.is_none() && drop.slot.is_none()), |d| d.bg(selection_fill()))
                     .text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).font_weight(FontWeight::SEMIBOLD)
                     .text_color(section_color()).child(crate::settings::label(title.as_ref()))
                     .on_click(cx.listener(|w,_,window,cx| w.personal_action(window,cx,|w,window,cx| {
@@ -632,8 +820,8 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .rounded(px(6.))
-                .cursor_pointer()
-                .hover(|s| s.bg(hover()))
+                .cursor_control()
+                .hover(|s| s.bg(Theme::sidebar_hover()))
                 .tip(if folded { crate::settings::text("点击展开") } else { crate::settings::text("点击折叠") }, None)
                 .child(div().pr(px(4.)).text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).font_weight(FontWeight::SEMIBOLD).text_color(section_color()).child(crate::settings::label(title)))
                 .child(
@@ -741,6 +929,12 @@ impl Workspace {
 
     /// Check or uncheck a 我的文档 row (entering 批量操作 if needed); false
     /// when the 50-page limit blocks it.
+    pub(crate) fn in_batch_scope(&self, id: &str) -> bool {
+        if crate::shared_store::top_of_row(id).is_some() { return false; }
+        if self.batch.is_none() { return true; }
+        self.batch_top.as_ref().is_none_or(|k| self.entries.iter().any(|e| e.id == id && &e.top == k))
+    }
+
     pub(crate) fn toggle_check(&mut self, id: &str, cx: &App) -> bool {
         if self.favorite_batch() && !self.sorted_favorites(cx).iter().any(|e| e.id == id) { return false; }
         if crate::shared_store::root_of_row(id).is_some() { return false; }
@@ -757,7 +951,7 @@ impl Workspace {
         true
     }
 
-    /// The checked docs, in list order.
+    /// The checked rows, in list order.
     fn checked(&self) -> Vec<String> {
         let Some(sel) = &self.batch else { return vec![] };
         self.entries.iter().filter(|e| sel.contains(&e.id) && self.web_batch_eligible(e)).map(|e| e.id.clone()).collect()
@@ -850,6 +1044,7 @@ impl Workspace {
         let id2 = e.id.clone();
         let stable_menu = cfg!(target_os = "macos") && e.meta.folder.is_some();
         let in_lib = key == "doc";
+        let key_is_pin = key == "pinned";
         let web_shared_tree = key == "web-shared";
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]
         let web_tree_gesture = in_lib && self.batch.is_none()
@@ -873,6 +1068,10 @@ impl Workspace {
                         cx.notify();
                         return;
                     }
+                    if key_is_pin && !crate::FEI_NOTES && !w.store.is_session() && !w.is_shared() {
+                        w.arm_pin_drag(&id, ev.position, cx);
+                        return;
+                    }
                     if !in_lib || crate::WEB_LIBRARY && (!web_tree_gesture || ev.modifiers.shift) {
                         w.row_menu = None; cx.notify(); return;
                     }
@@ -890,6 +1089,7 @@ impl Workspace {
                         });
                     } else {
                         // The projected personal rows can be pressed while a shared editor stays open.
+                        w.folder_drag.tab_press = !w.is_shared() && ev.modifiers.secondary(cx);
                         w.arm_folder_drag(&id, ev.position, cx);
                     }
                 }),
@@ -918,13 +1118,7 @@ impl Workspace {
                 let id=item.clone();
                 w.personal_action(window,cx,move|w,window,cx|{ w.navigate_home(window,cx); if w.view==View::Home {w.home.tab=crate::home::HomeTab::Starred;w.home_click(&id,window,cx);} });
             })) })
-            .when(key == "pinned" && !crate::web_shared_route(&e.id), |d| { let id = e.id.clone(); d.on_click(cx.listener(move |w, _, window, cx| { w.sidebar_focused = true; w.open_personal_sidebar_item(&id, SidebarSection::Pinned, window, cx); })) })
-            // A 本机文件 row opens on click, and can be carried up into the tree to import it.
-            .when(key == "local", |d| {
-                let (open, drag) = (e.id.clone(), crate::sidebar_drop::LocalRowDrag { id: e.id.clone(), title: crate::settings::display_title(&e.title), folder: e.meta.folder.is_some() });
-                d.on_click(cx.listener(move |w, _, window, cx| { w.sidebar_focused = true; w.open_personal_sidebar_item(&open, SidebarSection::Local, window, cx); }))
-                    .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
-            })
+            .when(key == "pinned" && !crate::web_shared_route(&e.id) && (crate::FEI_NOTES || self.store.is_session() || self.is_shared()), |d| { let id = e.id.clone(); d.on_click(cx.listener(move |w, _, window, cx| { w.sidebar_focused = true; w.open_personal_sidebar_item(&id, SidebarSection::Pinned, window, cx); })) })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |w, ev: &MouseDownEvent, window, cx| {
@@ -1181,7 +1375,19 @@ impl Workspace {
         let menu_open = self.row_menu.as_ref().is_some_and(|m| m.id == personal_menu.as_deref().unwrap_or(&e.id) && !m.batch && m.from.as_deref().is_some_and(|f| f.starts_with("sidebar:")))
             || self.create_menu.as_ref().is_some_and(|(item, _)| target.as_ref() == Some(item));
         let give = if float { row_action_reserve(folder) * if menu_open { 1. } else { self.folder_drag.reveal(&e.id) } } else { 0. };
-        let title = div().flex_1().min_w_0().flex().mr(px(give)).child(self.sidebar_title(e, section, selected, drop_target, cx));
+        let mut title = div().id("sidebar-row-title").flex_1().min_w_0().flex().items_center().mr(px(give))
+            .child(self.sidebar_title(e, section, selected, drop_target, cx));
+        if !crate::FEI_NOTES && let Some(top) = crate::shared_store::top_of_row(&e.id) {
+            use fdl_core::remote::cloud::status::{Phase, SyncState};
+            let state = crate::cloud::Cloud::folder(top, cx);
+            let hint = state.and_then(crate::cloud::ui::sidebar::tip);
+            let downloading = state.is_some_and(|f| matches!(f.state, SyncState::Syncing { phase: Phase::FirstDownload, .. }));
+            title = title.when_some(hint, |d, hint| d.tip(&hint, None))
+                .when(downloading, |d| d.opacity(0.35 + 0.5 * crate::cloud::ui::mobile::shimmer(0.))
+                    .child(canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame()).absolute().size_0()))
+                .children(self.cloud_mark(top, cx))
+                .children(crate::feishu::ui::sidebar_mark(top, cx));
+        }
         // 批量操作: 我的文档 rows get a checkbox and lose "…"; checked rows are tinted.
         let batch = self.batch.as_ref().filter(|_| {
             if self.favorite_batch() { key == "favorite-link" && self.web_batch_eligible(e) } else { (key == "doc" && !self.shared_batch() || key == "web-shared") && self.web_batch_eligible(e) }
@@ -1205,6 +1411,10 @@ impl Workspace {
             .w_full()
             .relative()
             .children(crate::devtools::row_probe(display_title(&e.title)))
+            .when(tree_row && self.tree_lit.as_deref() == Some(e.id.as_str()), |d| d.child(crate::design::focus::ring(ROW_R)))
+            .when(crate::design::touch() && !crate::FEI_NOTES && tree_row && batch.is_none() && !renaming, |d| {
+                d.child(self.sidebar_row_hold(&e.id, cx)).child(self.drawer_row_swipe(&e.id, cx))
+            })
             .flex()
             .items_center()
             // In 我的文档 the selection pill and the hover wash are drawn under the row (`sidebar_drag.rs`).
@@ -1311,7 +1521,6 @@ impl Workspace {
         }
         if let Some(key) = crate::shared_store::root_of_row(&m.id).map(str::to_string) { return self.top_row_menu(&key, m, cx); }
         if !m.batch && self.entries.iter().any(|e| e.id == m.id && e.meta.folder.is_some() && e.note.is_none()) { return self.folder_row_menu(m, cx); }
-        if !m.batch && self.entries.iter().any(|e| e.id == m.id && e.meta.local()) { return self.local_row_menu(m, cx); }
         // A document with children (a folder with a 正文, #357): the document's menu, its
         // file for what concerns the page, the folder for 移动到, 重命名 and 删除.
         let personal_entry = if personal_sidebar {
@@ -1340,7 +1549,6 @@ impl Workspace {
         }
         if !m.batch && self.entries.iter().chain(self.folder_drag.personal_rows.iter().flatten())
             .any(|e| e.id == m.id && e.meta.folder.is_some()) { return self.folder_row_menu(m, cx); }
-        if !m.batch && self.entries.iter().any(|e| e.id == m.id && e.meta.local()) { return self.local_row_menu(m, cx); }
         let Some(entry) = personal_entry.or_else(|| self.entries.iter().find(|e| e.id == m.id)) else { return vec![] };
         let (pinned, starred) = (entry.meta.pinned, entry.meta.starred > 0);
         // A standalone data table exports CSV from its table view, not as a document.
@@ -1358,6 +1566,7 @@ impl Workspace {
                     w.row_menu = None;
                     cx.notify();
                 }))
+                .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.row_menu = None; cx.notify(); }))
                 .child(MenuLabel::new(crate::localized_format!("已选 {n} 项", "Selected: {n}")))
                 .child(item("bm-copy", "copy", crate::settings::text("创建副本")).on_click(cx.listener(|w, _, _, cx| w.batch_copy(cx))))
                 .when(self.batch_can_move(cx), |d| d.child(item("bm-move", "folder-input", crate::settings::text("移动到")).on_click(cx.listener(|w, _, window, cx| w.batch_move(window, cx)))))
@@ -1388,9 +1597,13 @@ impl Workspace {
         let link_row = false;
         // Keep the rendered width available for the long-translation regression (#225).
         let menu_w_record = self.row_menu_w.clone();
+        let tab_id = doc.clone();
+        let side_id = doc.clone();
+        let can_open_pane = !personal_sidebar && !self.is_shared() && self.tabs_on();
         let menu = Popover::new("row-menu").menu().min_w(px(menu::width_for_font(ROW_MENU_W)))
             .child(canvas(move |b, _, _| menu_w_record.set(Some(f32::from(b.size.width))), |_, _, _, _| {}).absolute().left_0().right_0().top(relative(0.5)).h_0())
             .on_mouse_down_out(cx.listener(Self::dismiss_row_menu))
+            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.row_menu = None; cx.notify(); }))
             .when(child, |d| d.child(
                 item("rm-child", "plus", crate::settings::tr("新建子文档", "New child page"))
                     .on_hover(cx.listener(Self::close_row_download))
@@ -1399,14 +1612,24 @@ impl Workspace {
                         w.row_document_action(personal_sidebar, window, cx, move |w, window, cx| { w.row_menu = None; w.new_child(&id, window, cx); });
                     })),
             ))
+            .when(can_open_pane, |d| d
+                .child(item("rm-tab", "plus", crate::settings::tr("在新标签页中打开", "Open in New Tab"))
+                    .on_hover(cx.listener(Self::close_row_download))
+                    .on_click(cx.listener(move |w, _, window, cx| {
+                        w.row_menu = None;
+                        w.open_in_new_tab(&tab_id, true, window, cx);
+                    })))
+                .child(item("rm-side", "page-width", crate::settings::tr("在右侧打开", "Open to the Side"))
+                    .on_hover(cx.listener(Self::close_row_download))
+                    .on_click(cx.listener(move |w, _, window, cx| {
+                        w.row_menu = None;
+                        w.open_to_side(&side_id, window, cx);
+                    }))))
             .when(!crate::WEB_LIBRARY, |d| d.child(
                 item("rm-window", "copy", crate::settings::text("在新窗口中打开"))
                     .on_hover(cx.listener(Self::close_row_download))
-                    .on_click(cx.listener(move |w, _, _, cx| {
-                        w.row_menu = None;
-                        let id = new_window.clone();
-                        cx.defer(move |cx| crate::quick_note::open_document(Some(id), cx));
-                        cx.notify();
+                    .on_click(cx.listener(move |w, _, window, cx| {
+                        w.open_in_new_window(new_window.clone(), window, cx);
                     })),
             ))
             .children({
@@ -1440,7 +1663,11 @@ impl Workspace {
                         w.row_document_action(personal_sidebar, window, cx, move |w, window, cx| w.open_move(vec![id], window, cx));
                     })),
             )
-            .when(has_file, |d| d.child(
+            .children((!crate::FEI_NOTES && !self.store.is_session()).then(|| {
+                crate::copy_path::items(&m.id, true, cx).into_iter()
+                    .map(|item| item.on_hover(cx.listener(Self::close_row_download))).collect::<Vec<_>>()
+            }).into_iter().flatten())
+            .when(crate::FEI_NOTES && has_file, |d| d.child(
                 item("rm-path", "copy", crate::settings::text("复制文件地址"))
                     .on_hover(cx.listener(Self::close_row_download))
                     .on_click(cx.listener(move |w, _, _, cx| {
@@ -1932,7 +2159,7 @@ impl Workspace {
         #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
         {
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
-            let entries = if self.is_shared() { cx.global::<crate::shared_store::SharedStore>().clone().list() } else { self.entries.to_vec() };
+            let entries = if self.is_shared() { cx.global::<crate::shared_store::SharedStore>().clone().list().to_vec() } else { self.entries.to_vec() };
             #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")))]
             let entries = self.entries.to_vec();
             #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
@@ -2075,5 +2302,34 @@ impl Workspace {
             .child(Self::section_trigger(if shared { "shared-batch-exit" } else { "batch-exit" }, "x").ml(px(8.)).tip(crate::settings::text("退出批量操作"), None)
                 .on_click(cx.listener(|w, _, _, cx| { w.batch = None; w.row_menu = None; cx.notify(); })));
         row.when(!crate::WEB_LIBRARY || !shared, |d| d.when(!self.favorite_batch(), |d| d.child(self.section_add_button(shared, cx))))
+    }
+}
+
+/// The drawer closes once another document or page opens from it. `from`:
+/// what was shown when it opened (`None` while it is closed). True: it stays.
+pub(crate) fn drawer_stays<K: Clone + PartialEq>(from: &mut Option<K>, open: bool, current: &K) -> bool {
+    if !open { *from = None; return false }
+    let stays = from.get_or_insert_with(|| current.clone()) == current;
+    if !stays { *from = None; }
+    stays
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drawer_stays;
+
+    #[test]
+    fn the_drawer_closes_once_another_document_opens() {
+        let (a, b) = (Some("a".to_string()), Some("b".to_string()));
+        let mut from = None;
+        assert!(!drawer_stays(&mut from, false, &a) && from.is_none());
+        // Opened over a: stays while a is open, also after a frame or two.
+        assert!(drawer_stays(&mut from, true, &a) && drawer_stays(&mut from, true, &a));
+        // b chosen in it: closes, and forgets a.
+        assert!(!drawer_stays(&mut from, true, &b) && from.is_none());
+        // Opened again over b, or with nothing open, then a document chosen.
+        assert!(drawer_stays(&mut from, true, &b));
+        assert!(!drawer_stays(&mut from, false, &b) && from.is_none());
+        assert!(drawer_stays(&mut from, true, &None) && !drawer_stays(&mut from, true, &a));
     }
 }

@@ -119,7 +119,7 @@ fn open_editor(cx: &mut App) -> anyhow::Result<()> {
             }
             if xml.contains("@qa-linked-reading-list@") {
                 let title = "QA reference source · Reading list";
-                let source = match store.list().into_iter().find(|entry| entry.title == title) {
+                let source = match store.list().iter().cloned().find(|entry| entry.title == title) {
                     Some(entry) => entry.id,
                     None => store.create_table_in(title, &crate::table::document::reading_list()?, None)?,
                 };
@@ -133,7 +133,7 @@ fn open_editor(cx: &mut App) -> anyhow::Result<()> {
     if std::env::var_os("FEI_MOBILE_QA_FIXTURES").is_some() {
         let mut target=None;
         for title in ["QA49 Linked target","QA49 Linked middle","QA49 Linked source"] {
-            let existing=store.list().into_iter().find(|e|e.title==title);
+            let existing=store.list().iter().cloned().find(|e|e.title==title);
             let id=if let Some(entry)=existing { entry.id } else {
                 let body=target.as_ref().map(|id|format!("<cite type=\"doc\" doc-id=\"{id}\">Open next document</cite>")).unwrap_or_else(||"Synthetic target content.".into());
                 store.create_from(&crate::docxml::parse(&format!("<title>{title}</title><p>{body}</p><p>Return to the previous document.</p>"))?)?
@@ -155,7 +155,7 @@ fn open_editor(cx: &mut App) -> anyhow::Result<()> {
         store.create_from(&crate::docxml::parse(xml)?)?;
     }
     #[cfg(feature = "mobile-qa")]
-    let preview_document = preview.as_ref().and_then(|(_,title)| store.list().into_iter().find(|entry| &entry.title == title)).map(|entry|entry.id);
+    let preview_document = preview.as_ref().and_then(|(_,title)| store.list().iter().cloned().find(|entry| &entry.title == title)).map(|entry|entry.id);
     cx.set_global(store);
     #[cfg(feature = "cloudkit-sync")]
     crate::ipad_session::start(crate::ipad_session::base_path()?,cx)?;
@@ -167,7 +167,7 @@ fn open_editor(cx: &mut App) -> anyhow::Result<()> {
             let target = None;
             let mut workspace = crate::app::Workspace::build_window_with_recent(false, target.clone(), None, false, window, cx);
             #[cfg(feature = "cloudkit-sync")]
-            if target.is_none() && !crate::settings::prefs().start_home { workspace.restore_library_location(window,cx); }
+            if target.is_none() && !crate::settings::prefs().start_folder { workspace.restore_library_location(window,cx); }
             workspace.search.update(cx, |field, _| { field.size = 17.; field.line_height = 24.; });
             #[cfg(feature = "mobile-qa")]
             if let Some((thread, title)) = preview
@@ -514,7 +514,7 @@ fn publish_navigation_state(workspace: &crate::app::Workspace, cx: &App, force: 
     if workspace.view == View::Trash {
         routes.push(NavigationRoute { key: "trash".into(), title: tr("回收站", "Trash").into() });
     }
-    let kind = match body_view { _ if opening.is_some() => "shared-opening", View::Doc => "note", View::Settings => "settings", View::Folder => "folder", View::Trash => "trash", View::Home | View::Shared => "notes" };
+    let kind = match body_view { _ if opening.is_some() => "shared-opening", View::Doc => "note", View::Settings => "settings", View::Folder => "folder", View::Trash => "trash", View::Home | View::Default | View::Shared => "notes" };
     let local_history = workspace.native_history(cx);
     let kind = if local_history.as_ref().is_some_and(|history| history.previewing) { "history-preview" } else { kind };
     let title = if let Some(history) = local_history.as_ref().filter(|history| history.previewing) {
@@ -809,7 +809,7 @@ pub extern "C" fn fei_ios_document_scroll_at(x: f32, y: f32) -> bool {
     APPLICATION.with(|slot| {
         slot.borrow().as_ref().is_some_and(|app| app.update(|cx| {
             cx.windows().into_iter().any(|handle| {
-                handle.update(cx, |_, window, _| crate::editor::touch::document_scroll_at(point(px(x), px(y)), window))
+                handle.update(cx, |_, window, _| crate::editor::touch_native::document_scroll_at(point(px(x), px(y)), window))
                     .unwrap_or(false)
             })
         }))

@@ -57,6 +57,21 @@ pub(crate) struct OpenNote {
     _sub: Subscription,
 }
 
+thread_local! {
+    /// Every 记录详情's note, by id: one document with the windows showing it as a page
+    /// (`Workspace::document_peers`, `mirror_note`) and with each other (#488).
+    static OPEN: std::cell::RefCell<Vec<(String, WeakEntity<Editor>)>> = Default::default();
+}
+
+/// The 记录详情 editors showing note `id`, but `but`.
+pub(crate) fn editors(id: &str, but: Option<&Entity<Editor>>) -> Vec<Entity<Editor>> {
+    OPEN.with(|o| {
+        let mut o = o.borrow_mut();
+        o.retain(|(_, e)| e.upgrade().is_some());
+        o.iter().filter(|(i, _)| i == id).filter_map(|(_, e)| e.upgrade()).filter(|e| Some(e) != but).collect()
+    })
+}
+
 /// Records or fields about to go, whose notes are asked about first.
 pub(crate) struct Ask {
     records: Vec<RecId>,
@@ -217,24 +232,33 @@ pub(crate) fn typing(v: &TableView, window: &Window, cx: &App) -> bool {
     v.notes.open.as_ref().is_some_and(|o| o.editor.read(cx).focus.contains_focused(window, cx))
 }
 
-/// A 笔记 cell was opened (a click on the selected cell, a double click, Enter, its row in 记录详情):
-/// its note shows in 记录详情, made first if the cell is empty.
+/// A 笔记 cell was opened (a click on the selected cell, a double click, F2, its row in 记录详情):
+/// its note shows in 记录详情. An empty one opens the picker instead, 新建笔记 its first row (as
+/// 飞书's 关联文档 cell does): nothing is made until that is picked, so a stray double click leaves no file.
 pub(crate) fn open_cell(v: &mut TableView, cell: CellId, at: Point<Pixels>, window: &mut Window, cx: &mut Context<TableView>) {
     refresh(v, cx);
-    // a table that got its 笔记 column before tables had folders moves into one now
-    let Some(h) = ensure_folder(v, cx) else { return };
-    let got = v.state.read(cx).doc.base.table(v.table).and_then(|t| Some((t.record(cell.0)?.get(cell.1).clone(), t.title(t.record(cell.0)?))));
-    let Some((val, title)) = got else { return };
-    let id = match &val {
-        Value::Text(href) => info(v, href).map(|n| n.id.clone()),
-        _ => make(v, &h, cell, &title, cx),
-    };
+    if v.notes.place.is_none() { return }
+    let Some(val) = v.state.read(cx).doc.base.table(v.table).and_then(|t| Some(t.record(cell.0)?.get(cell.1).clone())) else { return };
+    let Value::Text(href) = &val else { return open_pick(v, cell, at, true, window, cx) };
+    let id = info(v, href).map(|n| n.id.clone());
     record::open(v, cell.0, window, cx);
     match id {
         Some(id) => show(v, cell, &id, window, cx),
         // 找不到笔记: point the cell at another
-        None => { close(v, cx); open_pick(v, cell, at, window, cx); }
+        None => { close(v, cx); open_pick(v, cell, at, false, window, cx); }
     }
+}
+
+/// 新建笔记 picked for an empty cell: a note titled as its record, opened in 记录详情. Only a new
+/// note needs the notes folder: a cell pointing at a document elsewhere makes none.
+fn create(v: &mut TableView, cell: CellId, window: &mut Window, cx: &mut Context<TableView>) {
+    v.close_popup(window, cx);
+    let got = v.state.read(cx).doc.base.table(v.table).and_then(|t| { let r = t.record(cell.0)?; matches!(r.get(cell.1), Value::Empty).then(|| t.title(r)) });
+    let Some(title) = got else { return };
+    let Some(h) = ensure_folder(v, cx) else { return };
+    let Some(id) = make(v, &h, cell, &title, cx) else { return };
+    record::open(v, cell.0, window, cx);
+    show(v, cell, &id, window, cx);
 }
 
 /// A new note beside the table, titled as the record is, for an empty cell. Undo empties the cell
@@ -269,7 +293,9 @@ fn show(v: &mut TableView, cell: CellId, id: &str, window: &mut Window, cx: &mut
     if v.notes.open.as_ref().is_some_and(|o| o.cell == cell && o.id == id) { return; }
     close(v, cx);
     let Some(store) = store(cx) else { return };
-    let doc = match store.load_for_edit(id, false) {
+    // Open elsewhere already (a window's page, another 记录详情): its live state, its save baseline (#488).
+    let peer = crate::app::Workspace::showing(id, cx).into_iter().map(|(_, e)| e).chain(editors(id, None)).next();
+    let doc = match store.load_for_edit(id, peer.is_some()) {
         Ok(d) => d,
         Err(e) => { log::error!("笔记打不开 {id}: {e:#}"); return; }
     };
@@ -281,6 +307,8 @@ fn show(v: &mut TableView, cell: CellId, id: &str, window: &mut Window, cx: &mut
         e.cat_pinned = false;
         e
     });
+    if let Some(p) = peer { let core = p.read(cx).core.clone(); editor.update(cx, |e, cx| e.receive_document(&core, cx)); }
+    OPEN.with(|o| o.borrow_mut().push((id.to_string(), editor.downgrade())));
     let sub = cx.subscribe_in(&editor, window, |v, _, ev: &EditorEvent, _, cx| match ev {
         EditorEvent::Changed => changed(v, cx),
         EditorEvent::Save => save(v, cx),
@@ -295,6 +323,10 @@ fn show(v: &mut TableView, cell: CellId, id: &str, window: &mut Window, cx: &mut
 fn changed(v: &mut TableView, cx: &mut Context<TableView>) {
     let Some(o) = v.notes.open.as_mut() else { return };
     o.dirty = true;
+    // The windows and other 记录详情 showing it follow at once.
+    let (id, core) = (o.id.clone(), o.editor.read(cx).core.clone());
+    crate::app::Workspace::mirror_note(&id, &core, cx);
+    for e in editors(&id, Some(&o.editor)) { e.update(cx, |e, cx| e.receive_document(&core, cx)); }
     o.save = Some(cx.spawn(async move |this, cx| {
         cx.background_executor().timer(Duration::from_millis(800)).await;
         let _ = this.update(cx, save);
@@ -313,6 +345,8 @@ pub(crate) fn save(v: &mut TableView, cx: &mut Context<TableView>) {
     match store.with(Some(&id), |s| s.save_editor(&id, &doc)) {
         Ok(meta) => {
             if let Some(o) = v.notes.open.as_mut() { o.dirty = false; }
+            // changed outside since it was read: the save merged the two, the editor takes the merge
+            if let Ok(Some(m)) = store.with(Some(&id), |s| Ok(s.take_outside_merge(&id))) { editor.update(cx, |e, cx| e.receive_external(&m.doc, cx)); }
             editor.update(cx, |e, _| e.modified = meta.modified);
             // the cell follows the file; the index is put right at once so the cell never reads 找不到笔记 in between
             if let Some(h) = v.notes.place.clone() {
@@ -338,7 +372,9 @@ pub(crate) fn save(v: &mut TableView, cx: &mut Context<TableView>) {
 pub(crate) fn close(v: &mut TableView, cx: &mut Context<TableView>) {
     save(v, cx);
     if let Some(o) = v.notes.open.take() {
-        if let Some(store) = store(cx) { store.forget_loaded(&o.id); }
+        // The baseline stays while a window or another 记录详情 shows it.
+        let shown = !crate::app::Workspace::showing(&o.id, cx).is_empty() || !editors(&o.id, Some(&o.editor)).is_empty();
+        if !shown && let Some(store) = store(cx) { store.forget_loaded(&o.id); }
         cx.notify();
     }
 }
@@ -351,42 +387,81 @@ fn open_full(v: &mut TableView, id: String, cx: &mut Context<TableView>) {
 
 // ---- 指向已有笔记 ----
 
-pub(crate) fn open_pick(v: &mut TableView, cell: CellId, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<TableView>) {
+pub(crate) fn open_pick(v: &mut TableView, cell: CellId, pos: Point<Pixels>, new: bool, window: &mut Window, cx: &mut Context<TableView>) {
+    if !allowed(v, cx) { return; }
     refresh(v, cx);
     v.aux.update(cx, |t, cx| { t.size = text_sm(); t.line_height = 20.; t.set_placeholder(label("搜索笔记"), cx); t.set_text("", cx); });
-    window.focus(&v.aux.focus_handle(cx), cx);
+    crate::gpui_compat::focus(window, &v.aux.focus_handle(cx), cx);
     v.rename = None;
-    v.open_popup(pos, Popup::NotePick { rec: cell.0, field: cell.1 }, cx);
+    v.open_popup(pos, Popup::NotePick { rec: cell.0, field: cell.1, new }, cx);
 }
 
-/// The library's documents, narrowed by what is typed; a click points the cell at one.
-pub(crate) fn pick_popup(v: &TableView, rec: RecId, fid: FieldId, cx: &Context<TableView>) -> AnyElement {
-    let query = v.aux.read(cx).query().trim().to_lowercase();
-    let mut notes: Vec<(&String, &NoteInfo)> = v.notes.index.iter().filter(|(_, n)| query.is_empty() || n.title.to_lowercase().contains(&query) || fdl_core::spell::matches(&n.title, &query)).collect();
+/// A row of the picker: 新建笔记, or a note by its path from the library's top.
+#[derive(Clone, PartialEq, Debug)]
+enum Choice { New, Note(String) }
+
+/// The picker's rows for what is typed: 新建笔记 first when an empty cell opened it (`new`), then the
+/// notes whose titles have it, by title.
+fn choices(index: &HashMap<String, NoteInfo>, query: &str, new: bool) -> Vec<Choice> {
+    let query = query.trim().to_lowercase();
+    let mut notes: Vec<(&String, &NoteInfo)> = index.iter().filter(|(_, n)| query.is_empty() || (n.title.to_lowercase().contains(&query) || fdl_core::spell::matches(&n.title, &query))).collect();
     notes.sort_by(|a, b| field::text_cmp(&a.1.title, &b.1.title).then(a.0.cmp(b.0)));
+    new.then_some(Choice::New).into_iter().chain(notes.into_iter().take(200).map(|(rel, _)| Choice::Note(rel.clone()))).collect()
+}
+
+/// The row Enter takes (marked in the list): with something typed, the first note found; with nothing
+/// typed, 新建笔记 when it is there (Enter twice on an empty cell makes one; Esc or a click away, nothing).
+fn first<'a>(rows: &'a [Choice], query: &str) -> Option<&'a Choice> {
+    let typed = !query.trim().is_empty();
+    rows.iter().find(|c| typed == matches!(c, Choice::Note(_)))
+}
+
+fn take(v: &mut TableView, cell: CellId, c: Choice, window: &mut Window, cx: &mut Context<TableView>) {
+    if !allowed(v, cx) { return; }
+    let rel = match c { Choice::New => return create(v, cell, window, cx), Choice::Note(rel) => rel };
+    let (Some(h), Some(id)) = (v.notes.place.clone(), v.notes.index.get(&rel).map(|n| n.id.clone())) else { return };
+    let tid = v.table;
+    v.edit(cx, |d| d.set_cells(tid, vec![(cell.0, cell.1, Value::Text(field::note_href(&h.rel, &rel)))]));
+    v.notes.ids.insert(cell, id.clone());
+    v.close_popup(window, cx);
+    if v.expanded == Some(cell.0) { show(v, cell, &id, window, cx); }
+}
+
+/// Enter in the picker's search box.
+pub(crate) fn pick_first(v: &mut TableView, cell: CellId, new: bool, window: &mut Window, cx: &mut Context<TableView>) {
+    let query = v.aux.read(cx).query().into_owned();
+    let rows = choices(&v.notes.index, &query, new);
+    if let Some(c) = first(&rows, &query).cloned() { take(v, cell, c, window, cx); }
+}
+
+/// The library's documents, narrowed by what is typed; a click points the cell at one. Opened from an
+/// empty cell, 新建笔记 heads the list.
+pub(crate) fn pick_popup(v: &TableView, rec: RecId, fid: FieldId, new: bool, cx: &Context<TableView>) -> AnyElement {
+    let query = v.aux.read(cx).query().into_owned();
+    let rows = choices(&v.notes.index, &query, new);
+    let hit = first(&rows, &query).cloned();
     let mut list = crate::design::scroll::make_room(div().id("tb-note-list").max_h(px(320.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-note-list")).flex().flex_col(), "tb-note-list", crate::design::menu::PAD);
-    let none = notes.is_empty();
-    for (i, (rel, n)) in notes.into_iter().take(200).enumerate() {
-        let (rel, id) = (rel.clone(), n.id.clone());
-        // which folder it is in, for notes of one name
-        let place = rel.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
-        list = list.child(list_row(("tb-note", i))
-            .child(icon("doc", 14., Theme::icon()))
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title_of(n))))
-            .when(!place.is_empty(), |d| d.child(div().flex_none().max_w(px(120.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(Theme::text_placeholder()).child(ui_text(place.clone()))))
-            .on_click(cx.listener(move |v, _, window, cx| {
-                let Some(h) = v.notes.place.clone() else { return };
-                let tid = v.table;
-                v.edit(cx, |d| d.set_cells(tid, vec![(rec, fid, Value::Text(field::note_href(&h.rel, &rel)))]));
-                v.notes.ids.insert((rec, fid), id.clone());
-                v.close_popup(window, cx);
-                if v.expanded == Some(rec) { show(v, (rec, fid), &id, window, cx); }
-            })));
+    let none = !rows.iter().any(|c| matches!(c, Choice::Note(_)));
+    for (i, c) in rows.into_iter().enumerate() {
+        let on = hit.as_ref() == Some(&c);
+        let row = match &c {
+            Choice::New => list_row("tb-note-new").icon("plus").label(label("新建笔记")),
+            Choice::Note(rel) => {
+                let Some(n) = v.notes.index.get(rel) else { continue };
+                // which folder it is in, for notes of one name
+                let place = rel.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
+                list_row(("tb-note", i))
+                    .child(icon("doc", 14., Theme::icon()))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title_of(n))))
+                    .when(!place.is_empty(), |d| d.child(div().flex_none().max_w(px(120.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(Theme::text_placeholder()).child(ui_text(place.clone()))))
+            }
+        };
+        list = list.child(row.selected(on).on_click(cx.listener(move |v, _, window, cx| take(v, (rec, fid), c.clone(), window, cx))));
     }
     if none { list = list.child(div().px(px(12.)).py(px(10.)).text_color(Theme::text_placeholder()).child(label("没有笔记"))); }
     crate::design::Popover::new("tb-note-pick").occlude().w(px(320.)).py(px(6.))
         .on_mouse_down_out(cx.listener(|v, _, window, cx| v.close_popup(window, cx)))
-        .child(div().px(px(12.)).pb(px(6.)).text_size(px(12.)).text_color(Theme::text_caption()).child(label("指向已有笔记")))
+        .when(!new, |d| d.child(div().px(px(12.)).pb(px(6.)).text_size(px(12.)).text_color(Theme::text_caption()).child(label("指向已有笔记"))))
         .child(div().px(px(8.)).pb(px(6.)).child(input_box("tb-note-search").child(icon("search", 14., Theme::text_placeholder())).gap(px(6.)).child(div().flex_1().child(v.aux.clone()))))
         .child(list.child(crate::design::scroll::bar("tb-note-list", &crate::design::scroll::handle("tb-note-list"), 0.)))
         .into_any_element()
@@ -453,14 +528,14 @@ pub(crate) fn pane(v: &TableView, rec: RecId, cx: &Context<TableView>) -> Option
     let sep = || div().mx(px(3.)).flex_none().child(icon("chevron-right", 12., Theme::icon()));
     let crumbs = div().h(px(20.)).min_w_0().overflow_hidden().flex().items_center().text_size(px(13.)).line_height(px(20.))
         .child(div().id("tb-note-crumb").flex_none().max_w(px(200.)).px(px(4.)).rounded(px(4.)).overflow_hidden().whitespace_nowrap().text_ellipsis()
-            .text_color(Theme::text_caption()).cursor_pointer().hover(|s| s.text_color(crate::theme::Theme::primary_500())).child(ui_text(table))
+            .text_color(Theme::text_caption()).cursor_control().hover(|s| s.text_color(crate::theme::Theme::primary_500())).child(ui_text(table))
             .on_click(cx.listener(|v, _, window, cx| record::close(v, window, cx))))
         .child(sep())
         .child(div().min_w_0().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title)));
     let actions = div().flex_none().h(px(crate::app::HEADER_ACTIONS_H)).flex().items_center().gap(px(4.))
         .child(seg("tb-note-point", "link").tip(&label("指向已有笔记"), None).on_click(cx.listener(move |v, ev: &ClickEvent, window, cx| {
             let p = ev.position();
-            open_pick(v, cell, point(p.x - px(280.), p.y + px(18.)), window, cx);
+            open_pick(v, cell, point(p.x - px(280.), p.y + px(18.)), false, window, cx);
         })))
         .child(seg("tb-note-full", "expand").tip(&label("整页打开"), None).on_click(cx.listener(move |v, _, _, cx| open_full(v, id.clone(), cx))))
         .child(seg("tb-rec-close", "x").tip(&label("关闭"), None).on_click(cx.listener(|v, _, window, cx| record::close(v, window, cx))));
@@ -502,12 +577,12 @@ pub(crate) fn remove_records(v: &mut TableView, ids: Vec<RecId>, window: &mut Wi
     cx.notify();
 }
 
-/// Delete fields; a 笔记 column's notes are asked about first.
-pub(crate) fn remove_fields(v: &mut TableView, ids: Vec<FieldId>, window: &mut Window, cx: &mut Context<TableView>) {
+/// Delete fields, asked first (as 飞书 and Notion do: the data in every record goes); a 笔记 column's
+/// notes are asked about in the same question.
+pub(crate) fn remove_fields(v: &mut TableView, ids: Vec<FieldId>, _: &mut Window, cx: &mut Context<TableView>) {
     if ids.is_empty() { return; }
     refresh(v, cx);
     let notes = owned(v, &[], &ids, cx);
-    if notes.is_empty() { return finish(v, vec![], ids, false, window, cx); }
     v.notes.ask = Some(Ask { records: vec![], fields: ids, notes });
     cx.notify();
 }
@@ -618,23 +693,38 @@ pub(crate) fn after_history(v: &mut TableView, before: HashSet<String>, cx: &mut
     }
 }
 
-/// 「同时删除笔记？」: the records or fields about to go have notes of the table's own.
+/// 「删除字段/列？」 with what goes (the field's data in so many records), and 「同时删除笔记？」 when the
+/// records or fields about to go have notes of the table's own.
 pub(crate) fn ask(v: &TableView, window: &mut Window, cx: &Context<TableView>) -> Option<AnyElement> {
     let a = v.notes.ask.as_ref()?;
-    let body = match &a.notes[..] {
+    let (n, k) = (v.state.read(cx).doc.base.table(v.table).map_or(0, |t| t.records.len()), a.fields.len());
+    let data = (k > 0 && n > 0).then(|| match (k, n) {
+        (1, 1) => crate::localized_format!("将删除该字段在 {n} 条记录中的数据。", "This deletes the field’s data in 1 record."),
+        (1, _) => crate::localized_format!("将删除该字段在 {n} 条记录中的数据。", "This deletes the field’s data in {n} records."),
+        (_, 1) => crate::localized_format!("将删除这 {k} 个字段在 {n} 条记录中的数据。", "This deletes the data of {k} fields in 1 record."),
+        _ => crate::localized_format!("将删除这 {k} 个字段在 {n} 条记录中的数据。", "This deletes the data of {k} fields in {n} records."),
+    });
+    let then = match &a.notes[..] {
+        [] => label("撤销可以恢复。"),
         [one] => crate::localized_format!("同时把笔记「{}」移进回收站？撤销可以恢复。", "Also move the note “{}” to the Trash? Undo brings it back.", one.1),
         many => crate::localized_format!("同时把这 {} 篇笔记移进回收站？撤销可以恢复。", "Also move these {} notes to the Trash? Undo brings them back.", many.len()),
     };
+    let gap = if matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw | crate::settings::Lang::Ja) { "" } else { " " };
+    let body = data.map_or(then.clone(), |d| format!("{d}{gap}{then}"));
     let (records, fields) = (a.records.clone(), a.fields.clone());
     let (r2, f2) = (records.clone(), fields.clone());
     let vp = window.viewport_size();
     let buttons = div().flex().items_center().justify_end().gap(px(8.))
         .child(crate::design::Button::outline("tb-note-ask-cancel").label(label("取消")).on_click(cx.listener(|v, _, _, cx| { v.notes.ask = None; cx.notify(); })))
-        .child(crate::design::Button::outline("tb-note-ask-keep").label(label("保留笔记")).on_click(cx.listener(move |v, _, window, cx| finish(v, r2.clone(), f2.clone(), false, window, cx))))
-        .child(crate::design::Button::destructive("tb-note-ask-all").label(label("一起删除")).on_click(cx.listener(move |v, _, window, cx| finish(v, records.clone(), fields.clone(), true, window, cx))));
+        // no notes: 删除 goes ahead; with notes, keep them or send them along
+        .child(if a.notes.is_empty() { crate::design::Button::destructive("tb-note-ask-del").label(label("删除")) } else { crate::design::Button::outline("tb-note-ask-keep").label(label("保留笔记")) }
+            .on_click(cx.listener(move |v, _, window, cx| finish(v, r2.clone(), f2.clone(), false, window, cx))))
+        .when(!a.notes.is_empty(), |d| d
+            .child(crate::design::Button::destructive("tb-note-ask-all").label(label("一起删除")).on_click(cx.listener(move |v, _, window, cx| finish(v, records.clone(), fields.clone(), true, window, cx)))));
     Some(deferred(anchored().position(point(px(0.), px(0.))).child(
         crate::design::scrim().id("tb-note-ask-scrim").occlude().relative().w(vp.width).h(vp.height)
-            .on_mouse_down(MouseButton::Left, cx.listener(|v, _, _, cx| { v.notes.ask = None; cx.notify(); }))
+            // an alert closes by its buttons and Esc only (Radix's AlertDialog): a press outside does nothing
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(crate::design::Dialog::alert("tb-note-ask").w(px(420.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .title(label(if a.fields.is_empty() { "删除记录" } else { "删除字段/列" }))
@@ -669,6 +759,31 @@ mod tests {
         assert_eq!(target(&n, cell, Some("书单/三体.xml")), None);
         n.gone.insert("a".into());
         assert_eq!(target(&n, cell, Some("书单/三体.xml")), Some(&"a".to_string()));
+    }
+
+    /// An empty cell opened: 新建笔记 heads the picker and Enter takes it only with nothing typed;
+    /// with a word typed, the first note whose title has it. 指向已有笔记 offers no 新建笔记.
+    #[core::prelude::v1::test]
+    fn the_picker_makes_nothing_unasked() {
+        let titled = |id: &str, t: &str| NoteInfo { id: id.into(), title: t.into(), empty: false };
+        let index = HashMap::from([("b.xml".to_string(), titled("b", "黑暗森林")), ("a.xml".to_string(), titled("a", "三体")), ("c/a.xml".to_string(), titled("c", "三体"))]);
+        let note = |rel: &str| Choice::Note(rel.into());
+        let rows = choices(&index, "", true);
+        assert_eq!(rows, vec![Choice::New, note("a.xml"), note("c/a.xml"), note("b.xml")]);
+        assert_eq!(first(&rows, ""), Some(&Choice::New));
+        assert_eq!(first(&rows, "  "), Some(&Choice::New));
+        let rows = choices(&index, "森林", true);
+        assert_eq!(rows, vec![Choice::New, note("b.xml")]);
+        assert_eq!(first(&rows, "森林"), Some(&note("b.xml")));
+        // nothing found: Enter makes nothing either
+        let rows = choices(&index, "球状闪电", true);
+        assert_eq!(rows, vec![Choice::New]);
+        assert_eq!(first(&rows, "球状闪电"), None);
+        // 指向已有笔记: no 新建笔记, and with nothing typed Enter takes no note either
+        let rows = choices(&index, "", false);
+        assert!(!rows.contains(&Choice::New) && rows.len() == 3);
+        assert_eq!(first(&rows, ""), None);
+        assert_eq!(first(&choices(&index, "三体", false), "三体"), Some(&note("a.xml")));
     }
 
     /// Only the step that takes the last cell off a note sends it away, only the one that gives it one brings it back.

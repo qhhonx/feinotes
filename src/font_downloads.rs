@@ -6,7 +6,8 @@
 //! it), a document font when the reader picks it.
 //!
 //! Each file is fetched with `curl`, as updates are (`update::curl_command`:
-//! HTTPS only, the system's proxy settings), from
+//! HTTPS only, the system's proxy settings; on iOS, which can't run curl, the
+//! system's NSURLSession on the same terms: `url_session`), from
 //! `https://download.quiet.md/fonts/<name>`, a name that carries the file's
 //! SHA-256, which the catalog (compiled in) holds in full: a file that
 //! differs is thrown away. tools/fonts/stage.py builds the files from their
@@ -167,10 +168,9 @@ pub fn fonts(id: &str) -> Option<Vec<&'static [u8]>> {
     Some(vec![f])
 }
 
-/// Check availability without inflating the embedded font before a board uses it.
-pub fn available(id: &str) -> bool {
-    with(id, |s| s.fonts.is_some()) || (id == XIAOLAI && embedded_xiaolai().is_some())
-}
+/// Whether `fonts` would give the font, without inflating the compiled-in Xiaolai (~100 ms on
+/// a phone) for a board that only asks, before any of its text needs it.
+pub fn available(id: &str) -> bool { with(id, |s| s.fonts.is_some()) || (id == XIAOLAI && embedded_xiaolai().is_some()) }
 
 /// A one-file font's bytes (Xiaolai).
 pub fn font(id: &str) -> Option<&'static [u8]> { fonts(id).and_then(|f| f.first().copied()) }
@@ -193,7 +193,7 @@ pub fn progress(id: &str) -> f32 {
     let dir = cache_dir();
     let got: u64 = e.files.iter().map(|f| {
         std::fs::metadata(dir.join(&f.name)).map(|m| m.len()).ok().filter(|&n| n == f.size)
-            .unwrap_or_else(|| std::fs::metadata(part_path(&dir.join(&f.name))).map_or(0, |m| m.len()))
+            .unwrap_or_else(|| part_len(&part_path(&dir.join(&f.name))))
     }).sum();
     if e.size() == 0 { 0. } else { (got as f32 / e.size() as f32).clamp(0., 1.) }
 }
@@ -347,16 +347,7 @@ fn obtain(id: &str, fetch: bool) -> Result<Vec<&'static [u8]>, Option<String>> {
 fn download(f: &File, url: &str, path: &Path, testing: bool) -> Result<Vec<u8>, String> {
     let part = part_path(path);
     let keep = (|| {
-        #[cfg(target_os = "ios")]
-        if !crate::editor::image::download_ios(url, &part, !testing) { return Err("URLSession download failed".into()); }
-        #[cfg(not(target_os = "ios"))]
-        {
-            // curl gets no path: see update::fetch_package.
-            let out = std::fs::File::create(&part).map_err(|e| e.to_string())?;
-            let result = crate::update::curl_command(testing).args(["--max-time", "1800", url]).stdin(std::process::Stdio::null())
-                .stdout(out).stderr(std::process::Stdio::piped()).output().map_err(|e| format!("curl: {e}"))?;
-            if !result.status.success() { return Err(String::from_utf8_lossy(&result.stderr).trim().to_string()); }
-        }
+        fetch(url, &part, testing)?;
         let b = std::fs::read(&part).map_err(|e| e.to_string())?;
         if !verified(f, &b) { return Err(format!("{url}: content does not match")); }
         std::fs::rename(&part, path).map_err(|e| e.to_string())?;
@@ -364,6 +355,46 @@ fn download(f: &File, url: &str, path: &Path, testing: bool) -> Result<Vec<u8>, 
     })();
     if keep.is_err() { let _ = std::fs::remove_file(&part); }
     keep
+}
+
+/// `url`'s bytes into the part file `part`, with curl.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn fetch(url: &str, part: &Path, testing: bool) -> Result<(), String> {
+    // curl gets no path: see update::fetch_package.
+    let out = std::fs::File::create(part).map_err(|e| e.to_string())?;
+    let o = crate::update::curl_command(testing).args(["--max-time", "1800", url]).stdin(std::process::Stdio::null())
+        .stdout(out).stderr(std::process::Stdio::piped()).output().map_err(|e| format!("curl: {e}"))?;
+    if !o.status.success() { return Err(String::from_utf8_lossy(&o.stderr).trim().to_string()); }
+    Ok(())
+}
+
+/// iOS has no curl to run: the system's NSURLSession, which fills the part
+/// file only at the end, so the bytes so far go to `ARRIVING` for `progress`.
+#[cfg(target_os = "ios")]
+fn fetch(url: &str, part: &Path, testing: bool) -> Result<(), String> {
+    let got = crate::url_session::download(url, part, testing, |n| { ARRIVING.lock().unwrap().insert(part.to_path_buf(), n); });
+    ARRIVING.lock().unwrap().remove(part);
+    got
+}
+
+/// Android has no curl either: the sync's HTTP client (ureq), the whole file at once.
+#[cfg(target_os = "android")]
+fn fetch(url: &str, part: &Path, _testing: bool) -> Result<(), String> {
+    use fdl_core::remote::Http as _;
+    let r = fdl_core::remote::UreqHttp::new(None).send(fdl_core::remote::Request { method: "GET".into(), url: url.into(), headers: vec![], body: None }).map_err(|e| e.to_string())?;
+    if r.status != 200 { return Err(format!("HTTP {}", r.status)); }
+    std::fs::write(part, &r.body).map_err(|e| e.to_string())
+}
+
+/// What has arrived of the fetches into these part files (iOS).
+#[cfg(target_os = "ios")]
+static ARRIVING: LazyLock<Mutex<FxHashMap<PathBuf, u64>>> = LazyLock::new(Mutex::default);
+
+/// How much of a part file is here.
+fn part_len(part: &Path) -> u64 {
+    #[cfg(target_os = "ios")]
+    if let Some(&n) = ARRIVING.lock().unwrap().get(part) { return n; }
+    std::fs::metadata(part).map_or(0, |m| m.len())
 }
 
 #[cfg(test)]

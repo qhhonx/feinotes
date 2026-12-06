@@ -3,10 +3,7 @@
 //! hover fills, white cards and pills, native menus.
 
 use crate::app::{RowMenu, Workspace};
-#[path = "home_preview_style.rs"]
-mod bs;
-#[path = "home_text.rs"]
-mod text_preview;
+use crate::folder_page::{bs, text_preview};
 #[path = "home_topbar.rs"]
 pub(crate) mod topbar;
 use crate::settings::display_title;
@@ -131,7 +128,7 @@ fn cover_table(grid: &[Vec<String>]) -> BlockKind {
         crate::model::TableCell { blocks: vec![crate::model::Block::text(text)], ..crate::model::TableCell::empty() }
     }).collect()).collect();
     BlockKind::Table(crate::model::Table { col_widths: vec![crate::model::Table::DEFAULT_WIDTH * 1.4; cols],
-        header_rows: usize::from(cols > 0), header_col: false, rows, axes: Default::default() })
+        header_rows: usize::from(cols > 0), header_col: false, rows, axes: Default::default(), caption: Default::default() })
 }
 
 /// A product database stores schema, rows and cells as separate blocks. Decode
@@ -166,7 +163,7 @@ fn thumb_blocks(blocks: &[crate::model::Block], budget: &mut usize, depth: usize
                     crate::model::TableCell { blocks: thumb_blocks(&cell.blocks, budget, depth + 1, numbers, eqnos), bg: cell.bg.clone(), valign: cell.valign.clone(),
                         colspan: cell.colspan.min((nc - c) as u32), rowspan: cell.rowspan.min((nr - r) as u32) }
                 }).collect()).collect();
-                BlockKind::Table(crate::model::Table { col_widths: t.col_widths.iter().take(nc).copied().collect(), header_rows: t.header_rows.min(nr), header_col: t.header_col, rows, axes: Default::default() })
+                BlockKind::Table(crate::model::Table { col_widths: t.col_widths.iter().take(nc).copied().collect(), header_rows: t.header_rows.min(nr), header_col: t.header_col, rows, axes: Default::default(), caption: t.caption.clone() })
             }
             BlockKind::Image { src, width, height, .. } => {
                 let mut kind = b.kind.clone();
@@ -203,6 +200,7 @@ fn thumb_blocks(blocks: &[crate::model::Block], budget: &mut usize, depth: usize
                 crate::model::InlineKind::Button(button) => button.text.clone(),
                 crate::model::InlineKind::Reminder(reminder) => crate::editor::reminder::reminder_label(reminder, " "),
                 crate::model::InlineKind::DocLink(doc) => display_title(&doc.title).to_string(),
+                crate::model::InlineKind::Footnote(id) => format!("[{id}]"),
                 crate::model::InlineKind::Other { tag } => tag.clone(),
             }).map(|label| label.chars().take(160).collect::<String>());
             if let Some(inline) = &marks.inline { match &inline.kind {
@@ -249,7 +247,7 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, inherited: Hsla, quote:
         BlockKind::Image { src, width, height, caption, .. } => {
             let path = crate::store::image_path(src);
             let ratio = width.unwrap_or(690.).max(1.) / height.unwrap_or(460.).max(1.);
-            node = match b.align { crate::model::Align::Left => node.items_start(), crate::model::Align::Center => node.items_center(), crate::model::Align::Right => node.items_end() };
+            node = match b.align { crate::model::Align::Left | crate::model::Align::Justify => node.items_start(), crate::model::Align::Center => node.items_center(), crate::model::Align::Right => node.items_end() };
             // Reserve the proportional height at the available width before loading.
             let media = div().relative().flex_none().w_full().max_w_full().overflow_hidden().when_some(*width, |d, w| d.w(px(w * s)))
                 .map(|mut d| { d.style().aspect_ratio = Some(ratio); d });
@@ -267,7 +265,7 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, inherited: Hsla, quote:
         BlockKind::Column { .. } => node = node.flex_1(),
         BlockKind::Quote => node = node.relative().py(px(bs::QUOTE_PAD * s)).pl(px(bs::QUOTE_INSET * s))
             .child(div().absolute().left_0().top_0().bottom_0().w(px(bs::QUOTE_BAR * s)).rounded_full().bg(color)),
-        BlockKind::Callout { emoji, bg, border, text_color } => {
+        BlockKind::Callout { emoji, bg, border, text_color, .. } => {
             let tc = text_color.as_ref().and_then(|c| theme::text_color(&c.0)).map(bs::display_ink).unwrap_or(color);
             let mut body = div().flex_1().min_w_0().flex().flex_col();
             if depth < 8 { for (i, child) in b.children.iter().enumerate() {
@@ -275,7 +273,9 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, inherited: Hsla, quote:
                 body = body.child(div().mt(px(gap * s)).child(thumb_block_in(child, depth + 1, tc, quote, cell, list_depth, eqnos)));
             } }
             let first_line = b.children.first().map(|b| bs::typography(&b.kind).line_height).unwrap_or(theme::BODY_LINE);
-            return node.relative().p(px(bs::INSET * s)).rounded(px(bs::CALLOUT_RADIUS * s)).border(px(s)).border_color(bs::border(border.as_ref().map(|c| c.0.as_str()))).bg(bs::fill(bg.as_ref().map(|c| c.0.as_str())))
+            let fill = bg.as_ref().and_then(|c| theme::callout_bg(&c.0)).unwrap_or(theme::c(theme::craft::O50));
+            let rim = border.as_ref().and_then(|c| theme::callout_border(&c.0)).unwrap_or(theme::c(theme::craft::O200));
+            return node.relative().p(px(bs::INSET * s)).rounded(px(bs::CALLOUT_RADIUS * s)).border(px(s)).border_color(rim).bg(fill)
                 .child(div().flex().gap(px(bs::ICON_GAP * s)).child(div().size(px(bs::ICON * s)).mt(px((first_line - bs::ICON) / 2. * s)).text_size(px(20. * s)).line_height(px(22. * s)).flex_none().child(emoji.clone())).child(body)).into_any_element();
         }
         BlockKind::Code { lang, caption, wrap, .. } => {
@@ -437,7 +437,6 @@ pub struct Home {
     grid_scrollbar: Rc<crate::design::ScrollBar>,
     list_scrollbar: Rc<crate::design::ScrollBar>,
     /// The 搜索 dialog's results (`search.rs`).
-    pub(crate) search_scrollbar: Rc<crate::design::ScrollBar>,
     sort: HomeSort,
     favorites_sort: HomeSort,
     favorites_sort_dir: SortDir,
@@ -457,7 +456,7 @@ pub struct Home {
     /// Last-frame bounds of the controls the popovers hang from.
     anchors: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     /// Folder cards and dragging into them (`home_folder.rs`).
-    pub(crate) folders: crate::home_folder::HomeFolders,
+    pub(crate) folders: crate::folder_card::HomeFolders,
     /// The level last shown, kept while the entries (`Level::key`: their
     /// `generation`) and the order stay as they were:
     /// copying and sorting a folder of 3,000 notes took most of a frame.
@@ -485,7 +484,6 @@ impl Default for Home {
             // both run down to the window's bottom corner
             grid_scrollbar: Rc::new(crate::design::ScrollBar::corners(0., crate::design::scroll::WINDOW_R)),
             list_scrollbar: Rc::new(crate::design::ScrollBar::corners(0., crate::design::scroll::WINDOW_R)),
-            search_scrollbar: Default::default(),
             // Manual: the sidebar's order (`Meta::place`), so both lists read the same.
             sort: HomeSort::Manual,
             favorites_sort: HomeSort::Modified,
@@ -755,7 +753,7 @@ impl Workspace {
         let _ = cx;
         match self.home.tab {
             // 我的文档 is the library's top level.
-            HomeTab::Recent => self.level_entries(None),
+            HomeTab::Recent => self.home_level_entries(None),
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             HomeTab::Shared => {
                 let rows=self.filtered_shared_entries(cx);
@@ -846,7 +844,7 @@ impl Workspace {
     pub(crate) fn mobile_sort(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let sort = HomeSort::of(key);
         if self.home.shared() { self.home.shared_sort = Some(sort); cx.notify(); return true; }
-        if sort == HomeSort::Manual && !self.prepare_manual_order(cx) { return false; }
+        if sort == HomeSort::Manual && !self.prepare_home_manual_order(cx) { return false; }
         self.home.sort = sort;
         self.save_home();
         cx.notify();
@@ -855,7 +853,7 @@ impl Workspace {
 
     /// One level of the tree as 主页 shows it (a folder's page uses it too).
     /// Cards show no body, links or reminders: the entries come without them (`tree::face`).
-    pub(crate) fn level_entries(&self, parent: Option<&str>) -> Rc<Vec<Entry>> {
+    pub(crate) fn home_level_entries(&self, parent: Option<&str>) -> Rc<Vec<Entry>> {
         #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
         let order = Order { field: self.home.order(), dir: self.home.direction(), folders_first: self.home.current_folders_first() };
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]
@@ -892,7 +890,7 @@ impl Workspace {
         entries
     }
 
-    pub(crate) fn prepare_manual_order(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn prepare_home_manual_order(&mut self, cx: &mut Context<Self>) -> bool {
         if self.tree_writes_pending() { return false; }
         let previous = self.store.track_file_changes();
         match self.store.initialize_manual_order() {
@@ -940,7 +938,7 @@ impl Workspace {
 
     /// A list header: clicking it sorts by that column; clicking the sorted
     /// one flips the direction. Headers without an order are not clickable.
-    fn sort_head(&self, id: SharedString, label: &'static str, sorted: bool, on: Option<HomeSort>, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn home_sort_head(&self, id: SharedString, label: &'static str, sorted: bool, on: Option<HomeSort>, cx: &mut Context<Self>) -> Stateful<Div> {
         let dir = self.home.direction();
         div()
             .id(id)
@@ -957,16 +955,16 @@ impl Workspace {
             .when(on.is_some(), |d| d.cursor_pointer().hover(|s| s.bg(Theme::fill_hover())))
             .child(crate::settings::label(label))
             .when(sorted, |d| d.child(sort_glyph(dir, 12.)))
-            .when_some(on, |d, field| d.on_click(cx.listener(move |w, _, _, cx| w.sort_by(field, cx))))
+            .when_some(on, |d, field| d.on_click(cx.listener(move |w, _, _, cx| w.home_sort_by(field, cx))))
     }
 
     /// Pick a sort field. Picking the current one flips 升序 / 降序; picking
     /// 手动排序 freezes the order shown right now, so later edits cannot
     /// reshuffle it.
-    fn sort_by(&mut self, field: HomeSort, cx: &mut Context<Self>) {
+    fn home_sort_by(&mut self, field: HomeSort, cx: &mut Context<Self>) {
         let current = self.home.order();
         if field == HomeSort::Manual {
-            if current != HomeSort::Manual && !self.home.shared() && !self.prepare_manual_order(cx) { return; }
+            if current != HomeSort::Manual && !self.home.shared() && !self.prepare_home_manual_order(cx) { return; }
         } else if current == field { self.home.set_direction(self.home.direction().flip()); }
         else { self.home.set_direction(field.default_dir()); }
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -991,7 +989,7 @@ impl Workspace {
         v
     }
 
-    fn thumb(&self, e: &Entry) -> Thumb {
+    fn home_thumb(&self, e: &Entry) -> Thumb {
         use std::hash::{Hash, Hasher};
         let mut stamp = rustc_hash::FxHasher::default();
         e.meta.modified.hash(&mut stamp);
@@ -1090,7 +1088,7 @@ impl Workspace {
         t
     }
 
-    fn open_row_menu(&mut self, id: &str, key: &str, cx: &mut Context<Self>) {
+    fn open_home_row_menu(&mut self, id: &str, key: &str, cx: &mut Context<Self>) {
         let b = self.more_bounds.borrow().get(key).copied();
         let Some(b) = b else { return };
         let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None);
@@ -1113,7 +1111,7 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |w, _, _, cx| {
                 cx.stop_propagation();
-                w.open_row_menu(&id, &k2, cx);
+                w.open_home_row_menu(&id, &k2, cx);
             }))
     }
 
@@ -1134,15 +1132,12 @@ impl Workspace {
     }
 
     /// A newly opened folder page starts at its top.
-    pub(crate) fn reset_folder_scroll(&self) {
+    pub(crate) fn reset_home_folder_scroll(&self) {
         self.home.folder_grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.home.folder_list_scroll.set_offset(point(px(0.), px(0.)));
     }
 
     /// 主页's view and sort order are remembered (`settings.json`).
-    /// Whether 主页 lists by hand (手动排序) under these settings, as `load_home` reads them.
-    pub(crate) fn sorts_by_hand(s: &crate::store::Settings) -> bool { s.home_sort.as_deref().map(HomeSort::of).unwrap_or(HomeSort::Manual) == HomeSort::Manual }
-
     pub(crate) fn load_home(&mut self) {
         let s = self.store.settings();
         self.home.grid = !s.home_list;
@@ -1379,14 +1374,14 @@ impl Workspace {
             .border_color(row_line(lit(0)))
             .child(
                 weight3(title_cell()).pl(px(20.)).child(
-                    self.sort_head(SharedString::from("home-col-title"), "标题", self.home.sort == HomeSort::Title, Some(HomeSort::Title), cx),
+                    self.home_sort_head(SharedString::from("home-col-title"), "标题", self.home.sort == HomeSort::Title, Some(HomeSort::Title), cx),
                 ),
             );
         for c in &cols {
             let sorted = !matches!(order, HomeSort::Kind | HomeSort::Title | HomeSort::Manual) && *c == sort;
             header = header.child(
                 col_cell().pl(px(20.)).child(
-                    self.sort_head(SharedString::from(format!("home-col-{}", c.label())), c.label(), sorted, c.sort(), cx),
+                    self.home_sort_head(SharedString::from(format!("home-col-{}", c.label())), c.label(), sorted, c.sort(), cx),
                 ),
             );
         }
@@ -1475,7 +1470,7 @@ impl Workspace {
         // taller by their tab so the pages line up beside them.
         let col_w = (avail - gap * (n - 1) as f32) / n as f32;
         let doc_h = col_w * (6. / 5.);
-        let card_h = if mixed { doc_h / (1. - crate::home_folder::TAB) } else { doc_h };
+        let card_h = if mixed { doc_h / (1. - crate::folder_card::TAB) } else { doc_h };
         let rows = entries.len().div_ceil(n);
         let grid = uniform_list("home-grid-area", rows, cx.processor(move |workspace, range: std::ops::Range<usize>, window, cx| {
             range.map(|row| {
@@ -1485,7 +1480,7 @@ impl Workspace {
                     .grid().grid_cols(n as u16).gap(px(gap))
                     .children(entries[start..end].iter().map(|e| {
                         // A folder with a 正文 is a document with child pages: a document's card (#357).
-                        if e.meta.folder.is_some() && e.note.is_none() { workspace.render_folder_card(e, col_w, card_h, window, cx) }
+                        if e.meta.folder.is_some() && e.note.is_none() { workspace.render_home_folder_card(e, col_w, card_h, window, cx) }
                         else if mixed { div().w_full().min_w_0().h(px(card_h)).flex().flex_col().justify_end()
                             .child(workspace.render_home_card(e, doc_h, cx)).into_any_element() }
                         else { workspace.render_home_card(e, card_h, cx) }
@@ -1519,7 +1514,7 @@ impl Workspace {
         if at.y < px(crate::ui::navigation_height(crate::ui::web_compact())) || self.view == View::Home && self.home.shared() { return None; }
         let (parent, entries) = match self.view {
             View::Home => (None, self.home_entries(cx)),
-            View::Folder => (self.folder_current.clone(), self.level_entries(self.folder_current.as_deref())),
+            View::Folder => (self.folder_current.clone(), self.home_level_entries(self.folder_current.as_deref())),
             _ => return None,
         };
         if parent.as_deref().is_some_and(crate::web_shared_route) { return None; }
@@ -1537,12 +1532,12 @@ impl Workspace {
 
     /// A document's first page in miniature: a card's face, and the papers
     /// in a folder that show one (`home_folder.rs`). `pad`: its margin.
-    pub(crate) fn thumb_page(&self, e: &Entry, pad: f32) -> Div {
-        let thumb = self.thumb(e);
-        self.thumb_page_with(e, &thumb, pad, false)
+    pub(crate) fn home_thumb_page(&self, e: &Entry, pad: f32) -> Div {
+        let thumb = self.home_thumb(e);
+        self.home_thumb_page_with(e, &thumb, pad, false)
     }
 
-    fn thumb_page_with(&self, e: &Entry, thumb: &Thumb, pad: f32, shared: bool) -> Div {
+    fn home_thumb_page_with(&self, e: &Entry, thumb: &Thumb, pad: f32, shared: bool) -> Div {
         if thumb.blocks.is_empty() && e.title.trim().is_empty() {
                 div()
                     .size_full()
@@ -1579,9 +1574,9 @@ impl Workspace {
             const RING: f32 = 3.;
             let id = e.id.clone();
             let id2 = e.id.clone();
-            let thumb = self.thumb(e);
+            let thumb = self.home_thumb(e);
             let shared = !self.home.shared() && self.document_has_shared_status(e, cx);
-            let page = self.thumb_page_with(e, &thumb, 18., shared);
+            let page = self.home_thumb_page_with(e, &thumb, 18., shared);
             let radius = 32.;
             let menu_on = self.row_menu.as_ref().is_some_and(|m| m.id == e.id);
             let accent = crate::design::color::interface_accent();

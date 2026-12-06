@@ -15,14 +15,15 @@ use crate::design::menu::{PAD, SEP_H, label_height, row_height};
 use crate::design::toolbar::{TOOLBAR_H, TOOLBAR_PAD, toolbar_layout};
 use crate::design::{ButtonGroup, ButtonGroupSeparator, Toggle, Toolbar};
 use gpui::{prelude::FluentBuilder, *};
+use crate::design::Pointer;
 
-const SLASH_W: f32 = 247.;
+const SLASH_W: f32 = crate::design::menu_w::MD;
 const SLASH_MAX_H: f32 = 351.;
-pub(super) const MENU_W: f32 = 247.;
+pub(super) const MENU_W: f32 = crate::design::menu_w::MD;
 /// Table handle: 44.5 left of the grid, centred on the column-dot row 16.5 above it.
 const TABLE_HANDLE_DX: f32 = 44.5;
 const TABLE_HANDLE_DY: f32 = 16.5 + 13.;
-/// The selection toolbar's items (design::toolbar): T▾, |, ≡▾, |, six marks and 转为公式, A▾, |, 更多; Markdown
+/// The selection toolbar's items (design::toolbar): T▾, |, ≡▾, |, six marks and 转为公式, A▾, |, 评论, 更多; Markdown
 /// documents drop ≡▾ and A▾ (and the rule after ≡▾).
 fn toolbar_widths(md: bool, comment: bool) -> Vec<f32> {
     use crate::design::toolbar::w;
@@ -31,7 +32,7 @@ fn toolbar_widths(md: bool, comment: bool) -> Vec<f32> {
     v.extend([w::TOGGLE; 7]);
     if !md { v.push(w::SPLIT) }
     v.extend([w::SEPARATOR, w::BUTTON]);
-    if comment { v.push(w::BUTTON); }
+    if comment { v.push(if crate::FEI_NOTES { w::BUTTON } else { w::TOGGLE }); }
     v
 }
 /// Callout hover bar: a toolbar with the palette button; it floats 9px
@@ -69,6 +70,17 @@ pub(super) fn at(rel: Point<Pixels>, corner: Anchor, el: impl IntoElement) -> An
             )
             .with_priority(1),
         )
+        .into_any_element()
+}
+
+/// `at` for a submenu beside the menu spanning `menu` (content-column coordinates, its top the
+/// submenu's): on its right, or its left when the right has no room (`design::beside`).
+pub(super) fn at_beside(menu: Bounds<Pixels>, gap: f32, el: impl IntoElement) -> AnyElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .child(deferred(crate::design::beside(menu, gap, false).position_mode(AnchoredPositionMode::Local).child(el)).with_priority(1))
         .into_any_element()
 }
 
@@ -150,7 +162,7 @@ fn swatch(id: impl Into<ElementId>, sel: bool, hairline: bool, inner: Div) -> St
         .rounded(px(4.))
         .border_2()
         .border_color(if sel { Theme::primary_500() } else { transparent_black() })
-        .cursor_pointer()
+        .cursor_control()
         .child(inner.size(px(22.)).rounded(px(2.)).when(hairline && !sel, |d| d.border_1().border_color(Theme::swatch_border())))
 }
 
@@ -168,10 +180,14 @@ fn color_title(t: &'static str) -> Div {
     div().mt(px(7.)).mb(px(4.)).text_size(px(12.)).line_height(px(20.)).text_color(Theme::text()).child(crate::settings::text(t))
 }
 
+/// An attachment's handle menu offers 下载 on the web, where the file is the browser's to save
+/// (on the desktop it is a file already; its toolbar has 下载 everywhere).
+fn menu_downloads(kind: &BlockKind) -> bool { cfg!(target_family = "wasm") && matches!(kind, BlockKind::File(_)) }
+
 /// 在下方添加 ›: hovering opens the insert panel next to the handle menu.
 fn add_below_row(open: bool, cx: &Context<Editor>) -> MenuItem {
     row("bm-add", "square-plus", "在下方添加", true, open)
-        .on_mouse_move(cx.listener(|e: &mut Editor, _: &MouseMoveEvent, window, cx| {
+        .on_mouse_move(crate::design::sub_move(cx.listener(|e: &mut Editor, _: &MouseMoveEvent, window, cx| {
             if window.last_input_was_touch() { return; }
             if let Some(Menu::Block { sub, .. }) = &mut e.menu
                 && !matches!(sub, Some(BlockSub::Add(_)))
@@ -181,8 +197,17 @@ fn add_below_row(open: bool, cx: &Context<Editor>) -> MenuItem {
                 e.slash_scroll.set_offset(Point::default());
                 cx.notify();
             }
+        })))
+        .on_mouse_down(MouseButton::Left, cx.listener(|e: &mut Editor, _: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            // No hover on a touch screen: a tap opens it.
+            if e.touch.on && let Some(Menu::Block { sub, .. }) = &mut e.menu && !matches!(sub, Some(BlockSub::Add(_))) {
+                *sub = Some(BlockSub::Add(usize::MAX));
+                e.size_pick = (0, 0);
+                e.slash_scroll.set_offset(Point::default());
+                cx.notify();
+            }
         }))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 /// Split the basic grid into rows of 6, a plain 6-column grid, so items
@@ -291,6 +316,12 @@ impl Editor {
         0.
     }
 
+    /// The block's handle lies in the page's margin, clear of the text (a phone's
+    /// page has no margin that wide: its blocks are reached from the keyboard bar).
+    pub(super) fn handle_fits(&self, id: BlockId) -> bool {
+        self.handle_rect(id, self.is_empty_line(id)).is_some_and(|r| r.left() >= self.list.viewport_bounds().left())
+    }
+
     /// The handle's left edge relative to the block (tables aside).
     fn handle_dx(&self, id: BlockId, add: bool) -> f32 {
         let mut dx = if add { -34. } else { -48. };
@@ -305,7 +336,7 @@ impl Editor {
         dx - self.cursor_control_inset(id)
     }
 
-    fn is_empty_line(&self, id: BlockId) -> bool {
+    pub(super) fn is_empty_line(&self, id: BlockId) -> bool {
         self.core.block(id).is_some_and(|b| matches!(b.kind, BlockKind::Text) && b.text.is_empty() && b.children.is_empty())
     }
 
@@ -318,6 +349,7 @@ impl Editor {
             if let Some(Menu::Ctx { pos, kind: kind @ CtxKind::ReadOnly { .. }, sub }) = self.menu.clone() {
                 out.extend(self.ctx_menu(pos, kind, sub, cx));
             }
+            out.extend(self.touch_layers(window, cx));
             return out;
         }
         #[cfg(target_os = "ios")]
@@ -332,6 +364,7 @@ impl Editor {
             Some(Menu::Lang { block, selected }) => self.lang_menu(block, selected, cx),
             Some(Menu::Emoji { target, selected }) => self.emoji_picker(target, selected, window, cx),
             Some(Menu::CoverEdit) => self.cover_menu(cx),
+            Some(Menu::Prop { key }) => self.prop_menu(&key, cx),
             Some(Menu::CoverPick { upload }) => self.cover_panel(upload, window, cx),
             Some(Menu::Button { block, offset }) => self.button_panel(block, offset, window, cx),
             Some(Menu::Reminder { block, offset }) => self.reminder_popover(block, offset, window, cx),
@@ -354,9 +387,11 @@ impl Editor {
         #[cfg(not(target_os = "ios"))]
         out.extend(self.file_toolbar(window, cx));
         out.extend(self.link_card(window, cx));
+        out.extend(self.link_held(window, cx));
         out.extend(self.button_layers(window, cx));
         out.extend(self.reminder_layers(window, cx));
         out.extend(self.countdown_overlays(window, cx));
+        out.extend(self.touch_layers(window, cx));
         out
     }
 
@@ -371,7 +406,10 @@ impl Editor {
             // A right-click menu brings no handle: the pointer is not there
             // to drag anything.
             Some(Menu::Ctx { .. }) => None,
-            Some(Menu::Block { block, .. }) | Some(Menu::Add { block, .. }) => Some(*block),
+            // Touch: only where the margin has room for it, never over the text.
+            Some(Menu::Block { block, .. }) | Some(Menu::Add { block, .. }) => Some(*block).filter(|id| !self.touch.on || self.handle_fits(*id)),
+            // No hover on a touch screen: the block a tap was in.
+            _ if self.touch.on => self.touch.handle.filter(|id| !self.typing && self.handle_fits(*id)),
             _ => self.hover.filter(|_| !self.hover_clipped && !self.typing),
         }
     }
@@ -470,20 +508,25 @@ impl Editor {
                     if !add {
                         e.press_handle(id, ev.position);
                     }
-                    let open = match &e.menu {
-                        Some(Menu::Block { block, .. }) | Some(Menu::Add { block, .. }) => *block == id,
-                        _ => false,
-                    };
-                    if open {
-                        e.menu = None;
-                        e.core.clear_block_sel();
-                        cx.notify();
-                    } else {
-                        e.open_block_menu(id, add, window, cx);
-                    }
+                    e.toggle_block_menu(id, add, window, cx);
                 }),
             );
         Some(at(point(px(left), px(top)), Anchor::TopLeft, el))
+    }
+
+    /// A click on a block's handle: opens its menu, or closes it when open.
+    pub(super) fn toggle_block_menu(&mut self, id: BlockId, add: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let open = match &self.menu {
+            Some(Menu::Block { block, .. }) | Some(Menu::Add { block, .. }) => *block == id,
+            _ => false,
+        };
+        if open {
+            self.menu = None;
+            self.core.clear_block_sel();
+            cx.notify();
+        } else {
+            self.open_block_menu(id, add, window, cx);
+        }
     }
 
     /// The handle as the drag card carries it, white as the card, under the pointer
@@ -546,7 +589,7 @@ impl Editor {
             .flex()
             .flex_col(), PAD);
         let hover_sel = |n: usize| {
-            cx.listener(move |e: &mut Editor, _: &MouseMoveEvent, window, cx| {
+            crate::design::sub_move(cx.listener(move |e: &mut Editor, _: &MouseMoveEvent, window, cx| {
                 if window.last_input_was_touch() { return; }
                 let cur = match (&mut e.slash, &mut e.menu) {
                     (Some(s), _) => &mut s.selected,
@@ -559,13 +602,14 @@ impl Editor {
                     e.size_pick = (0, 0);
                     cx.notify();
                 }
-            })
+            }))
         };
         // In the "+" panel 表格 and 分栏 open a size picker instead of inserting.
         let add_panel = self.slash.is_none();
-        // 按钮 opens its type menu in both.
+        // In the "/" menu → asks for it (`Slash::pick`); 按钮 opens its type menu in both.
+        let picking = add_panel || self.slash.as_ref().is_some_and(|s| s.pick);
         let has_picker = |k: menus::SlashKind| {
-            !native && (k == menus::SlashKind::Button || add_panel && matches!(k, menus::SlashKind::Table | menus::SlashKind::Grid))
+            !native && (k == menus::SlashKind::Button || picking && matches!(k, menus::SlashKind::Table | menus::SlashKind::Grid))
         };
         let mut picker_at: Option<(menus::SlashKind, f32)> = None;
         let run = |kind: menus::SlashKind| {
@@ -650,39 +694,40 @@ impl Editor {
         }
         let view_h = content_h.min(max_h);
         let vh = f32::from(window.viewport_size().height);
-        let (pos, corner) = if let Some(p) = beside {
-            // The panel's padding lines up with the row's top, inside the window.
-            let top = (f32::from(p.y) - PAD).min(vh - 8. - view_h).max(8.);
-            (point(p.x, px(top)), Anchor::TopLeft)
-        } else if vh - f32::from(anchor_bottom.y) < 240. {
-            (anchor_top, Anchor::BottomLeft)
-        } else {
-            // The menu hangs right off the line box, no gap.
-            (anchor_bottom, Anchor::TopLeft)
-        };
         // The shared scrollbar (shadcn's ScrollArea): shows while the pointer is over the menu or it scrolls.
         let thumb = self.slash_bar.render(&self.slash_scroll);
-        let el = Popover::new("slash-menu")
+        // beside the handle menu's 在下方添加 it is that row's submenu
+        let menu = Popover::new("slash-menu")
+            .when(beside.is_some(), |d| d.submenu())
             .relative()
             .w(px(slash_w + lane))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .child(list)
             .child(thumb);
-        out.push(at(self.rel(pos), corner, el));
-        let (kind, row_top) = picker_at?;
-        // The picker hangs 4pt off the menu's right edge (as submenus do), centred on its row and
-        // kept inside the window.
-        let (picker, ph) = if kind == menus::SlashKind::Button {
-            (self.button_type_menu(cx).into_any_element(), super::button::type_menu_height())
+        // The picker hangs 4pt off the menu's side (as submenus do), centred on its row: it goes
+        // with the menu, wherever that landed, and is kept inside the window (`design::beside`).
+        let picker = picker_at.map(|(kind, row_top)| {
+            let (picker, ph) = if kind == menus::SlashKind::Button {
+                (self.button_type_menu(cx).into_any_element(), super::button::type_menu_height())
+            } else {
+                (self.size_picker(kind, cx).into_any_element(), picker_height(kind))
+            };
+            let off = -f32::from(self.slash_scroll.offset().y);
+            crate::design::beside_in(slash_w + lane, row_top - off + row_height() / 2. - ph / 2., 4., div().relative().child(picker).child(crate::design::submenu_area()))
+        });
+        let el = div().relative().child(menu).children(picker);
+        out.push(if let Some(p) = beside {
+            // The panel's padding lines up with the row's top, inside the window; right next to the
+            // block menu, or on its left when the right has no room.
+            let top = (f32::from(p.y) - PAD).min(vh - 8. - view_h).max(8.);
+            at_beside(Bounds::new(self.rel(point(p.x - px(MENU_W), px(top))), size(px(MENU_W), px(0.))), 0., el)
+        } else if vh - f32::from(anchor_bottom.y) < 240. {
+            at(self.rel(anchor_top), Anchor::BottomLeft, el)
         } else {
-            (self.size_picker(kind, cx).into_any_element(), picker_height(kind))
-        };
-        let menu_top = if corner == Anchor::TopLeft { pos.y } else { pos.y - px(view_h) };
-        let off = -f32::from(self.slash_scroll.offset().y);
-        let top = (f32::from(menu_top) + row_top - off + row_height() / 2. - ph / 2.).min(vh - 8. - ph).max(8.);
-        let left = pos.x + px(SLASH_W + lane + 4.);
-        out.push(at(self.rel(point(left, px(top))), Anchor::TopLeft, picker));
+            // The menu hangs right off the line box, no gap.
+            at(self.rel(anchor_bottom), Anchor::TopLeft, el)
+        });
         Some(())
     }
 
@@ -699,7 +744,7 @@ impl Editor {
             .id("size-grid")
             .mx(px(12.))
             .mb(px(12.))
-            .cursor_pointer()
+            .cursor_control()
             .on_hover(cx.listener(|e, hovered: &bool, _, cx| {
                 if !*hovered && e.size_pick != (0, 0) {
                     e.size_pick = (0, 0);
@@ -775,6 +820,8 @@ impl Editor {
             return self.table_block_menu(block, (t.header_rows > 0, t.header_col), sub, r, cx);
         }
         let shape = menus::MenuShape::of(&kind);
+        // 两端对齐只出现在有正文的段落上：标题、表格单元格与引用容器不提供。
+        let offer_justify = menus::justify_offered(&self.core, block);
         let act = |a: BlockAct| {
             cx.listener(move |e: &mut Editor, _: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
@@ -782,7 +829,7 @@ impl Editor {
             })
         };
         let set_sub = |s: Option<BlockSub>| {
-            cx.listener(move |e: &mut Editor, _: &MouseMoveEvent, window, cx| {
+            crate::design::sub_move(cx.listener(move |e: &mut Editor, _: &MouseMoveEvent, window, cx| {
                 if window.last_input_was_touch() { return; }
                 if let Some(Menu::Block { sub, .. }) = &mut e.menu
                     && *sub != s
@@ -790,7 +837,7 @@ impl Editor {
                     *sub = s;
                     cx.notify();
                 }
-            })
+            }))
         };
         let mut m = Popover::new("block-menu").menu().w(px(MENU_W));
         let mut turn = shape.turn_items();
@@ -822,17 +869,20 @@ impl Editor {
         let (indent_icon, indent_label) = if shape == menus::MenuShape::Text && !self.markdown { ("indent-align", crate::settings::text("缩进和对齐")) } else { ("indent-increase", crate::settings::text("缩进")) };
         m = m.child(
             row("bm-indent", indent_icon, indent_label, true, sub == Some(BlockSub::Indent))
-                .on_mouse_move(set_sub(Some(BlockSub::Indent))),
+                .on_mouse_move(set_sub(Some(BlockSub::Indent)))
+                .on_mouse_down(MouseButton::Left, super::touch::tap_sub(cx, BlockSub::Indent)),
         );
         let colorable = shape == menus::MenuShape::Text && !self.markdown;
         if colorable {
-            m = m.child(row("bm-color", "palette", crate::settings::text("颜色"), true, sub == Some(BlockSub::Color)).on_mouse_move(set_sub(Some(BlockSub::Color))));
+            m = m.child(row("bm-color", "palette", crate::settings::text("颜色"), true, sub == Some(BlockSub::Color)).on_mouse_move(set_sub(Some(BlockSub::Color))).on_mouse_down(MouseButton::Left, super::touch::tap_sub(cx, BlockSub::Color)));
         }
         let adding = matches!(sub, Some(BlockSub::Add(_)));
         m = m
             .child(separator_h().on_mouse_move(set_sub(None)))
             .child(row("bm-cut", "scissors", crate::settings::text("剪切"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Cut)))
             .child(row("bm-copy", "copy", crate::settings::text("复制"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Copy)))
+            .child(row("bm-comment", "comment", crate::settings::text("评论"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Comment)))
+            .when(menu_downloads(&kind), |m| m.child(row("bm-download", "download", crate::settings::text("下载"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Download))))
             .child(row("bm-del", "trash-2", crate::settings::text("删除"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Delete)))
             .child(separator_h().on_mouse_move(set_sub(None)))
             .child(add_below_row(adding, cx))
@@ -867,23 +917,26 @@ impl Editor {
                         row_off(id, ic, label).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     }
                 };
-                Some(
+                Some(crate::design::beside_in(
+                    MENU_W,
+                    indent_y - PAD,
+                    4.,
                     Popover::new("bm-indent-sub")
                         .menu()
-                        .absolute()
-                        .left(px(MENU_W + 4.))
-                        .top(px(indent_y - PAD))
+                        .submenu()
                         .w(px(MENU_W))
                         .when(shape == menus::MenuShape::Text && !self.markdown, |d| {
                             d.child(align_row("al-l", "align-left", crate::settings::text("左对齐"), crate::shortcuts::hint("editor::AlignLeft", "⌘ + Shift + L"), Align::Left))
                                 .child(align_row("al-c", "align-center", crate::settings::text("居中对齐"), crate::shortcuts::hint("editor::AlignCenter", "⌘ + Shift + E"), Align::Center))
                                 .child(align_row("al-r", "align-right", crate::settings::text("右对齐"), crate::shortcuts::hint("editor::AlignRight", "⌘ + Shift + R"), Align::Right))
+                                .when(offer_justify, |d| {
+                                    d.child(align_row("al-j", "align-justify", crate::settings::text("两端对齐"), crate::shortcuts::hint("editor::AlignJustify", "⌘ + Shift + J"), Align::Justify))
+                                })
                                 .child(separator_h())
                         })
                         .child(indent_row("in-inc", "indent-increase", crate::settings::text("增加缩进"), None, can_in, BlockAct::Indent))
-                        .child(indent_row("in-dec", "indent-decrease", crate::settings::text("减少缩进"), Some("Shift + Tab"), can_out, BlockAct::Outdent))
-                        .into_any_element(),
-                )
+                        .child(indent_row("in-dec", "indent-decrease", crate::settings::text("减少缩进"), Some("Shift + Tab"), can_out, BlockAct::Outdent)),
+                ))
             }
             Some(BlockSub::Color) if colorable => {
                 let p = if matches!(kind, BlockKind::Callout { .. }) {
@@ -891,7 +944,7 @@ impl Editor {
                 } else {
                     self.color_panel(Some(block), cx).into_any_element()
                 };
-                Some(div().absolute().left(px(MENU_W + 4.)).top(px(color_y - PAD)).child(p).into_any_element())
+                Some(crate::design::beside_in(MENU_W, color_y - PAD, 4., div().relative().child(p).child(crate::design::submenu_area())))
             }
             _ => None,
         };
@@ -906,8 +959,8 @@ impl Editor {
     /// Top of the 在下方添加 row inside the handle menu (mirrors its layout).
     fn block_menu_add_y(&self, block: BlockId) -> f32 {
         let Some(b) = self.core.block(block) else { return 0. };
-        // 剪切 / 复制 / 删除 sit between two separators.
-        let tail = SEP_H + row_height() * 3. + SEP_H;
+        // 剪切 / 复制 / 删除 (and an attachment's 下载 on the web) sit between two separators.
+        let tail = SEP_H + row_height() * if menu_downloads(&b.kind) { 4. } else { 3. } + SEP_H;
         if matches!(b.kind, BlockKind::Table(_)) {
             return PAD + row_height() + tail + row_height() * 3. + SEP_H;
         }
@@ -1014,7 +1067,7 @@ impl Editor {
         }
         let b = self.block_rect(block)?;
         let pos = point(b.center().x - px(CALLOUT_BAR_W / 2.), b.top() - px(9. + CALLOUT_BAR_H));
-        let palette = Button::ghost("callout-palette").sized(ButtonSize::Sm).editor_icon("palette").selected(open)
+        let palette = Button::ghost("callout-palette").sized(ButtonSize::Sm).editor_icon("palette").has_popup().selected(open)
             .on_hover(cx.listener(move |e, hovered: &bool, _, cx| {
                 if *hovered && e.menu.is_none() {
                     e.menu = Some(Menu::CalloutColor { block, section: 0 });
@@ -1174,6 +1227,7 @@ impl Editor {
             .pb(px(8.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child({
+                // A long source scrolls (#516): it was cut off at 500 with no way to its end.
                 let handle = crate::design::scroll::handle("equation-input");
                 Textarea::new("equation-input")
                     .focused(focused)
@@ -1227,7 +1281,7 @@ impl Editor {
             Some(BlockKind::Code { lang, .. }) => lang.clone(),
             _ => String::new(),
         };
-        let q = self.lang_field.read(cx).query();
+        let q = self.lang_field.read(cx).query().into_owned();
         let langs = menus::filter_languages(&q);
         let lang_scroll = crate::design::scroll::handle("lang-list");
         let mut list = crate::design::scroll::make_room(div().id("lang-list").max_h(px(288.)).overflow_y_scroll().track_scroll(&lang_scroll).flex().flex_col(), "lang-list", PAD);
@@ -1275,6 +1329,7 @@ impl Editor {
 
     fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if cfg!(target_os = "ios") && (!self.mobile_format || self.read_only) { return None; }
+        if !cfg!(target_os = "ios") && self.touch.on { return None; }
         let dropdown = match &self.menu {
             None => None,
             Some(m @ (Menu::TurnInto | Menu::Align | Menu::Color | Menu::TbMore)) => Some(m.clone()),
@@ -1302,7 +1357,7 @@ impl Editor {
         let pane_right = self.rel(point(viewport.right() - px(8.), px(0.))).x;
         // Keep the bar inside the pane on both sides: a selection near the right
         // edge used to push it, and its dropdowns, past the window (#95).
-        let can_comment = self.can_comment(cx) && !sel.is_collapsed() && !cfg!(target_os = "ios");
+        let can_comment = (!crate::FEI_NOTES || self.can_comment(cx)) && !sel.is_collapsed() && !cfg!(target_os = "ios");
         let (at_x, tw) = toolbar_layout(&toolbar_widths(self.markdown, can_comment));
         let x = (hp.x - px(tw / 2.)).max(pane_left).min((pane_right - px(tw)).max(pane_left));
         let above = sp.y - px(45.) >= view_top;
@@ -1352,12 +1407,13 @@ impl Editor {
         };
         // A menu's trigger: its glyph and a chevron, `muted` while the menu is open.
         let trigger = |id: &'static str, ic: &str, m: Menu| {
-            Button::ghost(id).sized(ButtonSize::Sm).editor_icon(ic.to_string()).icon_end("chevron-down").selected(dropdown.as_ref() == Some(&m))
+            Button::ghost(id).sized(ButtonSize::Sm).editor_icon(ic.to_string()).icon_end("chevron-down").has_popup().selected(dropdown.as_ref() == Some(&m))
         };
         let align_icon = match align {
             Align::Left => "align-left",
             Align::Center => "align-center",
             Align::Right => "align-right",
+            Align::Justify => "align-justify",
         };
 
         // Where the dropdowns' buttons start; the colour panel is wider than the
@@ -1409,17 +1465,31 @@ impl Editor {
             )
             .when(!self.markdown, |d| d.child(self.color_split("tb-color", matches!(dropdown, Some(Menu::Color)), cx)))
             .child(sep())
-            .when(can_comment, |d| d.child(Button::ghost("tb-comment").sized(ButtonSize::Sm)
+            .when(crate::FEI_NOTES && can_comment, |d| d.child(Button::ghost("tb-comment").sized(ButtonSize::Sm)
                 .icon("message-square").tip(crate::settings::tr("添加批注", "Add comment"), None)
                 .on_mouse_down(MouseButton::Left, cx.listener(|e, _, window, cx| {
                     cx.stop_propagation();
                     e.start_current_comment(window, cx);
                 }))))
+            .when(!crate::FEI_NOTES && can_comment, |d| d.child(
+                // 评论 (comments.md 5): a card for a new comment beside the page
+                Toggle::new("tb-comment")
+                    .editor_icon("comment")
+                    .tip_above(crate::settings::text("评论"), Some(crate::shortcuts::hint("editor::AddComment", "⌘ + Option + M")))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|e, _, window, cx| {
+                            cx.stop_propagation();
+                            e.menu = None;
+                            e.start_comment(window, cx);
+                        }),
+                    ),
+            ))
             .child(
                 Button::ghost("tb-more")
                     .sized(ButtonSize::Sm)
                     .editor_icon("layout-grid")
-                    .selected(matches!(dropdown, Some(Menu::TbMore)))
+                    .has_popup().selected(matches!(dropdown, Some(Menu::TbMore)))
                     .on_hover(hover(Menu::TbMore))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1437,7 +1507,7 @@ impl Editor {
 
         let drop_el: Option<AnyElement> = match dropdown {
             Some(Menu::TurnInto) => {
-                let mut list = Popover::new("tb-turn-menu").menu().min_w(px(200.)).fit(f32::from(turn_height)).on_scroll(|_, _, cx| cx.stop_propagation());
+                let mut list = Popover::new("tb-turn-menu").menu().w(px(crate::design::menu_w::SM)).fit(f32::from(turn_height)).on_scroll(|_, _, cx| cx.stop_propagation());
                 for (i, it) in TURN_ITEMS.iter().enumerate() {
                     let k = (it.kind)();
                     if self.markdown && matches!(k, BlockKind::Callout { .. }) {
@@ -1472,10 +1542,13 @@ impl Editor {
                 };
                 let list = Popover::new("tb-align-menu")
                     .menu()
-                    .w(px(180.))
+                    .w(px(crate::design::menu_w::SM))
                     .child(item("ta-l", "align-left", crate::settings::text("左对齐"), crate::shortcuts::hint("editor::AlignLeft", "⌘ + Shift + L"), Align::Left))
                     .child(item("ta-c", "align-center", crate::settings::text("居中对齐"), crate::shortcuts::hint("editor::AlignCenter", "⌘ + Shift + E"), Align::Center))
-                    .child(item("ta-r", "align-right", crate::settings::text("右对齐"), crate::shortcuts::hint("editor::AlignRight", "⌘ + Shift + R"), Align::Right));
+                    .child(item("ta-r", "align-right", crate::settings::text("右对齐"), crate::shortcuts::hint("editor::AlignRight", "⌘ + Shift + R"), Align::Right))
+                    .when(menus::justify_offered(&self.core, s.block), |d| {
+                        d.child(item("ta-j", "align-justify", crate::settings::text("两端对齐"), crate::shortcuts::hint("editor::AlignJustify", "⌘ + Shift + J"), Align::Justify))
+                    });
                 Some(drop(Menu::Align, x_align).child(list).into_any_element())
             }
             Some(Menu::Color) => Some(drop(Menu::Color, x_color).child(self.color_panel(None, cx)).into_any_element()),
@@ -1539,7 +1612,7 @@ impl Editor {
                 Button::ghost((id, 1usize))
                     .sized(ButtonSize::Sm)
                     .icon("chevron-down")
-                    .selected(open)
+                    .has_popup().selected(open)
                     .on_hover(cx.listener(|e, h: &bool, _, cx| e.tb_drop_over(Menu::Color, 0, *h, cx)))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1643,7 +1716,7 @@ impl Editor {
         };
         // A menu's trigger: its glyph and a chevron, `muted` while the menu is open.
         let trigger = |id: &'static str, ic: &str, m: Menu| {
-            Button::ghost(id).sized(ButtonSize::Sm).editor_icon(ic.to_string()).icon_end("chevron-down").selected(dropdown.as_ref() == Some(&m))
+            Button::ghost(id).sized(ButtonSize::Sm).editor_icon(ic.to_string()).icon_end("chevron-down").has_popup().selected(dropdown.as_ref() == Some(&m))
         };
         let mark_btn = |id: &'static str, ic: &'static str, tip: &'static str, keys: &'static str, md: Option<&'static str>, mark: Mark, get: fn(&Marks) -> bool| {
             let active = self.mark_active(get);
@@ -1685,7 +1758,7 @@ impl Editor {
             Button::ghost("ttb-merge").sized(ButtonSize::Sm).editor_icon("merge-cells").disabled(true)
         };
         let align_icon = match align {
-            Align::Left => "align-left",
+            Align::Left | Align::Justify => "align-left",
             Align::Center => "align-center",
             Align::Right => "align-right",
         };
@@ -1693,7 +1766,7 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(merge_btn)
             .when(!md, |d| d.child(sep()).child(
-                Button::ghost("ttb-bg").sized(ButtonSize::Sm).editor_icon("palette").selected(matches!(dropdown, Some(Menu::CellBg)))
+                Button::ghost("ttb-bg").sized(ButtonSize::Sm).editor_icon("palette").has_popup().selected(matches!(dropdown, Some(Menu::CellBg)))
                     .when(!matches!(dropdown, Some(Menu::CellBg)), |d| d.tip_above(crate::settings::text("单元格背景颜色"), None))
                     .on_mouse_down(MouseButton::Left, toggle(Menu::CellBg)),
             ))
@@ -1761,7 +1834,7 @@ impl Editor {
         let x_color = if md { 0. } else { f32::min(at_x[13], w - CALLOUT_PANEL_W).max(0.) };
         let drop_el: Option<AnyElement> = match dropdown {
             Some(Menu::TurnInto) => {
-                let mut list = Popover::new("ttb-turn-menu").menu().min_w(px(200.)).fit(f32::from(turn_height)).on_scroll(|_, _, cx| cx.stop_propagation());
+                let mut list = Popover::new("ttb-turn-menu").menu().w(px(crate::design::menu_w::SM)).fit(f32::from(turn_height)).on_scroll(|_, _, cx| cx.stop_propagation());
                 for (i, it) in TURN_ITEMS.iter().enumerate() {
                     let k = (it.kind)();
                     if matches!(k, BlockKind::Callout { .. }) {
@@ -1813,7 +1886,7 @@ impl Editor {
                 };
                 let list = Popover::new("ttb-align-menu")
                     .menu()
-                    .w(px(232.))
+                    .w(px(crate::design::menu_w::SM))
                     .child(h("tta-l", "align-left", crate::settings::text("左对齐"), crate::shortcuts::hint("editor::AlignLeft", "⌘ + Shift + L"), Align::Left))
                     .child(h("tta-c", "align-center", crate::settings::text("居中对齐"), crate::shortcuts::hint("editor::AlignCenter", "⌘ + Shift + E"), Align::Center))
                     .child(h("tta-r", "align-right", crate::settings::text("右对齐"), crate::shortcuts::hint("editor::AlignRight", "⌘ + Shift + R"), Align::Right))
@@ -1879,7 +1952,7 @@ impl Editor {
             })
         };
         let set_sub = |s: Option<BlockSub>| {
-            cx.listener(move |e: &mut Editor, _: &MouseMoveEvent, window, cx| {
+            crate::design::sub_move(cx.listener(move |e: &mut Editor, _: &MouseMoveEvent, window, cx| {
                 if window.last_input_was_touch() { return; }
                 if let Some(Menu::Block { sub, .. }) = &mut e.menu
                     && *sub != s
@@ -1887,7 +1960,7 @@ impl Editor {
                     *sub = s;
                     cx.notify();
                 }
-            })
+            }))
         };
         let plain = |id: &'static str, ic: &'static str, label: &'static str, a: BlockAct| {
             row(id, ic, label, false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(a))
@@ -1896,7 +1969,7 @@ impl Editor {
         let m = Popover::new("block-menu")
             .menu()
             .w(px(MENU_W))
-            .child(row("bm-indent", "indent-align", crate::settings::text("缩进"), true, sub == Some(BlockSub::Indent)).on_mouse_move(set_sub(Some(BlockSub::Indent))))
+            .child(row("bm-indent", "indent-align", crate::settings::text("缩进"), true, sub == Some(BlockSub::Indent)).on_mouse_move(set_sub(Some(BlockSub::Indent))).on_mouse_down(MouseButton::Left, super::touch::tap_sub(cx, BlockSub::Indent)))
             .child(separator_h().on_mouse_move(set_sub(None)))
             .child(plain("bm-cut", "scissors", crate::settings::text("剪切"), BlockAct::Cut))
             .child(plain("bm-copy", "copy", crate::settings::text("复制"), BlockAct::Copy))
@@ -1924,15 +1997,12 @@ impl Editor {
                     row_off(id, ic, label).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 }
             };
-            Popover::new("bm-indent-sub")
+            crate::design::beside_in(MENU_W, 0., 4., Popover::new("bm-indent-sub")
                 .menu()
-                .absolute()
-                .left(px(MENU_W + 4.))
-                .top_0()
+                .submenu()
                 .w(px(MENU_W))
                 .child(indent_row("in-inc", "indent-increase", crate::settings::text("增加缩进"), None, self.core.can_indent(block), BlockAct::Indent))
-                .child(indent_row("in-dec", "indent-decrease", crate::settings::text("减少缩进"), Some("Shift + Tab"), self.core.can_outdent(block), BlockAct::Outdent))
-                .into_any_element()
+                .child(indent_row("in-dec", "indent-decrease", crate::settings::text("减少缩进"), Some("Shift + Tab"), self.core.can_outdent(block), BlockAct::Outdent)))
         });
         let el = div()
             .relative()

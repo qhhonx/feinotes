@@ -15,7 +15,7 @@ use crate::store::Store;
 use crate::editor_theme::{self as theme, Theme, craft};
 use crate::editor_ui::{ROW_RADIUS, TipExt, ToastKind, icon};
 #[cfg(not(target_os = "ios"))]
-use crate::design::toolbar::{TOOLBAR_H, toolbar_layout, w as tw};
+use crate::design::toolbar::{TOOLBAR_GAP, TOOLBAR_H, toolbar_layout, w as tw};
 #[cfg(not(target_os = "ios"))]
 use crate::design::{Button, ButtonGroupSeparator, ButtonSize, Toggle, Toolbar};
 use gpui::{prelude::FluentBuilder, *};
@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use web_time::Instant;
+use crate::design::Pointer;
 
 /// Smallest image width and crop box side (`ZM`).
 pub(super) const MIN: f32 = 32.;
@@ -159,6 +160,14 @@ struct Lightbox {
     moved: bool,
     /// The decoded, rotated (and cropped) pixels for (rot, image).
     rotated: Option<(u8, BlockId, Option<Arc<RenderImage>>)>,
+    /// Touch: the scale that fits the screen (a pinch does not go below it).
+    fit: f32,
+    /// Touch: how far a finger has dragged a picture that fits the screen, sideways
+    /// (to the next one) or down (to put the viewer away), and which of the two.
+    pull: (f32, f32),
+    pull_side: bool,
+    /// The note had the keyboard's focus when the viewer opened, and takes it back.
+    refocus: bool,
 }
 
 #[cfg(all(target_family = "wasm", feature = "web-sync"))]
@@ -190,8 +199,8 @@ pub struct ImageUi {
     lightbox: Option<Lightbox>,
     lb_focus: FocusHandle,
     chrome_task: Option<Task<()>>,
-    toast: Option<(ToastKind, SharedString, Instant)>,
-    toast_task: Option<Task<()>>,
+    /// The window its toasts go to (`design::toast`).
+    window: AnyWindowHandle,
     remote: RefCell<HashMap<String, Remote>>,
     remote_dir: PathBuf,
     /// Bumped when remote images arrive or are retried (every row re-measures).
@@ -208,13 +217,33 @@ type Decoded = Result<Arc<RenderImage>, ImageCacheError>;
 /// its frames, so its pixels are kept.
 struct Slot { path: Option<Arc<Path>>, image: Option<Decoded>, used: Instant, windows: HashMap<WindowId, Instant>, generation: Arc<()>, waiters: Vec<EntityId>, ready: Option<Instant>, whole: bool, wanted: Arc<AtomicU64> }
 
-/// Decoded document pictures (editor and Home cards). gpui's global asset
+/// Decoded document pictures (editor and folder page cards). gpui's global asset
 /// cache keeps every image it has decoded until the app quits; this one lets go
 /// of pictures unused for 30 seconds, or sooner when the offscreen cache
 /// exceeds 64 MiB, freeing their pixels and atlas textures. Pictures are
 /// decoded at the size they are shown (`picture`), not at the file's, and
 /// once on screen keep only their atlas texture (`RenderImage::hollow`).
-pub struct DocImages(Rc<RefCell<HashMap<Resource, Slot>>>, u8);
+/// The decodes, sweeps left to release freed memory, and whether the sweep runs: every 2 s while
+/// anything is decoded, not at all while nothing is (#497).
+pub struct DocImages(Rc<RefCell<HashMap<Resource, Slot>>>, u8, bool);
+
+impl DocImages {
+    /// Starts the sweep (from inside an update of the cache: `self.2` is set here).
+    fn keep_sweeping(&mut self, cx: &mut App) {
+        if std::mem::replace(&mut self.2, true) { return }
+        let Some(e) = PICTURES.with(|p| p.borrow().clone()) else { return };
+        cx.spawn(async move |cx| loop {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let go_on = e.update(cx, |c, cx| {
+                let _s = crate::devtools::span("image-sweep");
+                c.sweep(cx);
+                c.2 = !c.0.borrow().is_empty() || c.1 > 0 || DECODED.load(std::sync::atomic::Ordering::Relaxed);
+                c.2
+            });
+            if !go_on { break }
+        }).detach();
+    }
+}
 
 thread_local! {
     static PICTURES: RefCell<Option<Entity<DocImages>>> = const { RefCell::new(None) };
@@ -232,10 +261,33 @@ thread_local! {
 static DECODERS: std::sync::LazyLock<async_lock::Semaphore> = std::sync::LazyLock::new(|| {
     async_lock::Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(2, 4))
 });
-/// Decodes waiting for a decoder, taken in the order they were asked for: the
-/// order pictures paint in, top to bottom.
+/// More decoders while a 瀑布流 is on screen (`boost_decoders`): the cores but two, 10 at
+/// most in all. A PNG shrinks row by row as it decodes, so each holds little.
+static EXTRA: std::sync::LazyLock<async_lock::Semaphore> = std::sync::LazyLock::new(|| {
+    let n = std::thread::available_parallelism().map_or(2, |n| n.get());
+    let base = (n / 2).clamp(2, 4);
+    async_lock::Semaphore::new(n.saturating_sub(2).clamp(base, 10) - base)
+});
+/// Until when (`ms`) the extra decoders may run.
+static BOOST: AtomicU64 = AtomicU64::new(0);
+/// Decodes waiting for a decoder, taken in the order they were asked for (the
+/// order pictures paint in, top to bottom), save those a view ranked (`rank_pictures`).
 static QUEUE: std::sync::Mutex<Vec<Job>> = std::sync::Mutex::new(Vec::new());
 static SEQ: AtomicU64 = AtomicU64::new(0);
+/// How soon each file is wanted, as the last view to rank them said: lower first, all before
+/// the unranked.
+static RANKS: std::sync::Mutex<Option<HashMap<Arc<Path>, u32>>> = std::sync::Mutex::new(None);
+/// Each file's last decode shrunk to a few pixels a side, with its mean colour: drawn blurred
+/// in its place while it decodes again. Kept past the decodes (a few KiB each), up to `TINY_MAX`.
+/// The last field: drawn since its atlas tile last went (`DocImages::sweep`).
+static TINY: std::sync::Mutex<Option<HashMap<Arc<Path>, (Arc<RenderImage>, Hsla, Instant, bool)>>> = std::sync::Mutex::new(None);
+const TINY_MAX: usize = 4000;
+const TINY_SIDE: u32 = 24;
+/// A tiny picture not drawn for this long leaves the atlases (its pixels stay here). Tiles a few
+/// pixels a side, one per picture a 瀑布流 showed, sat beside the big ones in every texture and
+/// kept each from being freed when its big picture went: 2 GB of textures after scrolling
+/// through 3,000 pictures, against under 300 MB without them.
+const TINY_IN_ATLAS: Duration = Duration::from_secs(2);
 /// When each window last drew a frame (`ms`), for the decoders.
 static FRAME_MS: std::sync::Mutex<Vec<(WindowId, u64)>> = std::sync::Mutex::new(Vec::new());
 static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
@@ -247,12 +299,18 @@ struct Job { seq: u64, work: Work, slot: std::sync::Weak<()>, wanted: Arc<Atomic
 /// Runs the earliest waiting decode, or skips it (None) when its slot is gone
 /// or the last frame of its window no longer drew it (scrolled past).
 async fn run_next() {
-    let _permit = DECODERS.acquire().await;
-    let job = { let mut q = QUEUE.lock().unwrap(); q.iter().enumerate().min_by_key(|(_, j)| j.seq).map(|(i, _)| i).map(|i| q.swap_remove(i)) };
+    let extra = if BOOST.load(Ordering::Relaxed) > ms() { EXTRA.try_acquire() } else { None };
+    let _permit = match extra { Some(p) => p, None => DECODERS.acquire().await };
+    let job = {
+        let mut q = QUEUE.lock().unwrap();
+        let ranks = RANKS.lock().unwrap();
+        let rank = |j: &Job| match (&j.work, ranks.as_ref()) { (Ok((p, _)), Some(r)) => r.get(p).copied().unwrap_or(u32::MAX), _ => u32::MAX };
+        q.iter().enumerate().min_by_key(|(_, j)| (rank(j), j.seq)).map(|(i, _)| i).map(|i| q.swap_remove(i))
+    };
     let Some(job) = job else { return };
     let frame = FRAME_MS.lock().unwrap().iter().find(|(w, _)| *w == job.window).map_or(0, |f| f.1);
     let skip = job.slot.strong_count() == 0 || job.wanted.load(Ordering::Relaxed) < frame;
-    let d = if skip { None } else { Some(match job.work { Ok((p, c)) => decode(&p, c), Err(fut) => fut.await }) };
+    let d = if skip { None } else { Some(match job.work { Ok((p, c)) => decode_kept(&p, c), Err(fut) => fut.await }) };
     if d.is_some() { DECODED.store(true, Ordering::Relaxed); }
     let _ = job.out.set(d).await;
 }
@@ -262,13 +320,7 @@ static DECODED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 const UNUSED: Duration = Duration::from_secs(30);
 
 pub fn init_pictures(cx: &mut App) {
-    let e = cx.new(|cx: &mut Context<DocImages>| {
-        cx.spawn(async |this, cx| loop {
-            cx.background_executor().timer(Duration::from_secs(2)).await;
-            if this.update(cx, |c, cx| c.sweep(cx)).is_err() { break }
-        }).detach();
-        DocImages(Rc::default(), 0)
-    });
+    let e = cx.new(|_| DocImages(Rc::default(), 0, false));
     PICTURES.with(|p| { *p.borrow_mut() = Some(e); });
 }
 
@@ -334,6 +386,16 @@ pub fn picture(path: &Path, long: f32) -> Img {
     match PICTURES.with(|p| p.borrow().clone()) { Some(e) => im.image_cache(&e).load_visible_only(), None => im }
 }
 
+/// `picture`, loaded whenever it is laid out, on screen or not: a 瀑布流's cards just past the
+/// view decode before they come into it.
+pub fn picture_eager(path: &Path, long: f32) -> Img {
+    let cap = cap(long * SCALE.with(|s| s.get()));
+    let uri = SharedUri::from(format!("docpic:{cap}:{}", path.display()));
+    KEYS.with(|k| { k.borrow_mut().entry(uri.clone()).or_insert_with(|| (Arc::from(path), cap)); });
+    let im = img(uri);
+    match PICTURES.with(|p| p.borrow().clone()) { Some(e) => im.image_cache(&e), None => im }
+}
+
 /// A board's image file (`board::render`), painted by hand: the pixels
 /// straight from the picture cache, decoded for a long edge of `long`
 /// logical pixels; None until they arrive (the view being painted is
@@ -346,10 +408,53 @@ pub fn board_picture(path: &Path, long: f32, window: &mut Window, cx: &mut App) 
     e.update(cx, |c, cx| c.load(&Resource::Uri(uri), window, cx))?.ok()
 }
 
-/// Decodes `path` with its long edge at most `cap` pixels (0: as is). The
-/// shrunken image keeps the file's size for layout through its scale factor.
-fn decode(path: &Path, cap: u32) -> Decoded {
+/// The extra decoders run for the next second: a 瀑布流 asks each frame it is drawn.
+pub fn boost_decoders() { BOOST.store(ms() + 1000, Ordering::Relaxed); }
+
+/// Which pictures a view wants first, lowest first (a 瀑布流: those on screen, nearest the
+/// middle, then those coming). Replaces the last ranking.
+pub fn rank_pictures(ranks: HashMap<Arc<Path>, u32>) { *RANKS.lock().unwrap() = Some(ranks); }
+
+/// `path`'s last decode a few pixels a side, to draw stretched (soft as a blur) while it
+/// decodes, and its mean colour.
+pub fn tiny(path: &Path) -> Option<(Arc<RenderImage>, Hsla)> {
+    let mut t = TINY.lock().unwrap();
+    let e = t.as_mut()?.get_mut(path)?;
+    e.2 = Instant::now();
+    e.3 = true;
+    Some((e.0.clone(), e.1))
+}
+
+/// When the picture `picture(path, long)` draws arrived: None while nothing of it is decoded,
+/// long ago when another size of it stands in.
+pub fn picture_ready(path: &Path, long: f32, cx: &App) -> Option<Instant> {
+    let cap = cap(long * SCALE.with(|s| s.get()));
+    let uri = SharedUri::from(format!("docpic:{cap}:{}", path.display()));
+    let e = PICTURES.with(|p| p.borrow().clone())?;
+    let map = e.read(cx).0.clone();
+    let map = map.borrow();
+    if let Some(s) = map.get(&Resource::Uri(uri)) && s.image.is_some() { return Some(s.ready.unwrap_or(*START)) }
+    map.values().any(|s| s.path.as_deref() == Some(path) && matches!(s.image, Some(Ok(_)))).then_some(*START)
+}
+
+/// Decodes `path` with its long edge at most `cap` pixels (0: as is), keeping a few pixels of
+/// it for `tiny`.
+fn decode_kept(path: &Path, cap: u32) -> Decoded {
     let (im, w, _) = shrunk(path, cap)?;
+    if cap > 0 {
+        let mut t = im.thumbnail(TINY_SIDE, TINY_SIDE).into_rgba8();
+        let n = (t.width() * t.height()).max(1) as u64;
+        let sum = t.pixels().fold([0u64; 3], |s, p| [s[0] + p[0] as u64, s[1] + p[1] as u64, s[2] + p[2] as u64]);
+        let mean: Hsla = gpui::Rgba { r: (sum[0] / n) as f32 / 255., g: (sum[1] / n) as f32 / 255., b: (sum[2] / n) as f32 / 255., a: 1. }.into();
+        for px in t.as_chunks_mut::<4>().0 { px.swap(0, 2); }
+        let small = Arc::new(RenderImage::new(vec![image::Frame::new(t)]));
+        TINY.lock().unwrap().get_or_insert_with(HashMap::new).insert(Arc::from(path), (small, mean, Instant::now(), false));
+    }
+    finish(im, w)
+}
+
+/// The shrunken image keeps the file's size for layout through its scale factor.
+fn finish(im: image::DynamicImage, w: u32) -> Decoded {
     let mut rgba = im.into_rgba8();
     for px in rgba.as_chunks_mut::<4>().0 { px.swap(0, 2); }
     let scale = rgba.width() as f32 / w.max(1) as f32;
@@ -360,16 +465,57 @@ fn decode(path: &Path, cap: u32) -> Decoded {
 /// is), shrunk while decoding as `decode` does (board image sources).
 pub fn decode_rgba(path: &Path, cap: u32) -> Option<image::RgbaImage> { shrunk(path, cap).ok().map(|(im, _, _)| im.into_rgba8()) }
 
-fn oriented_dimensions(w: u32, h: u32, orientation: image::metadata::Orientation) -> (u32, u32) {
-    use image::metadata::Orientation::*;
-    match orientation {
-        Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH => (h, w),
-        _ => (w, h),
+/// A photo's EXIF orientation (#515): a phone stores a portrait shot landscape and says how to turn
+/// it. A JPEG's comes from its APP1 `Exif` segment (the `image` crate here has no JPEG decoder of its
+/// own), a TIFF's from its decoder. A PNG's `eXIf` is left alone: PNGs decode row by row
+/// (`decode_png`), never turned, and their size must say the same.
+pub(crate) fn orientation_of(bytes: &[u8]) -> image::metadata::Orientation {
+    use image::{ImageDecoder as _, metadata::Orientation};
+    let o = if bytes.starts_with(&[0xFF, 0xD8]) { jpeg_exif(bytes).and_then(Orientation::from_exif_chunk) }
+        else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") { image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok().and_then(|r| r.into_decoder().ok()).and_then(|mut d| d.orientation().ok()) }
+        else { None };
+    o.unwrap_or(Orientation::NoTransforms)
+}
+
+/// A JPEG's Exif data (from its TIFF header on), walking the segments before the scan.
+fn jpeg_exif(b: &[u8]) -> Option<&[u8]> {
+    let mut i = 2;
+    while i + 4 <= b.len() && b[i] == 0xFF {
+        let (marker, len) = (b[i + 1], u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize);
+        if marker == 0xDA || len < 2 { return None }
+        let seg = b.get(i + 4..i + 2 + len)?;
+        if marker == 0xE1 && let Some(tiff) = seg.strip_prefix(b"Exif\0\0") { return Some(tiff) }
+        i += 2 + len;
     }
+    None
+}
+
+/// An orientation that turns the picture a quarter: its width and height swap.
+pub(crate) fn turns(o: image::metadata::Orientation) -> bool {
+    use image::metadata::Orientation::*;
+    matches!(o, Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH)
+}
+
+/// `path`'s size as shown, its EXIF orientation applied (a header and the Exif segment read, not
+/// the pixels).
+pub(crate) fn shown_dims(path: &Path) -> Option<(u32, u32)> {
+    let f = fdl_core::vfs::File::open(path).ok()?;
+    let (w, h) = image::ImageReader::new(std::io::BufReader::new(f)).with_guessed_format().ok()?.into_dimensions().ok()?;
+    let mut head = vec![];
+    if let Ok(f) = fdl_core::vfs::File::open(path) { let _ = std::io::Read::read_to_end(&mut std::io::Read::take(f, 256 * 1024), &mut head); }
+    Some(if turns(orientation_of(&head)) { (h, w) } else { (w, h) })
+}
+
+/// `path` decoded whole and turned as its EXIF says.
+pub(crate) fn decode_shown(path: &Path) -> Option<image::DynamicImage> {
+    let bytes = fdl_core::vfs::read(path).ok()?;
+    let mut im = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok()?.decode().ok()?;
+    im.apply_orientation(orientation_of(&bytes));
+    Some(im)
 }
 
 /// `path` decoded with its long edge at most `cap` (0: as is), with the
-/// file's own size.
+/// file's own size (as shown: a photo's EXIF orientation applied, #515).
 fn shrunk(path: &Path, cap: u32) -> Result<(image::DynamicImage, u32, u32), ImageCacheError> {
     // A PNG streams from the file, never read whole.
     let (im, w, h) = match if cap > 0 { decode_png(path, cap) } else { None } {
@@ -380,18 +526,13 @@ fn shrunk(path: &Path, cap: u32) -> Result<(image::DynamicImage, u32, u32), Imag
             let jpeg = if format == image::ImageFormat::Jpeg && cap > 0 {
                 std::panic::catch_unwind(|| decode_jpeg(&bytes, cap)).ok().flatten()
             } else { None };
-            match jpeg {
+            let (mut im, w, h) = match jpeg {
                 Some(j) => j,
-                None => {
-                    use image::ImageDecoder as _;
-                    let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format).into_decoder()?;
-                    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-                    let mut im = image::DynamicImage::from_decoder(decoder)?;
-                    im.apply_orientation(orientation);
-                    let (w, h) = (im.width(), im.height());
-                    (im, w, h)
-                }
-            }
+                None => { let im = image::load_from_memory_with_format(&bytes, format)?; let (w, h) = (im.width(), im.height()); (im, w, h) }
+            };
+            let o = orientation_of(&bytes);
+            im.apply_orientation(o);
+            if turns(o) { (im, h, w) } else { (im, w, h) }
         }
     };
     let long = w.max(h);
@@ -466,15 +607,11 @@ fn decode_jpeg(bytes: &[u8], cap: u32) -> Option<(image::DynamicImage, u32, u32)
     let pixels = d.decode().ok()?;
     let out = d.info()?;
     let (ow, oh) = (out.width as u32, out.height as u32);
-    let mut im = match out.pixel_format {
+    let im = match out.pixel_format {
         PixelFormat::RGB24 => image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(ow, oh, pixels)?),
         PixelFormat::L8 => image::DynamicImage::ImageLuma8(image::GrayImage::from_raw(ow, oh, pixels)?),
         _ => return None,
     };
-    let orientation = d.exif_data().and_then(image::metadata::Orientation::from_exif_chunk)
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
-    im.apply_orientation(orientation);
-    let (w, h) = oriented_dimensions(w, h, orientation);
     Some((im, w, h))
 }
 
@@ -507,8 +644,11 @@ impl DocImages {
                     }
                     continue
                 }
+                // What it holds in the atlas, by its size: a hollowed picture has no pixels left
+                // here, and counted as nothing it never pushed the cache past its cap (a 瀑布流
+                // scrolled through 3,000 pictures kept 2 GB of textures).
                 let size = match &s.image {
-                    Some(Ok(im)) => (0..im.frame_count()).map(|i| im.as_bytes(i).map_or(0, |bytes| bytes.len())).sum(),
+                    Some(Ok(im)) => (0..im.frame_count().max(1)).map(|i| { let z = im.size(i); z.width.0.max(0) as usize * z.height.0.max(0) as usize * 4 }).sum(),
                     _ => 0,
                 };
                 bytes += size;
@@ -526,6 +666,22 @@ impl DocImages {
         });
         if !gone.is_empty() || hollowed > 0 || DECODED.swap(false, std::sync::atomic::Ordering::Relaxed) { self.1 = 3; }
         for im in gone { cx.drop_image(im, None); }
+        // The fewest-used tiny pictures past their cap go, a tenth at a time.
+        let old: Vec<Arc<RenderImage>> = {
+            let mut t = TINY.lock().unwrap();
+            let mut old = match t.as_mut().filter(|t| t.len() > TINY_MAX) {
+                Some(t) => {
+                    let mut by: Vec<(Arc<Path>, Instant)> = t.iter().map(|(p, e)| (p.clone(), e.2)).collect();
+                    by.sort_by_key(|(_, u)| *u);
+                    by.into_iter().take(TINY_MAX / 10).filter_map(|(p, _)| t.remove(&p).map(|e| e.0)).collect()
+                }
+                None => vec![],
+            };
+            // And those no longer drawn leave the atlases, kept here for the next time.
+            for e in t.iter_mut().flat_map(|t| t.values_mut()).filter(|e| e.3 && now - e.2 > TINY_IN_ATLAS) { e.3 = false; old.push(e.0.clone()); }
+            old
+        };
+        for im in old { cx.drop_image(im, None); }
         // Command buffers can release their last references after this sweep.
         if self.1 > 0 { self.1 -= 1; release_freed(); }
     }
@@ -588,6 +744,7 @@ impl ImageCache for DocImages {
             let key = key_of(r);
             let generation = Arc::new(());
             let wanted = Arc::new(AtomicU64::new(if untracked { u64::MAX } else { ms() }));
+            self.keep_sweeping(cx);
             self.0.borrow_mut().insert(r.clone(), Slot { path: key.as_ref().map(|k| k.0.clone()), image: None, used: now, windows: HashMap::from([(id, now)]), generation: generation.clone(), waiters: vec![window.current_view()], ready: None, whole: untracked, wanted: wanted.clone() });
             let generation = Arc::downgrade(&generation);
             // Animated GIFs keep all their frames at full size (gpui's loader).
@@ -634,12 +791,7 @@ impl ImageCache for DocImages {
 }
 
 impl ImageUi {
-    #[cfg(target_os = "ios")]
-    pub(super) fn local(&self, src: &str) -> Option<PathBuf> {
-        match self.resolve(src) { Src::Local(path) => Some(path), _ => None }
-    }
-
-    pub fn new(cx: &mut App) -> Self {
+    pub fn new(window: AnyWindowHandle, cx: &mut App) -> Self {
         ImageUi {
             root: Store::root_dir(),
             dims: RefCell::default(),
@@ -654,8 +806,7 @@ impl ImageUi {
             lightbox: None,
             lb_focus: cx.focus_handle(),
             chrome_task: None,
-            toast: None,
-            toast_task: None,
+            window,
             remote: RefCell::default(),
             remote_dir: Store::assets_dir().join("remote"),
             generation: 0,
@@ -729,20 +880,50 @@ impl ImageUi {
         if let Some(d) = self.dims.borrow().get(p) {
             return *d;
         }
-        use image::ImageDecoder as _;
-        let d = fdl_core::vfs::File::open(p).ok()
-            .map(|f| image::ImageReader::new(std::io::BufReader::new(f)))
-            .and_then(|r| r.with_guessed_format().ok())
-            .and_then(|r| r.into_decoder().ok())
-            .map(|mut decoder| {
-                let (w, h) = decoder.dimensions();
-                let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-                let (w, h) = oriented_dimensions(w, h, orientation);
-                (w as f32, h as f32)
-            });
+        // The web client's pictures come on first use (a cover asks only this): not known yet, not
+        // remembered as missing; the window draws again when it comes.
+        if !p.fs_exists() && fdl_core::vfs::pending(p) { return None }
+        let d = shown_dims(p).map(|(w, h)| (w as f32, h as f32));
         self.dims.borrow_mut().insert(p.to_path_buf(), d);
         d
     }
+
+    /// The file a local image is (or, missing, where it was looked for) and
+    /// whether it is there, read from the source each time (#544); not for a
+    /// web image, whose copy in the cache isn't the user's file.
+    fn on_disk(&self, src: &str) -> Option<(PathBuf, bool)> {
+        if src.starts_with("http://") || src.starts_with("https://") { return None }
+        match self.resolve(src) {
+            Src::Local(p) => Some((p, true)),
+            Src::Missing => image_path_in(&self.root, src).map(|p| (p, false)),
+            _ => None,
+        }
+    }
+}
+
+/// `p` from the top-level folder `root` holding it (as the system writes it),
+/// else the whole path: what the image toolbar shows (#544).
+fn shown_path(p: &Path, root: &Path) -> String {
+    crate::copy_path::shown(p.strip_prefix(root).ok().filter(|r| !r.as_os_str().is_empty()).unwrap_or(p))
+}
+
+/// `s` with its middle cut to "…" so `keep` characters remain, half from
+/// either end (the folder it starts in and the file name both stay).
+fn cut_middle(s: &str, keep: usize) -> String {
+    let n = s.chars().count();
+    if n <= keep { return s.to_string() }
+    let tail = keep / 2;
+    let head = keep - tail;
+    let mut out: String = s.chars().take(head).collect();
+    out.push('…');
+    out.extend(s.chars().skip(n - tail));
+    out
+}
+
+/// The nearest folder of `p` that is there: what 在访达中显示 opens for an
+/// image that is missing.
+fn nearest_dir(p: &Path) -> Option<PathBuf> {
+    p.ancestors().skip(1).find(|d| !d.as_os_str().is_empty() && d.fs_is_dir()).map(Path::to_path_buf)
 }
 
 /// Laid-out size of an image.
@@ -861,14 +1042,16 @@ fn loading_el() -> AnyElement {
 
 /// The error box: its content depends on the box size. A quiet fill in a
 /// hairline, crisp corners, 13pt secondary text and a link-coloured 点击重试.
-fn error_el(w: f32, h: f32, missing: bool, blocked: bool, border: Hsla, retry: Option<Rc<dyn Fn(&mut App)>>) -> AnyElement {
+/// `missing`: the file a missing image was looked for at, shown under 文件不存在
+/// when there is room (#544).
+fn error_el(w: f32, h: f32, missing: Option<&Path>, blocked: bool, border: Hsla, retry: Option<Rc<dyn Fn(&mut App)>>) -> AnyElement {
     let text = |s: &'static str| div().text_size(px(13.)).line_height(px(24.)).my(px(4.)).child(s);
     let link = |s: &'static str| {
         let r = retry.clone();
         div()
             .id("img-retry")
             .text_color(Theme::link())
-            .cursor_pointer()
+            .cursor_control()
             .child(s)
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 cx.stop_propagation();
@@ -877,7 +1060,11 @@ fn error_el(w: f32, h: f32, missing: bool, blocked: bool, border: Hsla, retry: O
                 }
             })
     };
-    let body = if missing {
+    // 12pt UI text runs about 7pt a character; the box keeps 15 either side
+    let path = missing.filter(|_| w > 120. && h > 96.).map(|p| {
+        div().text_size(px(12.)).line_height(px(16.)).whitespace_nowrap().child(cut_middle(&crate::copy_path::shown(p), ((w - 30.) / 7.) as usize))
+    });
+    let body = if missing.is_some() {
         (w > 58. && h > 58.).then(|| text(crate::settings::text("文件不存在")).into_any_element())
     } else if blocked && w > 220. && h > 58. {
         Some(text("").flex().child(crate::settings::tr("未自动下载网络图片，", "Web image not downloaded. ")).child(link(crate::settings::tr("点击加载", "Load"))).into_any_element())
@@ -905,6 +1092,7 @@ fn error_el(w: f32, h: f32, missing: bool, blocked: bool, border: Hsla, retry: O
         .font_family(theme::DOC_UI_FONT)
         .when(w > 120. && h > 162., |d| d.child(icon("image-broken", 56., Theme::icon()).mb(px(8.))))
         .children(body)
+        .children(path)
         .into_any_element()
 }
 
@@ -976,15 +1164,15 @@ impl R<'_> {
                             .rounded(px(radius))
                             .object_fit(ObjectFit::Fill)
                             .with_loading(loading_el)
-                            .with_fallback(move || error_el(bw, bh, false, false, ring, Some(r.clone())))
+                            .with_fallback(move || error_el(bw, bh, None, false, ring, Some(r.clone())))
                             .id(("img", id.0)),
                     )
                     .into_any_element()
             }
             Src::Pending => loading_el(),
-            Src::Missing => error_el(bw, bh, true, false, ring, None),
-            Src::Failed => error_el(bw, bh, false, false, ring, Some(retry)),
-            Src::Blocked => error_el(bw, bh, false, true, ring, Some(retry)),
+            Src::Missing => error_el(bw, bh, image_path_in(&ed.library_root, src).as_deref(), false, ring, None),
+            Src::Failed => error_el(bw, bh, None, false, ring, Some(retry)),
+            Src::Blocked => error_el(bw, bh, None, true, ring, Some(retry)),
         };
         // `.img:after`: drawn inside the image — a 2pt accent ring when
         // selected, the quiet hairline under the pointer.
@@ -1011,7 +1199,7 @@ impl R<'_> {
             .flex_none()
             .w(px(bw))
             .h(px(bh))
-            .cursor(CursorStyle::PointingHand)
+            .cursor(CursorStyle::Arrow)
             .child(content)
             .children(outline)
             .when_some(handles, |d, hs| d.children(hs))
@@ -1022,7 +1210,7 @@ impl R<'_> {
                 cx.listener(move |e, ev: &MouseDownEvent, window, cx| {
                     // Reading mode has no edit selection, but can still open a loaded image.
                     if ok && ev.click_count == 1 && !ev.modifiers.shift && e.img.crop.is_none()
-                        && (e.image_active(id, e.focus.is_focused(window)) || (browse_on_click && e.read_only)) {
+                        && (crate::design::touch() || e.image_active(id, e.focus.is_focused(window)) || (browse_on_click && e.read_only)) {
                         cx.stop_propagation();
                         window.prevent_default();
                         e.open_lightbox(id, window, cx);
@@ -1034,34 +1222,37 @@ impl R<'_> {
         // the caption grey, centred.
         let caption_el = show_caption.then(|| {
             let wrap = div().id(("image-caption", id.0)).mt(px(6.)).w_full().flex().font_family(theme::DOC_UI_FONT);
-            match ed.caption_field(id).filter(|_| can_edit) {
-                Some(f) => wrap
-                    .child(f)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|e, _, _, cx| {
-                            cx.stop_propagation();
-                            e.core.clear_block_sel();
-                            e.menu = None;
-                            cx.notify();
-                        }),
-                    )
-                    .into_any_element(),
-                None => wrap
+            if self.ghost || !can_edit {
+                return wrap
                     .justify_center()
                     .text_size(px(13.))
                     .line_height(px(20.))
                     .font_weight(FontWeight::LIGHT)
                     .text_color(Theme::caption())
                     .child(caption.clone().unwrap_or_default())
-                    .into_any_element(),
+                    .into_any_element();
             }
+            wrap
+                .child(ed.caption_view(id, super::caption::CaptionKind::Image, bw, cx))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|e, _, _, cx| {
+                        // Keep the image selected while its caption field is
+                        // clicked: an empty caption is only drawn while the
+                        // image is active, so clearing it would remove the
+                        // field before the click can focus it.
+                        cx.stop_propagation();
+                        e.menu = None;
+                        cx.notify();
+                    }),
+                )
+                .into_any_element()
         });
         div()
             .w_full()
             .flex()
             .map(|d| match b.align {
-                Align::Left => d.justify_start(),
+                Align::Left | Align::Justify => d.justify_start(),
                 Align::Center => d.justify_center(),
                 Align::Right => d.justify_end(),
             })
@@ -1708,6 +1899,66 @@ impl Editor {
             );
             widths.extend([tw::SEPARATOR, tw::BUTTON]);
         }
+        // #544: where the file is, from its top-level folder (the whole path on
+        // hover; a press copies what it shows), and 在访达中显示 — for a missing
+        // image, where it was looked for and the nearest folder that is there.
+        if let Some((path, there)) = self.img.on_disk(src).filter(|_| !cropping) {
+            let root = Store::active_dir();
+            let rel = path.strip_prefix(&root).is_ok_and(|r| !r.as_os_str().is_empty());
+            let full = shown_path(&path, &root);
+            let g = crate::design::geo();
+            let mut style = window.text_style();
+            style.font_family = crate::theme::ui_family().into();
+            let line_w = |t: &str| f32::from(window.text_system().shape_line(t.to_string().into(), px(g.text), &[style.to_run(t.len())], None).width);
+            let rest = toolbar_layout(&widths).1 + 2. * (tw::SEPARATOR + TOOLBAR_GAP) + tw::BUTTON + TOOLBAR_GAP;
+            let room = (240_f32).min(f32::from(viewport.size.width) - 16. - rest) - 2. * g.button_px;
+            let mut label = full.clone();
+            let mut keep = full.chars().count();
+            let mut lw = line_w(&label);
+            while lw > room && keep > 8 {
+                keep = (keep as f32 * room / lw).floor().min(keep as f32 - 1.) as usize;
+                label = cut_middle(&full, keep);
+                lw = line_w(&label);
+            }
+            let target = if there { Some(path.clone()) } else { nearest_dir(&path) };
+            let shows = lw <= room;
+            if shows || target.is_some() {
+                bar = bar.child(sep());
+                widths.push(tw::SEPARATOR);
+            }
+            if shows {
+                let abs = crate::copy_path::shown(&path);
+                let copy_tip = if rel { crate::settings::tr("复制相对路径", "Copy Relative Path") } else { crate::settings::tr("复制路径", "Copy Path") };
+                let copied = full.clone();
+                bar = bar.child(
+                    Button::ghost("itb-path").sized(ButtonSize::Sm).label(label)
+                        .tip_label(format!("{abs}\n{copy_tip}"), crate::ui::TipSide::Above)
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
+                            cx.stop_propagation();
+                            window.prevent_default();
+                            match crate::clipboard::FAKE_CLIPBOARD.lock().unwrap().as_mut() {
+                                Some(f) => *f = crate::clipboard::FakeClipboard { text: copied.clone(), ..Default::default() },
+                                None => cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())),
+                            }
+                            e.toast_kind(ToastKind::Success, if rel { crate::settings::tr("已复制相对路径", "Relative path copied") } else { crate::settings::tr("已复制路径", "Path copied") }, cx);
+                        })),
+                );
+                widths.push(lw + 2. * g.button_px);
+            }
+            if let Some(target) = target.filter(|_| crate::local_folders::can_reveal()) {
+                bar = bar.child(
+                    Button::ghost("itb-reveal").sized(ButtonSize::Sm).icon("folder")
+                        .tip_above(crate::local_folders::show_in_files(), None)
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            window.prevent_default();
+                            // a folder opens as itself; a file is shown selected in its folder
+                            if target.fs_is_dir() { cx.open_with_system(&target) } else { cx.reveal_path(&target) }
+                        }),
+                );
+                widths.push(tw::BUTTON);
+            }
+        }
         let (_, w) = toolbar_layout(&widths);
         let x = clampf(f32::from(rect.center().x) - w / 2., f32::from(viewport.left()) + 8., f32::from(viewport.right()) - w - 8.);
         let above = f32::from(rect.top()) - 8. - TOOLBAR_H;
@@ -1716,8 +1967,8 @@ impl Editor {
     }
 
     /// 添加描述 / 编辑描述: shows the description and puts the caret in it.
-    #[cfg(not(target_os = "ios"))]
-    fn edit_caption(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit_caption(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only { return; }
         if self.img.crop.is_some() {
             self.save_crop(false, window, cx);
         }
@@ -1749,6 +2000,10 @@ impl Editor {
     }
 
     // ---- lightbox
+
+    /// The viewer is up (iOS: its black room wants the status bar's light text).
+    #[cfg(mobile)]
+    pub fn viewer_open(&self) -> bool { self.img.lightbox.as_ref().is_some_and(|l| l.closing.is_none()) }
 
     #[cfg(target_os = "ios")]
     pub(super) fn image_toolbar(&self, _window: &Window, _cx: &mut Context<Self>) -> Option<AnyElement> { None }
@@ -1792,11 +2047,17 @@ impl Editor {
             opened: now,
             closing: None,
             chrome: false,
-            chrome_t: now - Duration::from_secs(1),
+            // a second ago, or the start of a browser's clock (it starts at 0)
+            chrome_t: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
             last_move: now,
             press: None,
             moved: false,
             rotated: None,
+            fit: 0.,
+            pull: (0., 0.),
+            pull_side: false,
+            // Touch: a picture tapped while reading leaves the keyboard down afterwards.
+            refocus: !crate::design::touch() || self.focus.is_focused(window),
         });
         crate::gpui_compat::focus(window, &self.img.lb_focus, cx);
         cx.notify();
@@ -1806,7 +2067,7 @@ impl Editor {
         let Some(lb) = &mut self.img.lightbox else { return };
         if lb.closing.is_none() {
             lb.closing = Some(Instant::now());
-            crate::gpui_compat::focus(window, &self.focus, cx);
+            if lb.refocus { crate::gpui_compat::focus(window, &self.focus, cx); } else { window.blur(cx); }
             cx.notify();
         }
     }
@@ -1873,6 +2134,47 @@ impl Editor {
         lb.orig = false;
         self.lb_clamp();
         cx.notify();
+    }
+
+    /// Touch: a finger panning in the viewer. Zoomed in, it moves the picture; a picture
+    /// that fits follows the finger sideways to the next one, or down to close.
+    fn lb_touch_pan(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let d = ev.delta.pixel_delta(px(20.));
+        let (dx, dy) = (f32::from(d.x), f32::from(d.y));
+        let zoomed = self.lb_size().zip(self.img.lightbox.as_ref()).is_some_and(|((w, h), lb)| w * lb.scale > lb.vp.0 + 0.5 || h * lb.scale > lb.vp.1 + 0.5);
+        let Some(lb) = &mut self.img.lightbox else { return };
+        if lb.closing.is_some() { return }
+        if zoomed && lb.pull == (0., 0.) {
+            lb.tx += dx;
+            lb.ty += dy;
+            self.lb_clamp();
+            return cx.notify();
+        }
+        if ev.touch_phase == TouchPhase::Started { lb.pull = (0., 0.); lb.pull_side = dx.abs() > dy.abs(); }
+        if lb.pull_side { lb.pull.0 += dx } else { lb.pull.1 += dy }
+        if matches!(ev.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            let (x, y) = lb.pull;
+            let side = lb.pull_side;
+            lb.pull = (0., 0.);
+            if !side && y > 90. {
+                // It fades out from where the finger left it.
+                lb.pull = (0., y);
+                crate::phone::haptic(crate::phone::Haptic::Light);
+                self.close_lightbox(window, cx);
+            } else if side && x.abs() > 70. {
+                self.lb_go(if x < 0. { 1 } else { -1 }, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Touch: a pinch zooms, down to the size that fits and no further once let go.
+    fn lb_pinch(&mut self, ev: &PinchEvent, cx: &mut Context<Self>) {
+        self.lb_zoom(1. + ev.delta, cx);
+        if matches!(ev.phase, TouchPhase::Ended | TouchPhase::Cancelled) && let Some(lb) = &mut self.img.lightbox && lb.fit > 0. && lb.scale < lb.fit {
+            (lb.scale, lb.tx, lb.ty) = (lb.fit, 0., 0.);
+            cx.notify();
+        }
     }
 
     fn lb_go(&mut self, d: isize, cx: &mut Context<Self>) {
@@ -1966,7 +2268,7 @@ impl Editor {
             bg.spawn(async move {
                 if crop == FULL {
                     let _ = fdl_core::vfs::copy(&path, &dest);
-                } else if let Ok((im, _, _)) = shrunk(&path, 0) {
+                } else if let Some(im) = decode_shown(&path) {
                     let _ = image_crop(im, crop).save(&dest);
                 }
             })
@@ -2014,9 +2316,6 @@ impl Editor {
             DocImages::remove(&picture.path, cx);
             false
         });
-        if self.img.toast.as_ref().is_some_and(|(_, _, t)| t.elapsed() >= Duration::from_secs(3)) {
-            self.img.toast = None;
-        }
         if !cx.has_active_drag() {
             self.img.file_drop = None;
         }
@@ -2064,6 +2363,7 @@ impl Editor {
         }
         if self.img.lightbox.as_ref().is_some_and(|l| l.need_fit) {
             self.lb_fit();
+            if let Some(lb) = &mut self.img.lightbox { lb.fit = lb.scale; }
         }
         self.lb_ensure_rotated(window, cx);
         if animating {
@@ -2086,7 +2386,11 @@ impl Editor {
         // Idle with the controls faded out: no pointer until the mouse moves.
         if !lb.chrome && k >= 1. { crate::gpui_compat::hide_cursor(cx); }
         let (sw, sh) = (w * lb.scale, h * lb.scale);
-        let (left, top) = (vw / 2. + lb.tx - sw / 2., vh / 2. + lb.ty - sh / 2.);
+        // Touch: a black room, as Photos shows a picture; it clears as the picture is pulled down.
+        let touch = crate::design::touch();
+        let (left, top) = (vw / 2. + lb.tx - sw / 2. + lb.pull.0, vh / 2. + lb.ty - sh / 2. + lb.pull.1);
+        let backdrop = if touch { 1. - (lb.pull.1.abs() / 300.).min(0.7) } else { 0.8 };
+        let chrome = if touch { 1. } else { chrome };
         let can_drag = sw > vw + 0.5 || sh > vh + 0.5;
         let pic = if lb.rot == 0 {
             let (frw, frh) = (crop[2] - crop[0], crop[3] - crop[1]);
@@ -2131,9 +2435,11 @@ impl Editor {
         let close = div()
             .id("lb-close")
             .absolute()
-            .top(px(20.))
-            .right(px(20.))
-            .size(px(40.))
+            // Windows and Linux draw their caption buttons in the header's top right: clear the row;
+            // touch: under the status bar, a 44pt target
+            .top(px(if touch { f32::from(window.insets().safe_area.top) + 8. } else if cfg!(any(target_os = "windows", target_os = "linux")) { crate::app::HEADER_H + 12. } else { 20. }))
+            .right(px(if touch { 16. } else { 20. }))
+            .size(px(if touch { 44. } else { 40. }))
             .rounded_full()
             .bg(theme::rgbaf(0x14, 0x15, 0x17, 0.6))
             .hover(|s| s.bg(theme::rgbaf(0x30, 0x33, 0x35, 0.75)))
@@ -2142,7 +2448,7 @@ impl Editor {
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
+            .cursor_control()
             .opacity(chrome)
             .child(icon("x", 20., white))
             .on_mouse_down(
@@ -2165,7 +2471,7 @@ impl Editor {
                 .child(icon(ic, 18., white))
                 .map(|d| {
                     if enabled {
-                        d.cursor_pointer().hover(|s| s.bg(theme::rgbaf(255, 255, 255, 0.16))).on_mouse_down(
+                        d.cursor_control().hover(|s| s.bg(theme::rgbaf(255, 255, 255, 0.16))).on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |e, _, window, cx| {
                                 cx.stop_propagation();
@@ -2190,7 +2496,7 @@ impl Editor {
             .bg(theme::rgbaf(0x14, 0x15, 0x17, 0.78))
             .border_1()
             .border_color(theme::rgbaf(255, 255, 255, 0.1))
-            .shadow(theme::shadow_panel())
+            .shadow(crate::design::shadow::popover())
             .flex()
             .items_center()
             .font_family(theme::ui_family())
@@ -2211,7 +2517,8 @@ impl Editor {
             .child(sep())
             .child(tool("lb-rotate", "rotate-ccw-square", crate::settings::text("旋转"), true, |e, _, cx| e.lb_rotate(cx)))
             .child(tool("lb-download", "download", crate::settings::text("下载"), true, |e, _, cx| e.lb_download(cx)));
-        let pill = div().absolute().bottom(px(20.)).left_0().w(px(vw)).flex().justify_center().opacity(chrome).child(pill);
+        // Touch: fingers zoom; the pill keeps to pointers.
+        let pill = div().absolute().bottom(px(20.)).left_0().w(px(vw)).flex().justify_center().opacity(if touch { 0. } else { chrome }).when(!touch, |d| d.child(pill));
 
         let layer = div()
             .id("lightbox")
@@ -2221,8 +2528,9 @@ impl Editor {
             .relative()
             .w(px(vw))
             .h(px(vh))
-            .bg(theme::rgbaf(0, 0, 0, 0.8))
+            .bg(theme::rgbaf(0, 0, 0, backdrop))
             .opacity(fade)
+            .on_pinch(cx.listener(|e, ev: &PinchEvent, _, cx| e.lb_pinch(ev, cx)))
             .on_action(cx.listener(|e, _: &LbClose, window, cx| e.close_lightbox(window, cx)))
             .on_action(cx.listener(|e, _: &LbPrev, _, cx| e.lb_go(-1, cx)))
             .on_action(cx.listener(|e, _: &LbNext, _, cx| e.lb_go(1, cx)))
@@ -2240,6 +2548,8 @@ impl Editor {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|e, ev: &MouseDownEvent, _, cx| {
+                    // Touch: a double tap zooms in and back; a single one leaves the picture be.
+                    if crate::design::touch() { if ev.click_count == 2 { e.lb_toggle(cx); } return }
                     if let Some(lb) = &mut e.img.lightbox {
                         lb.press = Some((ev.position, lb.tx, lb.ty));
                         lb.moved = false;
@@ -2278,7 +2588,8 @@ impl Editor {
                     cx.notify();
                 }),
             )
-            .on_scroll(cx.listener(|e, ev: &ScrollEvent, _, cx| {
+            .on_scroll(cx.listener(|e, ev: &ScrollEvent, window, cx| {
+                if ev.source == ScrollSource::Touch && crate::design::touch() { return e.lb_touch_pan(ev, window, cx) }
                 let (dx, dy, lines) = match ev.delta {
                     ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y), false),
                     ScrollDelta::Lines(l) => (l.x, l.y, true),
@@ -2308,26 +2619,13 @@ impl Editor {
         self.toast_kind(ToastKind::Error, msg, cx);
     }
 
-    pub fn clear_toast(&mut self, cx: &mut Context<Self>) {
-        if self.img.toast.take().is_some() {
-            cx.notify();
-        }
-    }
-
     pub(super) fn toast_kind(&mut self, kind: ToastKind, msg: &str, cx: &mut Context<Self>) {
-        self.img.toast = Some((kind, SharedString::from(msg.to_string()), Instant::now()));
-        // One toast at a time: this one replaces the workspace's.
-        cx.emit(super::view::EditorEvent::Toast);
-        self.img.toast_task = Some(cx.spawn(async |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(2700)).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
-        }));
-        cx.notify();
+        self.toast_with(crate::design::Toast::new(kind, msg.to_string()), cx);
     }
 
-    pub(super) fn toast_el(&self, window: &mut Window) -> Option<AnyElement> {
-        let (kind, msg, t0) = self.img.toast.as_ref()?;
-        crate::editor_ui::toast_el(*kind, msg, *t0, window)
+    /// A toast with a description or an action, in front of the window's stack.
+    pub(super) fn toast_with(&mut self, t: crate::design::Toast, cx: &mut Context<Self>) {
+        crate::design::toast::show(self.img.window, t, cx);
     }
 
     // ---- inserting
@@ -2350,18 +2648,23 @@ impl Editor {
     }
 
     pub(super) fn drop_files(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self.img.file_drop.take();
-        let fallback = || {
-            let h = self.core.sel.head.block;
-            match self.core.doc.blocks.first() {
-                Some(first) if h == TITLE => Some((first.id, DropPlace::Before)),
-                _ if self.core.block(h).is_some() => Some((h, DropPlace::After)),
-                _ => self.core.doc.blocks.last().map(|b| (b.id, DropPlace::After)),
-            }
-        };
-        let target = target.map(|(t, p, _)| (t, p)).or_else(fallback);
-        // Images become image blocks, anything else an attachment after them.
-        let (pics, others): (Vec<&PathBuf>, Vec<&PathBuf>) = paths.paths().iter().partition(|p| {
+        let target = self.img.file_drop.take().map(|(t, p, _)| (t, p)).or_else(|| self.caret_drop());
+        self.insert_files(paths.paths(), target, window, cx);
+    }
+
+    /// Where files go without a drop line: after the caret's block (before the first, from the title).
+    pub(super) fn caret_drop(&self) -> Option<(BlockId, DropPlace)> {
+        let h = self.core.sel.head.block;
+        match self.core.doc.blocks.first() {
+            Some(first) if h == TITLE => Some((first.id, DropPlace::Before)),
+            _ if self.core.block(h).is_some() => Some((h, DropPlace::After)),
+            _ => self.core.doc.blocks.last().map(|b| (b.id, DropPlace::After)),
+        }
+    }
+
+    /// Files dropped or pasted, at `target`: pictures become image blocks, anything else an attachment after them.
+    pub(super) fn insert_files(&mut self, paths: &[PathBuf], target: Option<(BlockId, DropPlace)>, window: &mut Window, cx: &mut Context<Self>) {
+        let (pics, others): (Vec<&PathBuf>, Vec<&PathBuf>) = paths.iter().partition(|p| {
             let ext = p.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
             FORMATS.contains(&ext.as_str())
         });
@@ -2516,30 +2819,35 @@ fn adopt_file(root: &Path, cached: &Path) -> Option<PathBuf> {
     store_image(root, &bytes, ext).ok()
 }
 
+/// Some image hosts refuse requests that don't look like a browser — 知乎's
+/// zhimg.com answers `curl/8.x` with 403 before it even looks at the path — so
+/// the fetch goes out with a browser's User-Agent.
 #[cfg(not(target_os = "ios"))]
-const IMAGE_BROWSER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
 fn download(url: &str, dest: &Path) -> bool {
-    if let Some(d) = dest.parent() {
-        let _ = fdl_core::vfs::create_dir_all(d);
-    }
-    let tmp = dest.with_extension("part");
+    let Some(dir) = dest.parent() else { return false };
+    let Some(assets) = dir.parent() else { return false };
+    if !assets.fs_symlink_metadata().is_ok_and(|m| m.is_dir())
+        || fdl_core::vfs::create_dir_all(dir).is_err() || !dir.fs_symlink_metadata().is_ok_and(|m| m.is_dir()) { return false; }
+    let tmp = dest.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
     #[cfg(target_os = "ios")]
-    let fetched = download_ios(url,&tmp,false);
+    let fetched = download_ios(url, &tmp, false);
     #[cfg(not(target_os = "ios"))]
     let fetched = {
+    let Ok(file) = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) else { return false };
     let mut curl = std::process::Command::new("curl");
-    curl.args(["-q", "-fsSL", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "60", "-A", IMAGE_BROWSER_AGENT, "-o"])
-        .arg(&tmp)
-        .arg("--")
+    curl.args(["-q", "-gfsSL", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "60", "-A", BROWSER_UA, "--"])
         .arg(url)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
+        .stdout(file)
         .stderr(std::process::Stdio::null());
     // No console window flashing up on Windows (#415).
     #[cfg(target_os = "windows")]
     { use std::os::windows::process::CommandExt; curl.creation_flags(0x0800_0000); }
-    curl.status().is_ok_and(|s| s.success())
+    let ok = curl.status().is_ok_and(|s| s.success());
+    drop(curl);
+    ok
     };
     let ok = fetched
         && image::ImageReader::open(&tmp).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.into_dimensions().ok()).is_some()
@@ -2577,7 +2885,7 @@ fn image_crop(im: image::DynamicImage, crop: [f32; 4]) -> image::DynamicImage {
 
 /// Crops and turns the image `rot` quarter turns counter-clockwise (BGRA).
 fn decode_rotated(path: &Path, crop: [f32; 4], rot: u8) -> Option<Arc<RenderImage>> {
-    let (im, _, _) = shrunk(path, 0).ok()?;
+    let im = decode_shown(path)?;
     let im = image_crop(im, crop);
     let im = match rot {
         1 => im.rotate270(),
@@ -2736,17 +3044,15 @@ pub(crate) fn local_image_path(line: &str) -> Option<PathBuf> {
 /// path: `/…`, Windows' `C:\…`, `C:/…` or `\\server\…`, or a `file://` URL
 /// (`file:///C:/…` on Windows). None for a URL, `data:` or a relative path.
 pub(crate) fn local_file(src: &str) -> Option<PathBuf> {
-    let decoded = src.strip_prefix("file://").map(crate::markdown::percent_decode);
-    let s = decoded.as_deref().unwrap_or(src);
-    #[cfg(windows)]
-    let s = if decoded.is_some() && s.starts_with('/') && s.as_bytes().get(2) == Some(&b':') { &s[1..] } else { s };
-    let p = Path::new(s);
-    (p.fs_is_absolute() && (decoded.is_some() || !src.contains("://"))).then(|| p.to_path_buf())
+    // `file://…?lastModify=…` (Obsidian, Typora): the file without the query.
+    if let Some(p) = crate::markdown::file_url(src) { return p.fs_is_absolute().then_some(p) }
+    let p = Path::new(src);
+    (p.fs_is_absolute() && !src.contains("://")).then(|| p.to_path_buf())
 }
 
-pub(super) fn is_local_image_file(p: &Path) -> bool {
+pub(crate) fn is_local_image_file(p: &Path) -> bool {
     let ext = p.extension().and_then(|x| x.to_str()).unwrap_or_default().to_ascii_lowercase();
-    p.is_absolute() && FORMATS.contains(&ext.as_str()) && p.fs_is_file()
+    p.fs_is_absolute() && FORMATS.contains(&ext.as_str()) && p.fs_is_file()
 }
 
 /// File name of a remote image's download in `assets/remote`.
@@ -2978,9 +3284,51 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{cap, clipboard_image_data, decode, decode_png, local_file, local_image_path, pasted_remote, shrunk, BAD_DIMS};
+    use super::{cap, clipboard_image_data, decode_kept, decode_png, local_file, local_image_path, pasted_remote, shrunk, BAD_DIMS};
     use crate::model::{Block, BlockKind, RichText};
     use gpui::ImageFormat;
+
+    /// #544: the toolbar's path keeps its two ends, is from the top-level folder when it is in it.
+    #[test]
+    fn image_path_shown_from_its_folder_and_cut_in_the_middle() {
+        use std::path::Path;
+        assert_eq!(super::cut_middle("abcdef", 6), "abcdef");
+        assert_eq!(super::cut_middle("media/0123456789.png", 9), "media….png");
+        assert_eq!(super::cut_middle("日本語のファイル名", 4), "日本…ル名");
+        let root = Path::new("/notes/vault");
+        let sep = if cfg!(windows) { "\\" } else { "/" };
+        assert_eq!(super::shown_path(&root.join(".assets").join("a.png"), root), format!(".assets{sep}a.png"));
+        assert_eq!(super::shown_path(Path::new("/elsewhere/a.png"), root), crate::copy_path::shown(Path::new("/elsewhere/a.png")));
+        let dir = std::env::temp_dir().join(format!("img-nearest-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("media")).unwrap();
+        assert_eq!(super::nearest_dir(&dir.join("media").join("gone").join("x.png")), Some(dir.join("media")));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// #515: an 8×4 JPEG whose EXIF says turn 90° clockwise (a phone's portrait shot) shows 4×8, as
+    /// its size for layout says too; its left half (blue) ends up on top.
+    #[test]
+    fn exif_orientation_turns_a_photo() {
+        use base64::Engine;
+        let jpeg = base64::engine::general_purpose::STANDARD.decode("/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wAARCAAEAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD4D+Bf/MU/7Yf+1KKKKn6SX/J6c1/7gf8AqNRP7x8AP+TR5b/3G/8AUiqf/9k=").unwrap();
+        assert_eq!(super::orientation_of(&jpeg), image::metadata::Orientation::Rotate90);
+        assert_eq!(super::orientation_of(b"\x89PNG\r\n\x1a\n"), image::metadata::Orientation::NoTransforms);
+        let dir = std::env::temp_dir().join(format!("exif-turn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("portrait.jpg");
+        std::fs::write(&path, &jpeg).unwrap();
+        assert_eq!(super::shown_dims(&path), Some((4, 8)));
+        for cap in [0, 6] {
+            let (im, w, h) = super::shrunk(&path, cap).unwrap();
+            assert_eq!((w, h), (4, 8), "cap {cap}");
+            assert!(im.height() > im.width(), "cap {cap}: {}×{}", im.width(), im.height());
+        }
+        let shown = super::decode_shown(&path).unwrap().into_rgb8();
+        assert_eq!((shown.width(), shown.height()), (4, 8));
+        let (top, bottom) = (shown.get_pixel(1, 1), shown.get_pixel(1, 6));
+        assert!(top[2] > top[0] && bottom[0] > bottom[2], "turned the wrong way: top {top:?} bottom {bottom:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn img(src: &str) -> Block {
         Block::new(BlockKind::Image { src_kind: "src".into(), src: src.into(), width: None, height: None, caption: None, crop: None }, RichText::default())
@@ -3046,7 +3394,7 @@ mod tests {
             }
             accepted
         });
-        let destination = dir.join("cached");
+        let destination = dir.join("remote/cached");
         let fetched = super::download(&format!("http://{address}/image"), &destination);
         let downloaded = destination.is_file();
         let _ = std::fs::remove_dir_all(dir);
@@ -3097,7 +3445,7 @@ mod tests {
         fdl_core::vfs::create_dir_all(&dir).unwrap();
         let p = photo(&dir, 4032, 3024);
         for (c, long) in [(2048, 2016), (512, 504), (384, 384)] {
-            let im = decode(&p, c).unwrap();
+            let im = decode_kept(&p, c).unwrap();
             let s = im.size(0);
             assert_eq!(s.width.0 as u32, long, "cap {c}");
             assert!(s.width.0 as u32 <= c && s.width.0 as f32 >= c as f32 * 0.85);
@@ -3105,10 +3453,10 @@ mod tests {
             assert!(h.is_hollow() && h.id == im.id && h.size(0) == s && h.as_bytes(0).is_none());
         }
         // 0 keeps every pixel; a PNG shrinks through `image`.
-        assert_eq!(decode(&p, 0).unwrap().size(0).width.0, 4032);
+        assert_eq!(decode_kept(&p, 0).unwrap().size(0).width.0, 4032);
         let png = dir.join("wide.png");
         image::RgbaImage::new(3000, 1000).save(&png).unwrap();
-        assert_eq!(decode(&png, 1024).unwrap().size(0).width.0, 1024);
+        assert_eq!(decode_kept(&png, 1024).unwrap().size(0).width.0, 1024);
         let _ = fdl_core::vfs::remove_dir_all(&dir);
     }
 
@@ -3137,7 +3485,7 @@ mod tests {
                 let close = (0..4).all(|c| (a[c] as i32 - b[c] as i32).abs() <= 4 || (c < 3 && a[3] < 8));
                 assert!(close, "{name} at {x},{y}: {a:?} vs {b:?}");
             }
-            assert_eq!(decode(&p, 1024).unwrap().size(0).width.0, 1024);
+            assert_eq!(decode_kept(&p, 1024).unwrap().size(0).width.0, 1024);
         }
         assert!(decode_png(&dir.join("rgb.png"), 4096).is_none());
         assert!(decode_png(&dir.join("missing.png"), 512).is_none());
@@ -3196,6 +3544,15 @@ mod tests {
         for no in ["https://e.com/a.png", "data:image/png;base64,AAAA", "pics/a.png", "./a.png", "..\\a.png"] { assert_eq!(local_file(no), None, "{no}"); }
         #[cfg(unix)]
         assert_eq!(local_file("file:///tmp/a%20b.png"), Some(std::path::PathBuf::from("/tmp/a b.png")));
+        // Obsidian's `?lastModify=…`: off when only the name without it is a file.
+        let dir = std::env::temp_dir().join(format!("quiet-query-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pic = dir.join("fig 1.png");
+        std::fs::write(&pic, b"png").unwrap();
+        let url = format!("file://{}{}", if cfg!(windows) { "/" } else { "" }, pic.to_string_lossy().replace('\\', "/").replace(' ', "%20"));
+        assert_eq!(local_file(&format!("{url}?lastModify=1795682442")).map(|p| p.to_string_lossy().replace('\\', "/")), Some(pic.to_string_lossy().replace('\\', "/")));
+        assert_eq!(local_file(&format!("{url}#x")).map(|p| p.to_string_lossy().replace('\\', "/")), Some(pic.to_string_lossy().replace('\\', "/")));
+        std::fs::remove_dir_all(dir).unwrap();
         #[cfg(windows)]
         for (src, want) in [(r"C:\Users\a\pic.png", r"C:\Users\a\pic.png"), ("C:/Users/a/pic.png", "C:/Users/a/pic.png"), (r"\\server\share\pic.png", r"\\server\share\pic.png"), ("file:///C:/Users/a%20b/pic.png", "C:/Users/a b/pic.png")] {
             assert_eq!(local_file(src), Some(std::path::PathBuf::from(want)), "{src}");

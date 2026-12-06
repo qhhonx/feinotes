@@ -2774,6 +2774,11 @@ impl Window {
         }
     }
 
+    /// quiet.md: the last frame's tab stops in tab order (a focus trap keeps to those it contains).
+    pub fn tab_stops(&mut self) -> Vec<FocusHandle> {
+        self.rendered_frame.tab_stops.ordered()
+    }
+
     /// Move focus to previous tab stop.
     pub fn focus_prev(&mut self, cx: &mut App) {
         if !self.focus_enabled {
@@ -4559,6 +4564,23 @@ impl Window {
         });
     }
 
+    /// The cursor style the last drawn frame asks for at `position` (`None`: the default arrow),
+    /// as if the mouse were there and nothing had captured it. Lets scripted checks read the
+    /// pointer an offscreen window would show anywhere on it without moving the mouse.
+    pub fn cursor_style_at(&self, position: Point<Pixels>) -> Option<CursorStyle> {
+        let hit = self.rendered_frame.hit_test(position);
+        let hovered = &hit.ids[..hit.hover_hitbox_count.min(hit.ids.len())];
+        self.rendered_frame
+            .cursor_styles
+            .iter()
+            .rev()
+            .fold_while(None, |style, request| match request.hitbox_id {
+                None => Done(Some(request.style)),
+                Some(id) => Continue(style.or_else(|| hovered.contains(&id).then_some(request.style))),
+            })
+            .into_inner()
+    }
+
     /// Updates the cursor style for the entire window at the platform level. A cursor
     /// style using this method will have precedence over any cursor style set using
     /// `set_cursor_style`. This method should only be called during the paint
@@ -6124,6 +6146,9 @@ impl Window {
         self.last_input_modality = match &event {
             PlatformInput::KeyDown(_) => InputModality::Keyboard,
             PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
+            // Quiet: files dragged in come with the pointer (the drop's targets go by hover), not
+            // as mouse moves: right after typing, a drop would otherwise land on nothing.
+            PlatformInput::FileDrop(FileDropEvent::Entered { .. } | FileDropEvent::Pending { .. } | FileDropEvent::Submit { .. }) => InputModality::Mouse,
             PlatformInput::Touch(_) => InputModality::Touch,
             _ => self.last_input_modality,
         };
@@ -6386,6 +6411,11 @@ impl Window {
                 self.dispatch_mouse_event(&down, cx);
                 cx.propagate_event = true;
                 self.dispatch_mouse_event(&up, cx);
+                // quiet.md: a finger leaves nothing hovered once lifted (UIKit has no hover for
+                // touches): park the pointer outside the window so the tapped row's hover style
+                // doesn't stay until the next touch.
+                self.mouse_position = point(px(-1.0e4), px(-1.0e4));
+                self.refresh();
             }
             RecognizedTouchGesture::TouchDrag(touch_drag) => {
                 self.mouse_position = touch_drag.start_position;
@@ -7189,6 +7219,11 @@ impl Window {
     /// into its own Mission Control space. Only has an effect on macOS.
     pub fn toggle_simple_fullscreen(&self) {
         self.platform_window.toggle_simple_fullscreen();
+    }
+
+    /// quiet.md: whether the system input method may compose in this window (`PlatformWindow::set_ime_active`).
+    pub fn set_ime_active(&self, active: bool) {
+        self.platform_window.set_ime_active(active);
     }
 
     /// Updates the IME panel position suggestions for languages like japanese, chinese.

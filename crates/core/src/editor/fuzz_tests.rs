@@ -32,17 +32,39 @@ b</code></pre></td></tr></tbody></table>
 {"id":"r1","type":"rectangle","x":0,"y":0,"width":100,"height":50,"index":"a0","version":1,"versionNonce":1,"seed":1},
 {"id":"t1","type":"text","x":10,"y":10,"width":40,"height":25,"index":"a1","version":1,"versionNonce":2,"seed":2,"text":"画","originalText":"画","fontSize":20,"fontFamily":5}
 ],"files":{}}</whiteboard>
+<table caption="表注 $x$"><tr><td><p>注</p></td><td><p>格</p></td></tr></table>
+<p>按钮 <button action="OpenLink" src="https://x.cn/?a=1&amp;b" background-color="deep-red">去 &lt;看&gt;</button> 提醒 <time expire-time="1761200000000" notify-time="1761199700000" should-notify="false">x</time> 附件 <source path="/a/c.pdf" name="c.pdf"/> <a href="https://a.com">链接</a> <span text-color="red">红</span></p>
+<img src="https://x/y.png" width="200" caption="图"/>
+<figure view-type="Preview"><source path="/a/报告.docx" name="报告.docx"/></figure>
+<countdown duration="60000" start-time="0" notify="false" color="blue" timing="false"/>
+<sub-page-list/>
+<datatable src=".assets/3f2a.sqlite" table="任务" view="表格" height="420"/>
+<okr id="1"><p>未知</p></okr>
 <p></p>
 "#;
+
+/// The documents a run starts from: the one above, the DocxXML fixture with every
+/// block type, and a Markdown page (Obsidian's syntax) as a `.md` file reads.
+fn seed_doc(seed: u64) -> Document {
+    match seed % 3 {
+        0 => parse(SEED_DOC).unwrap(),
+        1 => parse(include_str!("../../tests/fixtures/all-blocks.xml")).unwrap(),
+        _ => {
+            macro_rules! vault { ($f:literal) => { include_str!(concat!("../../tests/fixtures/compat/obsidian/vault/", $f)) } }
+            let md = [vault!("Callouts.md"), vault!("Code and math.md"), vault!("HTML and links.md"), vault!("Tables.md"), vault!("Tasks.md"), vault!("Welcome.md")].join("\n");
+            crate::markdown::parse_file(&md, "随机", None)
+        }
+    }
+}
 
 const TEXTS: &[&str] = &["a", "中文", "😀", " ", "ab cd", "é", "👍🏽", "x", "汉a字1", "かな"];
 const MARKERS: &[&str] = &["# ", "＃＃ ", "- ", "—— ", "1. ", "2． ", "> ", "＞ ", "| ", "[] ", "``` ", "```rust", "···py", "*** "];
 const PASTES: &[&str] = &["一\n二", "a\n\nb\nc", "\n", "😀\n中", "line"];
 
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         // xorshift64*
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
@@ -50,15 +72,15 @@ impl Rng {
         self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
 
-    fn below(&mut self, n: usize) -> usize {
+    pub(crate) fn below(&mut self, n: usize) -> usize {
         (self.next() % n.max(1) as u64) as usize
     }
 
-    fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
+    pub(crate) fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
         &xs[self.below(xs.len())]
     }
 
-    fn chance(&mut self, percent: u64) -> bool {
+    pub(crate) fn chance(&mut self, percent: u64) -> bool {
         self.next() % 100 < percent
     }
 }
@@ -88,7 +110,9 @@ fn random_selection(c: &mut Core, rng: &mut Rng) {
 }
 
 fn random_kind(rng: &mut Rng) -> BlockKind {
-    match rng.below(7) {
+    match rng.below(9) {
+        7 => BlockKind::Callout { emoji: "💡".into(), bg: Some(ColorName("light-orange".into())), border: Some(ColorName("orange".into())), text_color: None, md: None },
+        8 => BlockKind::Code { lang: "mermaid".into(), caption: None, wrap: true, show_code: false },
         0 => BlockKind::Text,
         1 => BlockKind::Heading { level: 1 + rng.below(9) as u8, seq_auto: false },
         2 => BlockKind::Bullet { dash: rng.chance(50) },
@@ -109,8 +133,9 @@ fn tables(doc: &Document) -> Vec<BlockId> {
     out
 }
 
-/// One editing command; returns its name for the failure report.
-fn step(c: &mut Core, rng: &mut Rng) -> String {
+/// One editing command; returns its name for the failure report. `vim` lasts the run
+/// (its register and `.`), as the view's does.
+fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut Core) -> String {
     if rng.chance(70) {
         random_selection(c, rng);
     }
@@ -120,9 +145,12 @@ fn step(c: &mut Core, rng: &mut Rng) -> String {
     if c.block_sel.is_some() {
         return block_mode_step(c, rng);
     }
+    if rng.chance(25) {
+        return more_step(c, rng, base);
+    }
     let us = c.units();
     let any = |rng: &mut Rng| rng.pick(&us).id;
-    match rng.below(28) {
+    match rng.below(36) {
         0..=2 => {
             let s = *rng.pick(TEXTS);
             c.insert_text(s);
@@ -183,6 +211,13 @@ fn step(c: &mut Core, rng: &mut Rng) -> String {
         }
         13 => {
             let id = any(rng);
+            // a marquee's range (select_blocks) or one block (select_block)
+            if rng.chance(50) {
+                let head = any(rng);
+                c.select_blocks(id, head);
+                c.delete_selected_blocks();
+                return format!("select_blocks({id:?}, {head:?})+delete_selected_blocks");
+            }
             c.select_block(id);
             c.delete_selected_blocks();
             format!("delete_selected_blocks({id:?})")
@@ -223,7 +258,7 @@ fn step(c: &mut Core, rng: &mut Rng) -> String {
             c.move_blocks(&[a], b, place);
             format!("move_blocks({a:?}, {b:?}, {place:?})")
         }
-        27 if rng.chance(8) => {
+        34 => {
             let base = crate::table::Base::blank_seeded(0, rng.below(1_000_000) as u64 + 1);
             let original = crate::table::document::encode(&base, None, "QA").unwrap();
             let mut editor = Core::new(original.clone());
@@ -235,7 +270,7 @@ fn step(c: &mut Core, rng: &mut Rng) -> String {
             assert_eq!(editor.doc, changed);
             "database_replace_undo_redo".into()
         }
-        27 => {
+        35 => {
             c.toggle_todos(&c.selected_blocks());
             "toggle_selected_todos".into()
         }
@@ -271,6 +306,12 @@ fn step(c: &mut Core, rng: &mut Rng) -> String {
         }
         // A miss on the chance guard falls through to trailing_line below.
         24 if rng.chance(15) => format!("space_document = {}", c.space_document()),
+        // a version from elsewhere restored over the page (cloud history)
+        24 if rng.chance(5) => {
+            let doc = parse("<title>Restored</title><h1>Heading</h1><p>one</p><ul><li>two</li></ul>").unwrap();
+            c.replace_document(doc);
+            "replace_document".into()
+        }
         25 if rng.chance(40) => {
             // `$x$` typed delimiters first (#69), then the caret leaves it.
             let d = *rng.pick(&["$$", "$$$$"]);
@@ -287,11 +328,615 @@ fn step(c: &mut Core, rng: &mut Rng) -> String {
             random_selection(c, rng);
             format!("equation_on_leave({d:?}) = {}", c.equation_on_leave())
         }
+        27 if c.cell_sel.is_none() => vim_step(c, rng, vim),
+        28 => {
+            // 全部替换 (`find::replace_all`): a letter or a short pattern, in either mode.
+            let (q, with, regex) = *rng.pick(&[("a", "xy", false), ("e", "", false), ("[a-c]+", "$0$0", true), ("(\\w)(\\w)", "$2$1", true), ("\\n", " ", true)]);
+            let n = crate::find::replace_all(c, q, with, regex).unwrap_or(0);
+            format!("replace_all({q:?}, {with:?}, {regex}) = {n}")
+        }
+        29 => group_step(c, rng),
+        30 => {
+            // A multi-level number typed at a heading's start turns numbering on.
+            let headings: Vec<_> = us.iter().filter(|u| matches!(c.kind_of(u.id), Some(BlockKind::Heading { .. }))).map(|u| u.id).collect();
+            if !headings.is_empty() {
+                let id = *rng.pick(&headings);
+                c.sel = Selection::caret(Pos::new(id, 0));
+                c.insert_text(rng.pick(&["1.1. ", "1.1.1. "]));
+                c.markdown_block_shortcut();
+            }
+            "heading_number_shortcut".into()
+        }
+        31 => {
+            let n = c.indent_all_paragraphs();
+            format!("indent_all_paragraphs = {n}")
+        }
+        32 => {
+            // A revision written outside (or merged on save) taken in as one step: the seed
+            // document, or this one with a paragraph more.
+            // Threads stay out of the history (`keep_outside_history`): the seed comes back with
+            // the threads there are now, a deleted one's anchors gone, as a file written since would.
+            let next = if rng.chance(50) {
+                let mut d = base.doc.clone();
+                let now: HashSet<String> = c.doc.comments.iter().map(|t| t.id.clone()).collect();
+                crate::comments::strip(&mut d, |id| !now.contains(id));
+                d.comments = c.doc.comments.clone();
+                d
+            } else { let mut d = c.doc.clone(); d.blocks.push(crate::model::Block::text(rng.pick(TEXTS))); d };
+            c.take_revision(next);
+            "take_revision".into()
+        }
         _ => {
             c.trailing_line();
             "trailing_line".into()
         }
     }
+}
+
+const MARKDOWN: &[&str] = &["# 标题\n\n- 一\n  - 二\n1. 三\n\n> [!tip] 提示\n> 内容", "| a | b |\n| :- | -: |\n| 1 | 2 |", "```rust\nfn x() {}\n```", "- [ ] 待办\n- [x] 完成",
+    "$$\nx^2\n$$", "**粗** *斜* ~~删~~ `码` [链](https://a.b) $y$", "---", "![图](https://x/y.png)", "a[^1]\n\n[^1]: 注", "<b>html</b>", "> 引\n>\n> 二段"];
+
+fn random_color(rng: &mut Rng) -> Option<ColorName> {
+    rng.pick(&[None, Some("red"), Some("light-blue"), Some("medium-gray"), Some("deep-red")]).map(|s| ColorName(s.into()))
+}
+
+/// A toolbar's mark change (colors, links, underline, strike), named.
+fn random_marks(rng: &mut Rng) -> (&'static str, fn(&mut Marks)) {
+    *rng.pick(&[
+        ("link", (|m: &mut Marks| m.link = Some("https://e.com/?a=1&b=<x>".into())) as fn(&mut Marks)),
+        ("unlink", |m: &mut Marks| m.link = None),
+        ("text_color", |m: &mut Marks| m.text_color = Some(ColorName("red".into()))),
+        ("bg_color", |m: &mut Marks| m.bg_color = Some(ColorName("light-yellow".into()))),
+        ("no colors", |m: &mut Marks| (m.text_color, m.bg_color) = (None, None)),
+        ("underline", |m: &mut Marks| m.underline = true),
+        ("strike", |m: &mut Marks| m.strike = true),
+        ("plain", |m: &mut Marks| (m.bold, m.italic, m.underline, m.strike, m.code) = (false, false, false, false, false)),
+    ])
+}
+
+/// Blocks as our own clipboard carries them (DocxXML in the item's metadata, read back with new ids).
+fn reparse(blocks: Vec<Block>) -> Vec<Block> {
+    parse(&serialize(&Document { blocks, ..Default::default() })).map(|d| d.blocks).unwrap_or_default()
+}
+
+/// Visible blocks (not under a fold) that `f` picks.
+fn visible(c: &Core, f: impl Fn(&Block) -> bool) -> Vec<BlockId> {
+    c.block_order(true).into_iter().filter(|id| c.block(*id).is_some_and(&f)).collect()
+}
+
+/// Inline objects `f` picks, where the caret can reach them.
+fn objects(c: &Core, f: impl Fn(&InlineKind) -> bool) -> Vec<Pos> {
+    let mut out = vec![];
+    for u in c.units().into_iter().filter(|u| u.text) {
+        let Some(t) = c.text_of(u.id) else { continue };
+        out.extend(t.spans().filter(|(_, m)| m.inline.as_ref().is_some_and(|i| f(&i.kind))).map(|(r, _)| Pos::new(u.id, r.start)));
+    }
+    out
+}
+
+/// The commands the menus, toolbars, dialogs and drops send (the less common half of the view).
+/// `base` is the seed document: what changes outside the edit history (links a move
+/// rewrote, the file's title) changes there too, as it would have been then.
+fn more_step(c: &mut Core, rng: &mut Rng, base: &mut Core) -> String {
+    let us = c.units();
+    let any = |rng: &mut Rng| rng.pick(&us).id;
+    match rng.below(37) {
+        35 | 36 => comment_step(c, rng),
+        33 => {
+            // 属性 panel: set, rename, move, remove one, or write the YAML by hand.
+            use crate::props::{self, Value};
+            let src = c.doc.props.clone().unwrap_or_default();
+            let keys = ["a", "tags", "评分", "x y"];
+            let key = *rng.pick(&keys);
+            let values = [Value::Text("v: #".into()), Value::List(vec!["p".into(), "q r".into()]), Value::Number("5".into()), Value::Checkbox(true), Value::Date("2026-12-05".into()), Value::Text(String::new())];
+            let yaml = match rng.below(5) {
+                0 => props::rename(&src, key, rng.pick(&keys)),
+                1 => props::move_to(&src, key, rng.below(4)),
+                2 => props::remove(&src, key),
+                3 => rng.pick(&["", "a: 1\n# c\nn:\n  m: 1\n", "bad: [x\n"]).to_string(),
+                _ => props::set(&src, key, rng.pick(&values)),
+            };
+            c.set_props(yaml);
+            format!("set_props({key:?})")
+        }
+        0 => {
+            c.delete_to_start();
+            "delete_to_start".into()
+        }
+        1 => {
+            // An input method replacing its marked text in the caret's block.
+            let id = c.sel.head.block;
+            let Some(t) = c.text_of(id).map(|t| t.text.clone()) else { return "replace_in_block(atomic)".into() };
+            let (mut a, mut b) = (rng.below(t.len() + 1), rng.below(t.len() + 1));
+            while !t.is_char_boundary(a) { a -= 1 }
+            while !t.is_char_boundary(b) { b -= 1 }
+            let (a, b) = (a.min(b), a.max(b));
+            let s = *rng.pick(TEXTS);
+            c.replace_in_block(id, a..b, s);
+            format!("replace_in_block({id:?}, {a}..{b}, {s:?})")
+        }
+        2 => {
+            let ps = objects(c, |k| matches!(k, InlineKind::Button(_)));
+            let Some(&p) = ps.get(rng.below(ps.len().max(1))) else { return "set_button(none)".into() };
+            let b = InlineButton { text: rng.pick(&["去", "", "a & <b>"]).to_string(), action: ButtonAction::OpenLink, src: "https://x.cn/?q=1&r=2".into(), color: "light-blue".into() };
+            c.set_button(p, &b);
+            format!("set_button({p:?})")
+        }
+        3 => {
+            let ps = objects(c, |k| matches!(k, InlineKind::Reminder(_)));
+            let Some(&p) = ps.get(rng.below(ps.len().max(1))) else { return "set_reminder(none)".into() };
+            c.set_reminder(p, &InlineReminder { expire: 1_800_000_000_000, notify: 1_799_999_000_000, should_notify: rng.chance(50), whole_day: rng.chance(50) });
+            format!("set_reminder({p:?})")
+        }
+        4 => {
+            let fs = visible(c, |b| matches!(b.kind, BlockKind::File(_)));
+            let Some(&id) = fs.get(rng.below(fs.len().max(1))) else { return "file view(none)".into() };
+            match rng.below(3) {
+                0 => { c.set_file_view(id, FileView::Card); format!("set_file_view({id:?}, Card)") }
+                1 => { c.set_file_view(id, FileView::Preview); format!("set_file_view({id:?}, Preview)") }
+                _ => { c.file_to_inline(id); format!("file_to_inline({id:?})") }
+            }
+        }
+        5 => {
+            let ps = objects(c, |k| matches!(k, InlineKind::File(_)));
+            let Some(&p) = ps.get(rng.below(ps.len().max(1))) else { return "inline_to_file(none)".into() };
+            let v = *rng.pick(&[FileView::Card, FileView::Preview]);
+            format!("inline_to_file({p:?}, {v:?}) = {:?}", c.inline_to_file(p, v))
+        }
+        6 => {
+            let ts = visible(c, |b| matches!(b.kind, BlockKind::DataTable(_)));
+            let Some(&id) = ts.get(rng.below(ts.len().max(1))) else { return "set_table_ref(none)".into() };
+            let Some(BlockKind::DataTable(mut t)) = c.block(id).map(|b| b.kind.clone()) else { unreachable!() };
+            match rng.below(3) {
+                0 => t.height = (100 + rng.below(800)) as f32,
+                1 => t.width = rng.chance(50).then(|| (300 + rng.below(900)) as f32),
+                _ => (t.table, t.view) = (Some("表 & <1>".into()), rng.chance(50).then(|| "看板".into())),
+            }
+            format!("set_table_ref({id:?}) = {}", c.set_table_ref(id, t))
+        }
+        7 => {
+            // The slash menu: a block after the caret's (or in place of an empty paragraph).
+            let head = c.sel.head.block;
+            let empty = c.block(head).is_some_and(|b| matches!(b.kind, BlockKind::Text) && b.text.is_empty() && b.children.is_empty());
+            let (name, b) = match rng.below(9) {
+                0 => ("divider", Block::new(BlockKind::Divider, RichText::default())),
+                1 => ("countdown", Block::new(BlockKind::Countdown(Default::default()), RichText::default())),
+                2 => ("board", Block::new(BlockKind::Board(std::sync::Arc::default()), RichText::default())),
+                3 => ("datatable", Block::new(BlockKind::DataTable(crate::table::TableRef::new(".assets/n.sqlite")), RichText::default())),
+                4 => {
+                    let (nr, nc) = (1 + rng.below(3), 1 + rng.below(3));
+                    let t = Table { col_widths: vec![100.; nc], header_rows: 0, header_col: false, caption: None, rows: (0..nr).map(|_| (0..nc).map(|_| TableCell::empty()).collect()).collect(), axes: Default::default() };
+                    ("table", Block::new(BlockKind::Table(t), RichText::default()))
+                }
+                5 => {
+                    let n = 2 + rng.below(3);
+                    let cols = (0..n).map(|_| Block::new(BlockKind::Column { ratio: 1. / n as f32 }, RichText::default()).with_children(vec![Block::text("")])).collect();
+                    ("grid", Block::new(BlockKind::Grid, RichText::default()).with_children(cols))
+                }
+                6 => ("callout", Block::new(BlockKind::Callout { emoji: "💡".into(), bg: None, border: None, text_color: None, md: None }, RichText::default()).with_children(vec![Block::text("")])),
+                7 => ("quote", Block::new(BlockKind::Quote, RichText::default()).with_children(vec![Block::text("")])),
+                _ => ("sub-page-list", Block::new(BlockKind::SubPageList, RichText::default())),
+            };
+            if head == TITLE || c.is_code(head) { return format!("slash {name}: not here") }
+            let turn = name == "callout" || name == "quote";
+            if turn && empty {
+                c.turn_into(&[head], b.kind);
+                return format!("slash {name}: turn_into");
+            }
+            // the caret: in the first cell, column or child, else on the paragraph after
+            let first = match &b.kind { BlockKind::Table(t) => Some(t.rows[0][0].blocks[0].id), _ => b.children.first().map(|ch| ch.children.first().map_or(ch.id, |g| g.id)) };
+            let nid = c.insert_block(b);
+            let after = if turn { nid } else { c.ensure_paragraph_after(nid) };
+            c.sel = Selection::caret(Pos::new(first.unwrap_or(after), 0));
+            format!("slash {name}: insert_block -> {nid:?}")
+        }
+        8 => {
+            // Files dropped on the page: beside a block, or at the caret.
+            let blocks = parse("<title></title><img src=\"drop.png\" width=\"40\"/><figure view-type=\"Card\"><source path=\"/d/a.zip\" name=\"a.zip\"/></figure>").unwrap().blocks;
+            let blocks = blocks[..1 + rng.below(blocks.len())].to_vec();
+            let last = blocks.last().unwrap().id;
+            (c.block_sel, c.cell_sel) = (None, None);
+            if rng.chance(50) {
+                let (t, place) = (any(rng), *rng.pick(&[DropPlace::Before, DropPlace::After, DropPlace::FirstChild]));
+                if t == TITLE { return "insert_blocks_at(title)".into() }
+                c.insert_blocks_at(blocks, t, place);
+                c.sel = Selection::caret(Pos::new(last, 0));
+                return format!("insert_blocks_at({t:?}, {place:?})");
+            }
+            let first = c.doc.blocks.first().map(|b| b.id).unwrap();
+            if c.sel.head.block == TITLE { c.insert_blocks_at(blocks, first, DropPlace::Before) } else { c.insert_blocks(blocks); }
+            let p = c.ensure_paragraph_after(last);
+            c.sel = Selection::caret(Pos::new(p, 0));
+            "insert_blocks".into()
+        }
+        9 => {
+            let os = visible(c, |b| matches!(b.kind, BlockKind::Ordered { .. }));
+            let Some(&id) = os.get(rng.below(os.len().max(1))) else { return "set_ordered_number(none)".into() };
+            let (v, cont) = (rng.below(12) as u32, rng.chance(30));
+            c.set_ordered_number(id, v, cont);
+            format!("set_ordered_number({id:?}, {v}, {cont})")
+        }
+        10 => {
+            let ids = c.selected_blocks();
+            let kind = random_kind(rng);
+            let name = format!("toggle_turn_into({ids:?}, {kind:?})");
+            c.toggle_turn_into(&ids, kind);
+            name
+        }
+        11 => {
+            let cs = visible(c, |b| b.kind.is_container() && !matches!(b.kind, BlockKind::Grid | BlockKind::Column { .. }));
+            let Some(&id) = cs.get(rng.below(cs.len().max(1))) else { return "unwrap_container(none)".into() };
+            let kids: Vec<BlockId> = c.block(id).unwrap().children.iter().map(|b| b.id).collect();
+            c.unwrap_container(&kids);
+            format!("unwrap_container({id:?})")
+        }
+        12 => {
+            let ids = c.selected_blocks();
+            let a = *rng.pick(&[Align::Left, Align::Center, Align::Right]);
+            c.set_align(&ids, a);
+            format!("set_align({ids:?}, {a:?})")
+        }
+        13 => {
+            let ids = c.selected_blocks();
+            let bg = random_color(rng);
+            c.set_block_bg(&ids, bg.clone());
+            format!("set_block_bg({ids:?}, {bg:?})")
+        }
+        14 => {
+            let ts = visible(c, |b| matches!(b.kind, BlockKind::Todo { .. }));
+            let Some(&id) = ts.get(rng.below(ts.len().max(1))) else { return "toggle_todo(none)".into() };
+            c.toggle_todo(id);
+            format!("toggle_todo({id:?})")
+        }
+        15 => {
+            let mut all = vec![];
+            c.doc.for_each_block(|b| all.push(b.id));
+            let id = *rng.pick(&all);
+            c.unfold_to(id);
+            format!("unfold_to({id:?})")
+        }
+        16 => {
+            let id = any(rng);
+            if id == TITLE { return "delete_block(title)".into() }
+            c.delete_block(id);
+            format!("delete_block({id:?})")
+        }
+        17 => {
+            // ⌘⇧↑ / ⌘⇧↓ (the view's move_block_by): the selected blocks swap with the sibling before / after them.
+            let down = rng.chance(50);
+            let ids = c.selected_blocks();
+            let (Some(&first), Some(&last)) = (ids.first(), ids.last()) else { return "move_block_by(nothing)".into() };
+            let Some(path) = find_path(&c.doc.blocks, if down { last } else { first }) else { return "move_block_by(gone)".into() };
+            let siblings: Vec<BlockId> = match parent_path(&path) {
+                None => c.doc.blocks.iter().map(|b| b.id).collect(),
+                Some(pp) => match (block_at(&c.doc.blocks, pp).map(|p| &p.kind), path.last()) {
+                    (Some(BlockKind::Table(t)), Some(Seg::Cell(r, col, _))) => t.rows[*r][*col].blocks.iter().map(|b| b.id).collect(),
+                    (Some(_), _) => block_at(&c.doc.blocks, pp).unwrap().children.iter().map(|b| b.id).collect(),
+                    (None, _) => return "move_block_by(no parent)".into(),
+                },
+            };
+            let Some(i) = siblings.iter().position(|x| *x == if down { last } else { first }) else { return "move_block_by(not a sibling)".into() };
+            let other = if down { siblings.get(i + 1).copied() } else { i.checked_sub(1).map(|k| siblings[k]) };
+            if let Some(o) = other { c.move_block(o, if down { first } else { last }, !down) }
+            format!("move_block_by({ids:?}, down {down})")
+        }
+        18 => {
+            let gs = visible(c, |b| matches!(b.kind, BlockKind::Grid));
+            let Some(&g) = gs.get(rng.below(gs.len().max(1))) else { return "grid(none)".into() };
+            let n = c.column_ratios(g).len();
+            match rng.below(3) {
+                0 => {
+                    let at = rng.below(n + 1);
+                    format!("add_column({g:?}, {at}) = {:?}", c.add_column(g, at))
+                }
+                1 => {
+                    // A divider dragged between two neighbours: what one gains the other gives.
+                    let mut r = c.column_ratios(g);
+                    if n < 2 { return "set_column_ratios(one column)".into() }
+                    let i = rng.below(n - 1);
+                    let d = (r[i] + r[i + 1]) * (rng.below(100) as f32 / 100.) - r[i];
+                    let (lo, hi) = (r[i] + d, r[i + 1] - d);
+                    if lo < 0.04 || hi < 0.04 { return "set_column_ratios(too narrow)".into() }
+                    (r[i], r[i + 1]) = (lo, hi);
+                    c.set_column_ratios(g, &r);
+                    format!("set_column_ratios({g:?}, {r:?})")
+                }
+                _ => {
+                    let col = c.block(g).unwrap().children[rng.below(n)].id;
+                    c.focus_column_end(col);
+                    format!("focus_column_end({col:?})")
+                }
+            }
+        }
+        19 => {
+            let (what, f) = random_marks(rng);
+            c.apply_marks(f);
+            format!("apply_marks({what})")
+        }
+        20 => {
+            // A URL typed, then a space.
+            let url = *rng.pick(&["https://a.cn/x?y=1", "www.b.org", "http://例.中国"]);
+            c.insert_text(url);
+            c.insert_text(" ");
+            format!("autolink({url:?}) = {}", c.autolink())
+        }
+        21 => {
+            let s = *rng.pick(MARKDOWN);
+            c.paste_markdown(s);
+            format!("paste_markdown({s:?})")
+        }
+        22 => {
+            // ⌘C / ⌘X, then ⌘V where the caret goes: our own copy, another app's HTML, or Markdown text.
+            let cut = rng.chance(40);
+            let Some((text, blocks)) = c.copied() else { return "copy (nothing)".into() };
+            if cut { c.delete_selection() }
+            random_selection(c, rng);
+            let how = rng.below(3);
+            match how {
+                0 => { let b = reparse(blocks); if !b.is_empty() { c.paste_blocks(b) } }
+                1 => {
+                    let html = crate::clip_html::blocks_to_html(&blocks, std::path::Path::new("/lib"));
+                    let b = crate::paste::html_to_blocks(&html);
+                    if !b.is_empty() && c.sel.head.block != TITLE && !c.is_code(c.sel.head.block) { c.paste_blocks(b) } else { c.paste_text(&text) }
+                }
+                _ => c.paste_markdown(&crate::markdown::clipboard(None, &blocks, std::path::Path::new("/lib"))),
+            }
+            format!("{} + paste (way {how})", if cut { "cut" } else { "copy" })
+        }
+        23 => {
+            let mut srcs = vec![];
+            c.doc.for_each_block(|b| if let BlockKind::Image { src, .. } = &b.kind { srcs.push(src.clone()) });
+            let Some(from) = srcs.get(rng.below(srcs.len().max(1))).cloned() else { return "relink_image(none)".into() };
+            base.relink_image(&from, "relinked/新 图.png");
+            format!("relink_image({from:?}) = {}", c.relink_image(&from, "relinked/新 图.png"))
+        }
+        24 => {
+            let to = |s: &str| s.starts_with('/').then(|| format!("/moved{s}"));
+            base.relink_files(&to);
+            let changed = c.relink_files(&to);
+            format!("relink_files = {changed}")
+        }
+        25 => {
+            let t = *rng.pick(&["新标题", "", "a/b <c> & 😀👍🏽", "  空格  "]);
+            // (a title it already has changes nothing, the history included)
+            if c.doc.title.text != t { base.receive_file_title(t) }
+            c.receive_file_title(t);
+            format!("receive_file_title({t:?})")
+        }
+        26 => {
+            // The picture's own controls: size, crop and description.
+            let is = visible(c, |b| matches!(b.kind, BlockKind::Image { .. }));
+            let Some(&id) = is.get(rng.below(is.len().max(1))) else { return "image props(none)".into() };
+            c.checkpoint(EditKind::Other);
+            let w = (20 + rng.below(600)) as f32;
+            let which = rng.below(3);
+            if let Some(BlockKind::Image { width, height, caption, crop, .. }) = c.block_mut(id).map(|b| &mut b.kind) {
+                match which {
+                    0 => (*width, *height) = (Some(w), Some(w / 2.)),
+                    1 => *crop = Some([0.1, 0.2, 0.9, 0.75]),
+                    _ => *caption = Some("说明 \"引\" & <x>".into()),
+                }
+            }
+            format!("image props({id:?}, {which})")
+        }
+        27 => {
+            // A code block's language, name (caption.rs) and wrapping.
+            let cs = visible(c, |b| matches!(b.kind, BlockKind::Code { .. }));
+            let Some(&id) = cs.get(rng.below(cs.len().max(1))) else { return "code props(none)".into() };
+            c.checkpoint(EditKind::Other);
+            let which = rng.below(4);
+            if let Some(BlockKind::Code { lang, caption, wrap, show_code }) = c.block_mut(id).map(|b| &mut b.kind) {
+                match which {
+                    0 => *lang = ["mermaid", "rust", "plaintext", "cpp"][(*wrap as usize + lang.len()) % 4].into(),
+                    1 => *caption = Some("名 & <x>".into()),
+                    2 => *wrap = !*wrap,
+                    _ => *show_code = !*show_code,
+                }
+            }
+            format!("code props({id:?}, {which})")
+        }
+        28 => {
+            let cs = visible(c, |b| matches!(b.kind, BlockKind::Countdown(_)));
+            let Some(&id) = cs.get(rng.below(cs.len().max(1))) else { return "countdown(none)".into() };
+            c.checkpoint(EditKind::Other);
+            if let Some(BlockKind::Countdown(cd)) = c.block_mut(id).map(|b| &mut b.kind) {
+                (cd.duration, cd.start, cd.by_date, cd.notify) = (3601., 1_700_000_000_000, !cd.by_date, !cd.notify);
+                cd.dhms = [0, 1, 0, 0];
+            }
+            format!("countdown settings({id:?})")
+        }
+        29 => {
+            let down = rng.chance(50);
+            c.extend_into_blocks(down);
+            format!("extend_into_blocks({down})")
+        }
+        30 => {
+            let id = any(rng);
+            if id == TITLE { return "insert_paragraph_after(title)".into() }
+            let p = c.insert_paragraph_after(id);
+            c.sel = Selection::caret(Pos::new(p, 0));
+            format!("insert_paragraph_after({id:?})")
+        }
+        31 => {
+            c.delete_selection();
+            "delete_selection".into()
+        }
+        32 => {
+            // 转换为 from the block's own menu (a callout's acts on what it holds; 高亮块 unwraps it).
+            let id = any(rng);
+            if id == TITLE { return "block menu turn(title)".into() }
+            let kind = random_kind(rng);
+            let name = format!("block menu turn({id:?}, {kind:?})");
+            let kids: Option<Vec<BlockId>> = c.block(id).filter(|b| matches!(b.kind, BlockKind::Callout { .. })).map(|b| b.children.iter().map(|c| c.id).collect());
+            match kids {
+                Some(ids) if matches!(kind, BlockKind::Callout { .. }) => c.unwrap_container(&ids),
+                Some(ids) => c.turn_into(&ids, kind),
+                None => c.turn_into(&[id], kind),
+            }
+            c.clear_block_sel();
+            name
+        }
+        _ => {
+            // Tab in a table's last cell, or ⌘⏎ to leave a code block: the caret goes to the start.
+            let id = any(rng);
+            c.caret_to_end_of(id);
+            "caret_to_end_of".into()
+        }
+    }
+}
+
+/// Vim 编辑模式: a few random Normal / Visual keys (operators, counts, text objects, `.`, `u`, ⌃R,
+/// `j` / `k` as the view moves them, Flash jumps), with typing while they leave it in Insert, then
+/// Esc. The state lasts the run, so the register and `.` carry over from earlier keys.
+fn vim_step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState) -> String {
+    use super::vim::{FlashKeyResult, VimKey, VimMode};
+    const KEYS: &[char] = &['h', 'j', 'k', 'l', 'w', 'b', 'e', 'W', 'B', 'E', '0', '$', '^', '_', 'G', 'x', 'X', 'd', 'c', 'y', 'Y', 'p', 'P', 'J', 'D', 'C',
+        'o', 'O', 'i', 'I', 'a', 'A', 'v', 'V', 'u', '.', '~', 'r', '>', '<', '2', '3', 'f', 'F', 't', 'T', ';', ',', 'g', '{', '}', '[', ']', 's', 'S',
+        '(', ')', '"', '`', 'n', 'N', '/'];
+    // What the view does when the pointer or another command moved the caret: a range is Visual.
+    if c.block_sel.is_none() && !c.sel.is_collapsed() && vim.mode == VimMode::Normal { vim.mode = VimMode::VisualChar } else if !vim.is_visual() { vim.enter_normal(c) }
+    let mut keys = String::new();
+    for _ in 0..1 + rng.below(8) {
+        // Block mode and cells take the keys from Vim, in the view.
+        if c.block_sel.is_some() || c.cell_sel.is_some() { break }
+        if vim.mode == VimMode::Insert {
+            let s = *rng.pick(TEXTS);
+            c.insert_text(s);
+            vim.note_inserted_text(s);
+            vim.handle_key(c, VimKey::named("escape"));
+            keys.push_str("‹ins›");
+            continue;
+        }
+        let key = match rng.below(20) {
+            0 => { keys.push_str("‹⌃R›"); VimKey::ctrl_char('r') }
+            1 => { keys.push_str("‹space›"); VimKey::named("space") }
+            _ => { let k = *rng.pick(KEYS); keys.push(k); VimKey::char(k) }
+        };
+        let out = vim.handle_key(c, key);
+        // `j` / `k`: the view moves the caret by laid-out rows, here a text line each.
+        if let Some(super::vim::VimViewCmd::MoveVertical { count, down, extend }) = out.view_cmd {
+            for _ in 0..count.max(1) {
+                let all = c.units();
+                let scope = all.iter().find(|u| u.id == c.sel.head.block).and_then(|u| u.scope);
+                let us: Vec<Unit> = all.into_iter().filter(|u| u.text && u.scope == scope).collect();
+                let Some(i) = us.iter().position(|u| u.id == c.sel.head.block) else { break };
+                let Some(n) = (if down { us.get(i + 1) } else { i.checked_sub(1).and_then(|i| us.get(i)) }) else { break };
+                let t = c.text_of(n.id).map(|t| t.text.clone()).unwrap_or_default();
+                let mut o = c.sel.head.offset.min(t.len());
+                while !t.is_char_boundary(o) { o -= 1 }
+                let p = Pos::new(n.id, o);
+                if extend { c.sel.head = p } else { c.sel = Selection::caret(p) }
+            }
+            vim.post_vertical_move(c);
+        }
+        // Flash: a letter of some text, then a label of what it found (or Esc).
+        let mut tries = 0;
+        while vim.flash.active && tries < 4 {
+            tries += 1;
+            let texts: Vec<(BlockId, RichText)> = c.units().into_iter().filter(|u| u.text).filter_map(|u| c.text_of(u.id).map(|t| (u.id, t.clone()))).collect();
+            let visible: Vec<(BlockId, &RichText, std::ops::Range<usize>)> = texts.iter().map(|(id, t)| (*id, t, 0..t.len())).collect();
+            let label = vim.flash.targets.get(rng.below(vim.flash.targets.len().max(1))).map(|t| t.label.clone()).filter(|_| !vim.flash.query.is_empty() && rng.chance(80));
+            let ch = match label {
+                Some(l) => l.chars().next().unwrap_or('a'),
+                None if rng.chance(15) => { vim.handle_flash_key(c, &VimKey::named("escape")); keys.push_str("‹esc›"); break }
+                None => texts.iter().map(|(_, t)| t.text.as_str()).filter(|t| !t.is_empty()).nth(rng.below(texts.len())).and_then(|t| t.chars().nth(rng.below(t.chars().count()))).unwrap_or('a'),
+            };
+            keys.push(ch);
+            if vim.handle_flash_key(c, &VimKey::char(ch)) == FlashKeyResult::Refresh { vim.update_flash(&visible, c.sel.head) }
+        }
+        if vim.flash.active { vim.handle_flash_key(c, &VimKey::named("escape")); }
+    }
+    if vim.mode == VimMode::Insert || rng.chance(70) { vim.handle_key(c, VimKey::named("escape")); }
+    format!("vim({keys:?})")
+}
+
+/// Keys Vim's tests and fuzzing press: motions, operators, counts, text objects, Visual, `.`, `u`.
+const VIM_KEYS: &[char] = &['h', 'l', 'j', 'k', 'w', 'b', 'e', 'W', 'B', 'E', '0', '$', '^', 'G', 'x', 'X', 'd', 'c', 'y', 'p', 'P', 'J', 'D', 'C', 'Y',
+    'o', 'O', 'i', 'I', 'a', 'A', 'v', 'V', 'u', '.', '~', 'r', '>', '<', '2', '3', '0', 'f', 'F', 't', 'T', ';', ',', 'g', '{', '}', '[', ']', 'h', 's', 'S',
+    'n', 'N', '(', '"', '{', 'w', '\'', '`', 'B', 'b', ' ', '中', '😀'];
+
+/// One random key into `vim`, as the editor gives it: in Insert typing (with Enter and Backspace),
+/// `j` / `k` by logical lines (no layout here), Flash given up (it waits for labels the view has).
+fn vim_key(c: &mut Core, vim: &mut super::vim::VimState, rng: &mut Rng, log: &mut String) {
+    use super::vim::{InsertKey, VimKey, VimMode, VimViewCmd};
+    if vim.mode == VimMode::Insert {
+        match rng.below(10) {
+            0 => {
+                c.enter();
+                vim.note_inserted_key(InsertKey::Enter);
+                log.push_str("‹cr›");
+            }
+            1 => {
+                c.backspace();
+                vim.note_inserted_key(InsertKey::Backspace);
+                log.push_str("‹bs›");
+            }
+            2..=4 => {
+                vim.handle_key(c, VimKey::named("escape"));
+                log.push_str("‹esc›");
+            }
+            _ => {
+                let s = *rng.pick(TEXTS);
+                c.insert_text(s);
+                vim.note_inserted_text(s);
+                log.push_str(s);
+            }
+        }
+        return;
+    }
+    let key = match rng.below(40) {
+        0 => VimKey::named("escape"),
+        1 => VimKey::ctrl_char('r'),
+        2 => VimKey::named("backspace"),
+        _ => VimKey::char(*rng.pick(VIM_KEYS)),
+    };
+    log.push_str(&key.ch.filter(|_| !key.ctrl).map_or_else(|| format!("‹{}{}›", if key.ctrl { "C-" } else { "" }, key.key), String::from));
+    let out = vim.handle_key(c, key);
+    if let Some(VimViewCmd::MoveVertical { count, down, extend }) = out.view_cmd {
+        let us = c.units();
+        let i = us.iter().position(|u| u.id == c.sel.head.block).unwrap_or(0);
+        let j = if down { (i + count).min(us.len() - 1) } else { i.saturating_sub(count) };
+        let p = Pos::new(us[j].id, 0);
+        if extend { c.sel.head = p } else { c.sel = Selection::caret(p) }
+        vim.post_vertical_move(c);
+    }
+    if vim.flash.active {
+        vim.handle_key(c, VimKey::named("escape"));
+    }
+}
+
+/// An edit group (Vim's one undo step for a command or an Insert): a few edits inside, maybe an
+/// undo among them, and the group undone and redone whole.
+fn group_step(c: &mut Core, rng: &mut Rng) -> String {
+    let before = c.doc.clone();
+    c.begin_group();
+    let mut names = vec![];
+    for _ in 0..1 + rng.below(4) {
+        if rng.chance(15) {
+            c.undo();
+            names.push("undo".to_string());
+            continue;
+        }
+        let s = *rng.pick(TEXTS);
+        match rng.below(4) {
+            0 => c.insert_text(s),
+            1 => c.enter(),
+            2 => c.backspace(),
+            _ => c.paste_text(rng.pick(PASTES)),
+        }
+        names.push(format!("edit({s:?})"));
+    }
+    c.end_group();
+    let undid = names.iter().any(|n| n == "undo");
+    if !undid && c.doc != before && rng.chance(50) {
+        // The group's edits are one step: one undo brings the document back.
+        let after = c.doc.clone();
+        c.undo();
+        assert!(unfolded(&c.doc) == unfolded(&before), "one undo after a group leaves {}", diff(&unfolded(&before), &unfolded(&c.doc)));
+        c.redo();
+        assert!(unfolded(&c.doc) == unfolded(&after), "redo after a group's undo");
+    }
+    format!("group[{}]", names.join(", "))
 }
 
 /// 画板: a random board block gets a changed scene (what leaving the
@@ -308,8 +953,12 @@ fn board_step(c: &mut Core, rng: &mut Rng) -> String {
             let i = rng.below(bd.elements.len());
             let e = &mut bd.elements[i];
             e.x += rng.below(200) as f64 - 100.5;
-            e.angle = rng.below(7) as f64 * 0.5;
+            // (bound text only turns with its container)
+            if e.container_id().is_none() { e.angle = rng.below(7) as f64 * 0.5 }
             e.version += 1;
+            // its bound text turns with it, as the board does it
+            let (id, angle) = (e.id.clone(), e.angle);
+            for t in bd.elements.iter_mut().filter(|t| t.container_id() == Some(id.as_str())) { t.angle = angle }
         }
         1 => bd.height = (80 + rng.below(600)) as f32,
         2 => bd.elements.retain(|e| e.is_text() && e.container_id().is_none()),
@@ -333,9 +982,100 @@ fn board_step(c: &mut Core, rng: &mut Rng) -> String {
 }
 
 /// Block mode takes only block commands (the view ignores text ones).
+/// 评论: start one on the selection or the page, reply, solve or reopen, delete one or a reply.
+fn comment_step(c: &mut Core, rng: &mut Rng) -> String {
+    let ids: Vec<String> = c.doc.comments.iter().map(|t| t.id.clone()).collect();
+    match rng.below(8) {
+        0 | 1 => match c.add_comment("fuzz", RichText::plain("评论")) {
+            Some(id) => format!("add_comment -> {id}"),
+            None => "add_comment (nothing to anchor)".into(),
+        },
+        2 => { c.add_page_comment("fuzz", RichText::plain("全文")); "add_page_comment".into() }
+        _ if ids.is_empty() => "comments: none yet".into(),
+        3 => { let id = rng.pick(&ids).clone(); c.reply_comment(&id, "fuzz", RichText::plain("回复\n第二行")); format!("reply_comment({id})") }
+        4 => {
+            let id = rng.pick(&ids).clone();
+            let solved = c.doc.comments.iter().any(|t| t.id == id && t.solved.is_some());
+            c.solve_comment(&id, (!solved).then_some("fuzz"));
+            format!("solve_comment({id}, {})", !solved)
+        }
+        5 => { let id = rng.pick(&ids).clone(); c.delete_comment(&id); format!("delete_comment({id})") }
+        6 => {
+            let t = rng.pick(&c.doc.comments).clone();
+            let r = rng.pick(&t.replies).id.clone();
+            let (who, e) = (*rng.pick(&["fuzz", "Claude"]), *rng.pick(&["👍", "🎉"]));
+            c.react_comment(&t.id, &r, who, e);
+            format!("react_comment({}, {r}, {who}, {e})", t.id)
+        }
+        _ => {
+            let t = rng.pick(&c.doc.comments).clone();
+            let r = rng.pick(&t.replies).id.clone();
+            c.delete_reply(&t.id, &r);
+            format!("delete_reply({}, {r})", t.id)
+        }
+    }
+}
+
 fn block_mode_step(c: &mut Core, rng: &mut Rng) -> String {
+    if rng.chance(5) { return comment_step(c, rng) }
     let ids = c.block_sel_ids();
-    match rng.below(9) {
+    match rng.below(20) {
+        8 => {
+            let right = rng.chance(50);
+            c.block_sel_horizontal(right);
+            format!("block mode: horizontal (right {right})")
+        }
+        9 => {
+            let down = rng.chance(50);
+            c.block_sel_to_edge(down);
+            format!("block mode: to_edge (down {down})")
+        }
+        10 => {
+            c.enter_from_block_sel();
+            "block mode: enter".into()
+        }
+        11 => {
+            // Dragging the selection by a handle.
+            let us = c.units();
+            let target = rng.pick(&us).id;
+            let place = *rng.pick(&[DropPlace::Before, DropPlace::After, DropPlace::FirstChild]);
+            let moved = c.move_blocks(&ids, target, place);
+            format!("block mode: move_blocks({ids:?}, {target:?}, {place:?}) = {moved}")
+        }
+        12 => {
+            let a = *rng.pick(&[Align::Left, Align::Center, Align::Right]);
+            c.set_align(&ids, a);
+            format!("block mode: set_align({a:?})")
+        }
+        13 => {
+            let bg = random_color(rng);
+            c.set_block_bg(&ids, bg.clone());
+            format!("block mode: set_block_bg({bg:?})")
+        }
+        14 => {
+            let (what, f) = random_marks(rng);
+            c.apply_marks_to_blocks(&ids, f);
+            format!("block mode: apply_marks_to_blocks({what})")
+        }
+        15 => {
+            // Tab / Shift+Tab with blocks selected.
+            if rng.chance(50) { c.indent(); "block mode: indent".into() } else { c.outdent(); "block mode: outdent".into() }
+        }
+        16 => {
+            let kind = random_kind(rng);
+            let name = format!("block mode: toggle_turn_into({ids:?}, {kind:?})");
+            c.toggle_turn_into(&ids, kind);
+            name
+        }
+        17 => {
+            // ⌘X then ⌘V somewhere else, as the view's clipboard does with our own copies.
+            let Some((_, blocks)) = c.copied() else { return "block mode: copy (nothing)".into() };
+            c.delete_selected_blocks();
+            random_selection(c, rng);
+            let pasted = reparse(blocks);
+            if c.block_sel.is_none() && !pasted.is_empty() { c.paste_blocks(pasted); }
+            "block mode: cut + paste".into()
+        }
         0 | 1 => {
             c.delete_selected_blocks();
             format!("block mode: delete {ids:?}")
@@ -359,7 +1099,7 @@ fn block_mode_step(c: &mut Core, rng: &mut Rng) -> String {
             c.undo();
             "block mode: undo".into()
         }
-        8 => {
+        18 => {
             let down = rng.chance(50);
             c.move_adjacent_blocks(&ids, down);
             format!("block mode: move adjacent {ids:?} (down {down})")
@@ -401,7 +1141,45 @@ fn table_step(c: &mut Core, rng: &mut Rng) -> String {
         }
     }
     c.select_cells(s);
-    let what = match rng.below(7) {
+    let what = match rng.below(15) {
+        8 => {
+            let bg = random_color(rng);
+            c.table_set_bg(bg);
+            "set_bg"
+        }
+        9 => {
+            c.table_set_valign(*rng.pick(&[None, Some("middle"), Some("bottom")]));
+            "set_valign"
+        }
+        10 => {
+            c.table_distribute(table);
+            "distribute"
+        }
+        11 => {
+            if rng.chance(50) { c.table_toggle_header_row(table) } else { c.table_toggle_header_col(table) }
+            "toggle_header"
+        }
+        12 => {
+            // 表注 typed in its field: a typing checkpoint, then the table's caption (empty is none).
+            c.checkpoint(EditKind::Typing);
+            let cap = *rng.pick(&["", "表注", "材料 $x^2$ & <b>\"引\"</b>", " 前后空格 ", "😀"]);
+            if let Some(BlockKind::Table(t)) = c.block_mut(table).map(|b| &mut b.kind) {
+                t.caption = (!cap.is_empty()).then(|| cap.to_string());
+            }
+            "caption"
+        }
+        13 => {
+            c.caret_in_cell(table, rng.below(nr + 1), rng.below(nc + 1));
+            "caret_in_cell"
+        }
+        14 => {
+            // ⌘C on cells, ⌘V into the caret's place.
+            let Some((_, blocks)) = c.copied() else { return "table: copy (nothing)".into() };
+            random_selection(c, rng);
+            let pasted = reparse(blocks);
+            if !pasted.is_empty() { c.paste_blocks(pasted) }
+            "copy+paste"
+        }
         0 => {
             c.table_merge();
             "merge"
@@ -426,6 +1204,11 @@ fn table_step(c: &mut Core, rng: &mut Rng) -> String {
         5 => {
             c.table_align_columns(*rng.pick(&[Align::Left, Align::Center, Align::Right]));
             "align_columns"
+        }
+        6 => {
+            // a column sized in a text column of any width (a table that filled it keeps the rest)
+            c.table_set_width(table, rng.below(nc), (rng.below(400) + 20) as f32, rng.below(1200) as f32);
+            "set_width"
         }
         _ => {
             c.table_clear_cells();
@@ -542,7 +1325,7 @@ fn check_table(t: &Table, at: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn check_blocks(blocks: &[Block], parent: Option<&BlockKind>, ids: &mut HashSet<BlockId>) -> Result<(), String> {
+pub(crate) fn check_blocks(blocks: &[Block], parent: Option<&BlockKind>, ids: &mut HashSet<BlockId>) -> Result<(), String> {
     for b in blocks {
         let at = format!("block {:?} ({:?})", b.id, std::mem::discriminant(&b.kind));
         if !ids.insert(b.id) {
@@ -555,6 +1338,12 @@ fn check_blocks(blocks: &[Block], parent: Option<&BlockKind>, ids: &mut HashSet<
         }
         if matches!(b.kind, BlockKind::Grid | BlockKind::Column { .. }) && b.children.is_empty() {
             return Err(format!("{at}: empty grid or column"));
+        }
+        if matches!(b.kind, BlockKind::Grid) {
+            let sum: f32 = b.children.iter().map(|c| if let BlockKind::Column { ratio } = c.kind { ratio } else { 0. }).sum();
+            if (sum - 1.).abs() > 0.01 {
+                return Err(format!("{at}: column ratios sum to {sum}"));
+            }
         }
         if matches!(b.kind, BlockKind::Code { .. }) && b.text.runs.iter().any(|r| r.marks != Marks::default()) {
             return Err(format!("{at}: marks or inline objects in code"));
@@ -573,12 +1362,13 @@ fn check_blocks(blocks: &[Block], parent: Option<&BlockKind>, ids: &mut HashSet<
     Ok(())
 }
 
-fn check(c: &Core) -> Result<(), String> {
+pub(super) fn check(c: &Core) -> Result<(), String> {
     if c.doc.blocks.is_empty() {
         return Err("document has no blocks".into());
     }
     check_text(&c.doc.title, "title")?;
     check_blocks(&c.doc.blocks, None, &mut HashSet::new())?;
+    check_comments(&c.doc)?;
     let us = c.units();
     if let Some(bs) = c.block_sel {
         // Block mode: the text selection is not shown; its ends are.
@@ -616,6 +1406,25 @@ fn check(c: &Core) -> Result<(), String> {
     if c.cell_sel.is_none() && scope(a.block) != scope(h.block) {
         return Err(format!("selection {a:?}..{h:?} crosses a table boundary"));
     }
+    Ok(())
+}
+
+/// 评论: every anchor names a thread of the page, thread ids are unique, and
+/// marks are only on text that takes them (not code), no anchor on a block kept verbatim.
+fn check_comments(doc: &crate::model::Document) -> Result<(), String> {
+    let known: HashSet<&str> = doc.comments.iter().map(|t| t.id.as_str()).collect();
+    if known.len() != doc.comments.len() { return Err("two threads share an id".into()) }
+    if let Some(t) = doc.comments.iter().find(|t| t.replies.is_empty()) { return Err(format!("thread {} has no replies", t.id)) }
+    for r in doc.comments.iter().flat_map(|t| &t.replies) {
+        if r.reactions.iter().enumerate().any(|(i, x)| r.reactions[..i].contains(x)) { return Err(format!("reply {} has a reaction twice", r.id)) }
+    }
+    if let Some(id) = crate::comments::anchored(doc).into_iter().find(|id| !known.contains(id.as_str())) { return Err(format!("anchor {id} has no thread")) }
+    let mut bad = None;
+    doc.for_each_block(|b| {
+        if !b.comments.is_empty() && matches!(b.kind, BlockKind::Raw { .. }) { bad.get_or_insert(b.id); }
+        if !crate::comments::marks_text(&b.kind) && b.text.runs.iter().any(|r| !r.marks.comments.is_empty()) { bad.get_or_insert(b.id); }
+    });
+    if let Some(id) = bad { return Err(format!("block {id:?} holds an anchor its kind can't")) }
     Ok(())
 }
 
@@ -666,6 +1475,15 @@ fn unfolded(doc: &Document) -> String {
     serialize(&doc)
 }
 
+/// `unfolded` with the 评论 the history doesn't hold set aside: threads, and the
+/// anchors of every thread but the seed's that are still there (`live`).
+fn uncommented(doc: &Document, live: &HashSet<String>) -> String {
+    let mut doc = doc.clone();
+    crate::comments::strip(&mut doc, |id| !live.contains(id));
+    doc.comments.clear();
+    unfolded(&doc)
+}
+
 /// The first differing line of two documents, with a little context.
 fn diff(a: &str, b: &str) -> String {
     let (a, b): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
@@ -676,9 +1494,11 @@ fn diff(a: &str, b: &str) -> String {
 
 fn run(seed: u64, steps: usize) {
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-    let mut c = Core::new(parse(SEED_DOC).unwrap());
-    assert!(c.doc.blocks.iter().any(|b| matches!(&b.kind, BlockKind::Board(bd) if bd.elements.len() == 2)), "the seed's board reads");
-    let start = unfolded(&c.doc);
+    let mut c = Core::new(seed_doc(seed));
+    assert!(!seed.is_multiple_of(3) || c.doc.blocks.iter().any(|b| matches!(&b.kind, BlockKind::Board(bd) if bd.elements.len() == 2)), "the seed's board reads");
+    let mut vim = super::vim::VimState::default();
+    let mut base = Core::new(c.doc.clone());
+
     let mut log: Vec<String> = vec![];
     let fail = |log: &[String], c: &Core, e: String| -> ! {
         let tail = log.iter().rev().take(12).rev().cloned().collect::<Vec<_>>().join("\n  ");
@@ -686,7 +1506,7 @@ fn run(seed: u64, steps: usize) {
     };
     for i in 0..steps {
         let (before, generation) = (c.doc.clone(), c.generation);
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(&mut c, &mut rng))) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(&mut c, &mut rng, &mut vim, &mut base))) {
             Ok(command) => log.push(command),
             Err(_) => fail(&log, &c, "editing command panicked".into()),
         }
@@ -714,9 +1534,13 @@ fn run(seed: u64, steps: usize) {
     // Every change is undoable (steps < UNDO_STEPS), and redo replays it.
     while c.redo() {}
     let end = unfolded(&c.doc);
-    while c.undo() {}
-    if unfolded(&c.doc) != start {
-        fail(&log, &c, format!("undoing everything does not restore the seed document, {}", diff(&start, &unfolded(&c.doc))));
+    let mut undone = 0;
+    while c.undo() { undone += 1 }
+    let live: HashSet<String> = base.doc.comments.iter().filter(|t| c.doc.comments.iter().any(|x| x.id == t.id)).map(|t| t.id.clone()).collect();
+    let start = uncommented(&base.doc, &live);
+    // A full history (UNDO_STEPS, 500) has forgotten the first steps.
+    if undone < 500 && uncommented(&c.doc, &live) != start {
+        fail(&log, &c, format!("undoing everything does not restore the seed document, {}", diff(&start, &uncommented(&c.doc, &live))));
     }
     while c.redo() {}
     if unfolded(&c.doc) != end {
@@ -724,14 +1548,144 @@ fn run(seed: u64, steps: usize) {
     }
 }
 
+/// Seeds spread over every core: each failure's message, by seed, in seed order. A run of
+/// one seed panics as it is (for `FDL_FUZZ_TRACE`).
+pub(crate) fn run_seeds(seeds: std::ops::Range<u64>, run: impl Fn(u64) + Sync) -> Vec<(u64, String)> {
+    if seeds.end - seeds.start <= 1 {
+        seeds.for_each(&run);
+        return vec![];
+    }
+    let next = std::sync::atomic::AtomicU64::new(seeds.start);
+    let fails = std::sync::Mutex::new(vec![]);
+    // Quiet only on the seed threads: other tests running alongside keep their panic messages.
+    thread_local! { static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) } }
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| { let prev = std::panic::take_hook(); std::panic::set_hook(Box::new(move |i| if !QUIET.with(|q| q.get()) { prev(i) })) });
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
+            s.spawn(|| loop {
+                QUIET.with(|q| q.set(true));
+                let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if seed >= seeds.end { break }
+                if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(seed))) {
+                    let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                    fails.lock().unwrap().push((seed, msg));
+                }
+            });
+        }
+    });
+    let mut fails = fails.into_inner().unwrap();
+    fails.sort_by_key(|f| f.0);
+    fails
+}
+
+/// Failures grouped by what went wrong (the message's first line without its seed, step and ids),
+/// each kind with its seeds and the first one's whole message.
+pub(crate) fn report(fails: &[(u64, String)]) -> String {
+    let kind = |m: &str| {
+        let first = m.lines().next().unwrap_or("");
+        let first = first.split_once(": ").filter(|(h, _)| h.starts_with("seed ")).map_or(first, |(_, r)| r);
+        // and the command that broke it (the last of the steps listed), by name
+        let last = m.split("last steps:\n").nth(1).and_then(|r| r.lines().take_while(|l| l.starts_with("  ")).last()).unwrap_or("");
+        let last = last.trim().split(['(', ':', '=']).next().unwrap_or("");
+        let first = format!("{} ← {last}", first.chars().take(70).collect::<String>());
+        let mut out = String::new();
+        let mut digits = false;
+        for ch in first.chars() {
+            if ch.is_ascii_digit() { if !digits { out.push('#') } digits = true } else { digits = false; out.push(ch) }
+        }
+        out
+    };
+    let mut kinds: Vec<(String, Vec<u64>, &str)> = vec![];
+    for (seed, m) in fails {
+        let k = kind(m);
+        match kinds.iter_mut().find(|x| x.0 == k) { Some(x) => x.1.push(*seed), None => kinds.push((k, vec![*seed], m)) }
+    }
+    let mut out = format!("{} failing seeds, {} kinds\n", fails.len(), kinds.len());
+    for (k, seeds, m) in &kinds {
+        out.push_str(&format!("\n=== {} × {k}\nseeds {:?}\n{}\n", seeds.len(), &seeds[..seeds.len().min(20)], m.chars().take(6000).collect::<String>()));
+    }
+    out
+}
+
+/// `FDL_FUZZ_SEEDS=n` runs seeds 0..n (`FDL_FUZZ_FROM=k`: k..k+n) on every core,
+/// `FDL_FUZZ_STEPS=m` steps each; `FDL_FUZZ_SEED=k` replays one seed.
+pub(crate) fn seeds_from_env(default: u64) -> std::ops::Range<u64> {
+    let env = |k: &str| std::env::var(k).ok().and_then(|s| s.parse::<u64>().ok());
+    match env("FDL_FUZZ_SEED") {
+        Some(k) => k..k + 1,
+        None => { let from = env("FDL_FUZZ_FROM").unwrap_or(0); from..from + env("FDL_FUZZ_SEEDS").unwrap_or(default) }
+    }
+}
+
+/// Vim alone: random key sequences from the seed document never panic, keep the model valid after
+/// every key, and undo back to the seed (and redo to the end) step by step.
+fn run_vim(seed: u64, keys: usize) {
+    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let mut c = Core::new(parse(SEED_DOC).unwrap());
+    let start = unfolded(&c.doc);
+    let mut vim = super::vim::VimState::default();
+    vim.enter_normal(&mut c);
+    let mut log = String::new();
+    for i in 0..keys {
+        if rng.chance(3) {
+            // A click somewhere, as the editor's pointer gives Vim.
+            random_selection(&mut c, &mut rng);
+            c.sel = Selection::caret(c.sel.head);
+            vim.enter_normal(&mut c);
+            log.push_str("‹click›");
+        }
+        let (before, generation) = (c.doc.clone(), c.generation);
+        vim_key(&mut c, &mut vim, &mut rng, &mut log);
+        if std::env::var("FDL_FUZZ_TRACE").is_ok() {
+            eprintln!("key {i}: …{} mode {:?} sel {:?} {:?}", log.chars().rev().take(6).collect::<String>().chars().rev().collect::<String>(), vim.mode, c.sel, c.text_of(c.sel.head.block).map(|t| &t.text));
+        }
+        c.reveal_caret();
+        let fail = |c: &Core, e: String| -> ! {
+            let tail: String = log.chars().rev().take(80).collect::<Vec<_>>().into_iter().rev().collect();
+            panic!("vim seed {seed}, key {i}: {e}\nlast keys: {tail}\ndocument:\n{}", serialize(&c.doc));
+        };
+        if c.generation == generation && c.doc != before {
+            fail(&c, "the document changed without bumping `generation`".into());
+        }
+        if let Err(e) = check(&c) {
+            fail(&c, e);
+        }
+        if vim.mode == super::vim::VimMode::Normal && c.text_of(c.sel.head.block).is_some_and(|t| {
+            let (ls, le) = super::vim::line_bounds(&t.text, c.sel.head.offset);
+            le > ls && c.sel.head.offset >= le
+        }) {
+            fail(&c, format!("Normal caret {:?} past its line's last character in {:?}", c.sel.head, c.text_of(c.sel.head.block).map(|t| &t.text)));
+        }
+    }
+    vim.handle_key(&mut c, super::vim::VimKey::named("escape"));
+    if let Err(e) = round_trip(&c) {
+        panic!("vim seed {seed}: {e}");
+    }
+    while c.redo() {}
+    let end = unfolded(&c.doc);
+    while c.undo() {}
+    assert!(unfolded(&c.doc) == start, "vim seed {seed}: undoing everything does not restore the seed document, {}\nkeys: {log}", diff(&start, &unfolded(&c.doc)));
+    while c.redo() {}
+    assert!(unfolded(&c.doc) == end, "vim seed {seed}: redoing everything does not restore the final document, {}\nkeys: {log}", diff(&end, &unfolded(&c.doc)));
+}
+
 #[test]
-fn random_edits_keep_the_model_valid() {
-    // FDL_FUZZ_SEEDS=n runs seeds 0..n, FDL_FUZZ_STEPS=m steps each (under UNDO_STEPS for the undo check);
-    // FDL_FUZZ_SEED=k replays one seed (with FDL_FUZZ_TRACE set, step by step).
+fn random_edits_vim_keys() {
+    // FDL_FUZZ_SEEDS=n runs seeds 0..n (FDL_FUZZ_SEED=k one), FDL_FUZZ_STEPS=m keys each.
     let env = |k: &str| std::env::var(k).ok().and_then(|s| s.parse::<u64>().ok());
     let seeds = match env("FDL_FUZZ_SEED") { Some(k) => k..k + 1, None => 0..env("FDL_FUZZ_SEEDS").unwrap_or(40) };
-    let steps = env("FDL_FUZZ_STEPS").unwrap_or(300) as usize;
+    let keys = env("FDL_FUZZ_STEPS").unwrap_or(300) as usize;
     for seed in seeds {
-        run(seed, steps);
+        run_vim(seed, keys);
     }
+}
+
+#[test]
+fn random_edits_keep_the_model_valid() {
+    // FDL_FUZZ_STEPS=m steps each (under UNDO_STEPS for the undo check); with FDL_FUZZ_SEED and
+    // FDL_FUZZ_TRACE set, step by step.
+    let steps = std::env::var("FDL_FUZZ_STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
+    let fails = run_seeds(seeds_from_env(40), |seed| run(seed, steps));
+    assert!(fails.is_empty(), "{}", report(&fails));
 }

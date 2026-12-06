@@ -189,9 +189,9 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
         })??,
         "account-open-delay-access" => std::fs::write(root.join("qa-delay-room-access-once"),[])?,
         "account-open-offline" => cloud_sync::fixture_status(&personal,cloud_sync::SyncPhase::Offline,cx),
-        "account-open-offline-cleared" => primary.update(cx, |ws,_,_| -> Result<()> {
+        "account-open-offline-cleared" => primary.update(cx, |ws,_,cx| -> Result<()> {
             ensure!(!ws.is_shared() && ws.sharing.account_open.is_none() && ws.sharing_status_notice().is_none()
-                && ws.toast.as_ref().is_some_and(|(kind, text, _)| *kind == ui::ToastKind::Error && text.contains("iCloud")),
+                && crate::design::toast::any_matching(ws.window, cx, |kind, text| kind == ui::ToastKind::Error && text.contains("iCloud")),
                 "Offline account check kept a progress notice");
             eprintln!("ACCOUNT_OPEN_OFFLINE_OK");
             Ok(())
@@ -370,8 +370,8 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
             if name == "sidebar-switch-waiting" {
                 ensure!(ws.sharing.open_notice.is_some() && !ws.sharing.busy, "Expected delayed, non-blocking feedback on the existing editor");
             } else if name == "sidebar-switch-offline-feedback" {
-                ensure!(ws.sharing.open_notice.is_none() && ws.toast.as_ref().is_some_and(|(kind, text, _)| {
-                    *kind == ui::ToastKind::Error && text.contains("iCloud")
+                ensure!(ws.sharing.open_notice.is_none() && crate::design::toast::any_matching(ws.window, cx, |kind, text| {
+                    kind == ui::ToastKind::Error && text.contains("iCloud")
                 }), "Expected actionable offline feedback on the existing editor");
             }
             ensure!(ws.qa_sidebar_pick(true) == Some(scope.note.as_str()) && ws.qa_sidebar_pick(false).is_none(), "Wrong sidebar selection after {name}");
@@ -422,7 +422,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
             ws.toggle_pin(&id, cx);
             ensure!(!actual(ws, cx).pinned && actual(ws, cx).starred == 0, "Removing marks from either route left a duplicate");
             ensure!(!ws.favorite_entries(cx).iter().any(|entry| entry.id == id), "Cleared favorite is still visible");
-            let entry = ws.store.list().into_iter().find(|entry| entry.id == id).context("Missing personal original")?;
+            let entry = ws.store.list().iter().find(|entry| entry.id == id).context("Missing personal original")?.clone();
             ensure!(!entry.meta.pinned && entry.meta.starred == 0, "Original's marks were not cleared on disk");
             eprintln!("SHARED_ORIGINAL_ORGANIZATION_OK");
             Ok(())
@@ -482,7 +482,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
             Ok(())
         })??,
         "toolbar-dots-both" | "toolbar-dots-replies" | "toolbar-dots-read" => primary.update(cx, |ws, _, cx| -> Result<()> {
-            use fdl_core::comments::{Change, CommentEvent};
+            use fdl_core::fei_comments::{Change, CommentEvent};
             let note = ws.current.as_deref().context("Missing shared toolbar document")?;
             ensure!(ws.is_shared(), "Expected isolated shared room");
             cloud_sync::presence::qa_online(ws.store.root(), note, name == "toolbar-dots-both", cx);
@@ -492,7 +492,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
                 db.execute("DELETE FROM shared_unread_replies WHERE note=?1", [note])?;
             } else {
                 editor.update(cx, |ed, cx| {
-                    let events = std::sync::Arc::make_mut(&mut ed.core.doc.comments);
+                    let events = std::sync::Arc::make_mut(&mut ed.core.doc.fei_comments);
                     for (key, order, change) in [("thread", 0, Change::Start { anchor: vec![], text: "Review".into() }),
                         ("reply", 1, Change::Reply { text: "Checked".into() })] {
                         events.insert(key.into(), CommentEvent { thread: "thread".into(), order, time: 1, author: "qa".into(), change });
@@ -655,7 +655,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
         "library-review-origins" => primary.update(cx, |ws,_,cx| -> Result<()> {
             let rows=ws.scope_sidebar_entries(cx);
             let order=ws.shared_sidebar_order(&rows);
-            let sidebar=crate::tree::Tree::with_root_pins(&rows,Some(order),false);
+            let sidebar=crate::tree::Tree::with_root_pins(&rows,Some(crate::folder_page::Order::from_home(order)),false);
             let actual:Vec<_>=sidebar.children(None).iter().map(|e|e.id.clone()).collect();
             let expected:Vec<_>=ws.home_entries(cx).iter().map(|e|e.id.clone()).collect();
             ensure!(actual==expected && !actual.is_empty(),"Filtered sidebar and content disagree");
@@ -668,7 +668,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
             let folder = ws.store.create_folder("展开的文件夹", None)?;
             let child = ws.store.create_from(&crate::model::Document::default())?;
             ws.store.set_parent(&child, Some(&folder))?; ws.expanded.insert(folder);
-            let mut entries = ws.store.list(); entries.sort_by(|a, b| b.id.cmp(&a.id));
+            let mut entries = ws.store.list().to_vec(); entries.sort_by(|a, b| b.id.cmp(&a.id));
             for (i, entry) in entries.iter().enumerate() { ws.store.update_meta(&entry.id, |meta| meta.top_order = Some(i as u64 + 1))?; }
             ws.entries.set(ws.store.list()); ws.sort();
             let rows = crate::tree::Tree::new(&ws.entries).rows(|id| ws.expanded.contains(id)).into_iter().map(|(entry, depth)| (entry.id.clone(), depth)).collect::<Vec<_>>();
@@ -1189,8 +1189,8 @@ fn shared_drop(args: &str, primary: WindowHandle<Workspace>, cx: &mut App) -> Re
     };
     let room = if shared { Some(ws.shared_list_room(&id("root")?, cx).context("Shared-drop room missing")?) } else { None };
     let store_entries = |cx: &mut App| -> Result<Vec<crate::store::Entry>> { Ok(match &room {
-        Some(room) => shared::store_for(room, cx)?.list(),
-        None => primary.read(cx)?.store.clone().list(),
+        Some(room) => shared::store_for(room, cx)?.list().to_vec(),
+        None => primary.read(cx)?.store.clone().list().to_vec(),
     }) };
     let surface = |kind: &str| -> Result<_> {
         let id = id(kind)?;

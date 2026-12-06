@@ -57,6 +57,9 @@ pub struct Marks {
     /// Inline object (equation, button, mention, ...). Each object is one
     /// U+FFFC in the text.
     pub inline: Option<Inline>,
+    /// 评论: the ids of the threads (`Document::comments`) this text is the
+    /// anchor of, sorted, no repeats (`<span comment-ids>`).
+    pub comments: Vec<String>,
 }
 
 /// An inline object. `xml` is its element exactly as read or as
@@ -77,6 +80,9 @@ pub enum InlineKind {
     Button(InlineButton),
     Reminder(InlineReminder),
     DocLink(InlineDocLink),
+    /// `<footnote-ref id="1"/>`: a Markdown footnote reference `[^1]`, drawn
+    /// as a superscript that jumps to its `[^1]: …` line.
+    Footnote(String),
     /// Kept verbatim and shown as its text (`<cite type="user">`, ...).
     Other { tag: String },
 }
@@ -128,6 +134,13 @@ impl Inline {
     pub fn doc_link(&self) -> Option<&InlineDocLink> {
         match &self.kind {
             InlineKind::DocLink(l) => Some(l),
+            _ => None,
+        }
+    }
+
+    pub fn footnote(&self) -> Option<&str> {
+        match &self.kind {
+            InlineKind::Footnote(id) => Some(id),
             _ => None,
         }
     }
@@ -391,6 +404,7 @@ fn typing_marks(m: &Marks) -> Marks {
         link: None,
         code: false,
         inline: None,
+        comments: vec![],
         ..m.clone()
     }
 }
@@ -401,6 +415,7 @@ pub enum Align {
     Left,
     Center,
     Right,
+    Justify,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -439,6 +454,8 @@ pub struct Table {
     pub header_rows: usize,
     /// The first column is a header column (标题列).
     pub header_col: bool,
+    /// 表注: one free-text line above the table, never numbered.
+    pub caption: Option<String>,
     /// A full rows × columns grid; slots hidden under a merged cell hold
     /// [`TableCell::covered`] (DocxXML simply omits them).
     pub rows: Vec<Vec<TableCell>>,
@@ -456,7 +473,7 @@ impl PartialEq for Table {
     // Identity is separate from the document's visible content.
     fn eq(&self, other: &Self) -> bool {
         self.col_widths == other.col_widths && self.header_rows == other.header_rows
-            && self.header_col == other.header_col && self.rows == other.rows
+            && self.header_col == other.header_col && self.caption == other.caption && self.rows == other.rows
     }
 }
 
@@ -471,6 +488,27 @@ impl Table {
     pub fn init_axes(&mut self) {
         if self.axes.rows.is_empty() { self.axes.rows = (1..=self.rows.len() as u64).collect(); }
         if self.axes.cols.is_empty() { self.axes.cols = (1..=self.ncols() as u64).collect(); }
+    }
+
+    /// A table nobody has sized: every column still at `DEFAULT_WIDTH`. It fills the text column
+    /// it sits in (as Feishu's do), following the page width; sizing a column fixes the others at
+    /// the widths they were drawn with (`Core::table_set_width`).
+    pub fn fits(&self) -> bool {
+        !self.col_widths.is_empty() && self.col_widths.iter().all(|w| *w == Self::DEFAULT_WIDTH)
+    }
+
+    /// The widths the table is drawn with in a text column `avail` wide: a fitting table's columns
+    /// share it equally in whole points (the last one takes what is left), never narrower than
+    /// `DEFAULT_WIDTH`, where they scroll as before; any other table's are its own.
+    pub fn widths_in(&self, avail: f32) -> Vec<f32> {
+        let n = self.col_widths.len();
+        if !self.fits() || avail.floor() <= n as f32 * Self::DEFAULT_WIDTH {
+            return self.col_widths.clone();
+        }
+        let each = (avail / n as f32).floor();
+        let mut w = vec![each; n];
+        w[n - 1] = avail.floor() - each * (n - 1) as f32;
+        w
     }
 
     /// The visible cell whose span covers slot `(r, c)`.
@@ -801,6 +839,9 @@ pub enum BlockKind {
         bg: Option<ColorName>,
         border: Option<ColorName>,
         text_color: Option<ColorName>,
+        /// Read from Markdown's `> [!tip]+ 标题`: the type as written and its folding sign
+        /// (`tip+`), written back so; DocxXML `md-type`. The title is the first paragraph, bold.
+        md: Option<String>,
     },
     Divider,
     Image {
@@ -968,6 +1009,9 @@ pub struct Block {
     /// Collapsed (`folded="true"`): hides children, and for a heading its
     /// section too.
     pub folded: bool,
+    /// 评论 on the whole block, for blocks without text a comment could mark
+    /// (an image, a code block, a board …): thread ids, sorted (`comment-ids`).
+    pub comments: Vec<String>,
 }
 
 impl Block {
@@ -980,6 +1024,7 @@ impl Block {
             bg: None,
             children: vec![],
             folded: false,
+            comments: vec![],
         }
     }
 
@@ -995,7 +1040,7 @@ impl Block {
     #[cfg(any(feature = "sqlite-store", feature = "sync-model"))]
     pub fn without_children(&self) -> Self {
         Self { id: self.id, kind: self.kind.clone(), text: self.text.clone(), align: self.align,
-            bg: self.bg.clone(), children: vec![], folded: self.folded }
+            bg: self.bg.clone(), children: vec![], folded: self.folded, comments: self.comments.clone() }
     }
 
     /// Deep clone with fresh ids (used for paste / duplicate).
@@ -1041,8 +1086,15 @@ pub struct Document {
     /// 文档图标: an emoji shown before the title (file-level, not undone).
     pub icon: Option<String>,
     pub cover: Option<Cover>,
-    pub comments: std::sync::Arc<crate::comments::Comments>,
+    pub fei_comments: std::sync::Arc<crate::fei_comments::Comments>,
     pub blocks: Vec<Block>,
+    /// 属性: the front matter's YAML, its lines between the `---`s (`props`).
+    /// None: the page has no say — a Markdown file keeps what it has on disk;
+    /// `Some("")`: none.
+    pub props: Option<String>,
+    /// 评论: the discussion threads, oldest first (`comments.rs`). Their anchors
+    /// are in the text (`Marks::comments`, `Block::comments`).
+    pub comments: Vec<crate::comments::Thread>,
 }
 
 /// 封面: a local image plus `offset_ratio_x/y` (0 = centred).
@@ -1060,8 +1112,10 @@ impl Default for Document {
             theme: None,
             icon: None,
             cover: None,
-            comments: Default::default(),
+            fei_comments: Default::default(),
             blocks: vec![Block::text("")],
+            props: None,
+            comments: vec![],
         }
     }
 }
@@ -1127,6 +1181,20 @@ impl Document {
                 write(part);
             }
         });
+    }
+
+    /// `for_each_block`, able to change them.
+    pub fn for_each_block_mut(&mut self, mut f: impl FnMut(&mut Block)) {
+        fn walk(blocks: &mut [Block], f: &mut dyn FnMut(&mut Block)) {
+            for b in blocks {
+                f(b);
+                walk(&mut b.children, f);
+                if let BlockKind::Table(t) = &mut b.kind {
+                    t.rows.iter_mut().flatten().for_each(|cell| walk(&mut cell.blocks, f));
+                }
+            }
+        }
+        walk(&mut self.blocks, &mut f);
     }
 
     /// Visit every block in document order, including table cells.
@@ -1303,6 +1371,18 @@ mod tests {
         assert!(t.marks_at(3).bold);
         assert!(!t.marks_at(7).bold);
         assert!(t.marks_at(5).bold);
+    }
+
+    #[test]
+    fn unsized_tables_fill_their_column() {
+        let mut t = grid(2, 3);
+        assert!(t.fits());
+        assert_eq!(t.widths_in(700.5), vec![233., 233., 234.]);
+        assert_eq!(t.widths_in(250.), vec![100.; 3], "narrower than the defaults: as before, scrolling");
+        assert_eq!(t.widths_in(0.), vec![100.; 3]);
+        t.col_widths[1] = 160.;
+        assert!(!t.fits());
+        assert_eq!(t.widths_in(700.), vec![100., 160., 100.], "a sized table keeps its widths");
     }
 
     fn grid(nr: usize, nc: usize) -> Table {

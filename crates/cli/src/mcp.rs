@@ -9,13 +9,13 @@ use serde_json::{Value, json};
 
 use crate::{Input, execute};
 
-const INSTRUCTIONS: &str = "Quiet.md is a notes library of documents, boards and data tables. Read the guide first: call `quiet` with args [\"skill\"]. Use `quiet` for one step (outline, read a section, insert…) and `quiet_run` for anything with a loop or several steps.";
+const INSTRUCTIONS: &str = "Quiet is a notes library of documents, boards and databases. Read the guide first: call `quiet` with args [\"skill\"]. Use `quiet` for one step (outline, read a section, insert…) and `quiet_run` for anything with a loop or several steps.";
 
 fn tools() -> Value {
     json!([
         {
             "name": "quiet",
-            "description": "Run one `quiet` command on the Quiet.md library and get its output, e.g. [\"outline\", \"周报\"], [\"find\", \"budget\"], [\"insert\", \"周报\", \"--after\", \"#3~k7f2\", \"--md\", \"- [ ] item\"]. [\"help\"] lists commands; [\"skill\"] prints the full guide. An option value of \"-\" reads `stdin`.",
+            "description": "Run one `quiet` command on the Quiet library and get its output, e.g. [\"outline\", \"周报\"], [\"find\", \"budget\"], [\"insert\", \"周报\", \"--after\", \"#3~k7f2\", \"--md\", \"- [ ] item\"]. [\"help\"] lists commands; [\"skill\"] prints the full guide. An option value of \"-\" reads `stdin`.",
             "inputSchema": { "type": "object", "properties": {
                 "args": { "type": "array", "items": { "type": "string" }, "description": "The command line after `quiet`, one argument per item" },
                 "stdin": { "type": "string", "description": "Text for an option given as -, e.g. --md -" }
@@ -73,6 +73,11 @@ fn handle(msg: &Value, library: &[String]) -> Option<Value> {
     let params = msg.get("params").cloned().unwrap_or(json!({}));
     Some(match method {
         "initialize" => {
+            // The client is who writes: its commits in a folder's Git history carry its name.
+            let client = params.pointer("/clientInfo/name").and_then(Value::as_str).unwrap_or("");
+            let mut actor = fdl_core::provenance::Actor::cli(fdl_core::provenance::ActorKind::Mcp);
+            if actor.name.is_empty() { actor.name = pretty_client(client); }
+            fdl_core::provenance::set_actor(actor);
             let version = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18");
             answer(&id, json!({ "protocolVersion": version, "capabilities": { "tools": {} }, "serverInfo": { "name": "quiet", "version": env!("CARGO_PKG_VERSION") }, "instructions": INSTRUCTIONS }))
         }
@@ -105,4 +110,18 @@ pub fn serve(args: Vec<String>) -> i32 {
         if let Some(r) = reply && writeln!(stdout, "{r}").and_then(|_| stdout.flush()).is_err() { break; }
     }
     0
+}
+
+/// An MCP client's `clientInfo.name` as a person would say it.
+fn pretty_client(name: &str) -> String {
+    match name.to_lowercase().as_str() {
+        n if n.contains("claude-code") || n == "claude code" => "Claude Code".into(),
+        n if n.contains("claude") => "Claude".into(),
+        n if n.contains("codex") => "Codex".into(),
+        n if n.contains("cursor") => "Cursor".into(),
+        n if n.contains("gemini") => "Gemini CLI".into(),
+        n if n.contains("windsurf") => "Windsurf".into(),
+        n if n.contains("zed") => "Zed".into(),
+        _ => name.to_string(),
+    }
 }

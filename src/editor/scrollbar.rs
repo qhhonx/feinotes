@@ -5,8 +5,6 @@ use super::view::Editor;
 #[cfg(not(target_os = "ios"))]
 use crate::design::scroll::{HELD, HOVER, PAD, THUMB, thumb_tone};
 #[cfg(target_os = "ios")]
-use crate::editor_theme::Theme;
-#[cfg(target_os = "ios")]
 use crate::feishu_theme::{self as theme, craft};
 use gpui::*;
 use std::cell::Cell;
@@ -46,9 +44,6 @@ pub struct Scrollbar {
     fade: crate::design::scroll::Fade,
     #[cfg(not(target_os = "ios"))]
     tone: crate::design::scroll::Tone,
-    /// The pointer was over the table last paint (a wide table's bar).
-    #[cfg(not(target_os = "ios"))]
-    over: Cell<bool>,
 }
 
 /// A thumb being dragged. It stays under the pointer, and the page follows
@@ -116,7 +111,7 @@ fn reaim(g: &Grab, offset: Pixels, content: Pixels, view: Pixels, now: Instant) 
 impl Editor {
     pub(super) fn platform_vertical_scrollbar(&self) -> bool {
         #[cfg(target_os = "ios")]
-        { super::touch::native_scroll_enabled() }
+        { super::touch_native::native_scroll_enabled() }
         #[cfg(not(target_os = "ios"))]
         { false }
     }
@@ -190,7 +185,7 @@ impl Editor {
                     } else if hovered {
                         theme::ca(craft::N1000, 0.32)
                     } else {
-                        Theme::scrollbar_thumb()
+                        crate::design::scroll::thumb_color(1.)
                     };
                     let thumb = Bounds::new(point(bounds.right() - px(INSET + w), top), size(px(w), h));
                     window.paint_quad(fill(thumb, color).corner_radii(px(w / 2.)));
@@ -272,8 +267,6 @@ pub(super) fn table_scrollbar(handle: ScrollHandle, sb: std::rc::Rc<Scrollbar>) 
     let hit_w = crate::mobile::control(HIT_W);
     let sb2 = sb.clone();
     let list = handle.clone();
-    #[cfg(not(target_os = "ios"))]
-    let area = handle.clone();
     canvas(
         move |bounds, window, _| {
             let max = crate::gpui_compat::max_scroll_x(&list);
@@ -302,19 +295,12 @@ pub(super) fn table_scrollbar(handle: ScrollHandle, sb: std::rc::Rc<Scrollbar>) 
             let dragging = sb.grab.get().is_some();
             #[cfg(not(target_os = "ios"))]
             {
-                // Shown while the pointer is over the table, as shadcn's ScrollArea is over its box.
-                let over = area.bounds().contains(&window.mouse_position()) || bounds.contains(&window.mouse_position());
-                if over != sb.over.get() { sb.over.set(over); }
-                window.on_mouse_event({
-                    let (sb, area) = (sb.clone(), area.clone());
-                    move |ev: &MouseMoveEvent, phase, window, _| {
-                        if phase == DispatchPhase::Bubble && (area.bounds().contains(&ev.position) || bounds.contains(&ev.position)) != sb.over.get() { window.refresh(); }
-                    }
-                });
-                let a = sb.fade.step(over || hovered || dragging, f32::from(left), window, cx);
+                // always shown while the table is wider than its room (as Feishu's): a mouse wheel on Windows
+                // scrolls only down, and a bar that waited for the pointer was never found
+                let a = sb.fade.step(true, f32::from(left), window, cx);
                 let tone = sb.tone.step(if dragging { HELD } else if hovered { HOVER } else { 0. }, window, cx);
-                let thumb = Bounds::new(point(left, bounds.top() + px(PAD)), size(w, px(THUMB)));
-                if a > 0. { window.paint_quad(fill(thumb, thumb_tone(tone, a)).corner_radii(px(THUMB / 2.))); }
+                let thumb = Bounds::new(point(left, bounds.top() + px(INSET)), size(w, px(4.)));
+                if a > 0. { window.paint_quad(fill(thumb, thumb_tone(tone, a)).corner_radii(px(2.))); }
             }
             #[cfg(target_os = "ios")]
             {
@@ -325,7 +311,7 @@ pub(super) fn table_scrollbar(handle: ScrollHandle, sb: std::rc::Rc<Scrollbar>) 
                 } else if hovered {
                     theme::ca(craft::N1000, 0.32)
                 } else {
-                    Theme::scrollbar_thumb()
+                    crate::design::scroll::thumb_color(1.)
                 };
                 let thumb = Bounds::new(point(left, bounds.top() + px(INSET)), size(w, px(h)));
                 window.paint_quad(fill(thumb, color).corner_radii(px(h / 2.)));

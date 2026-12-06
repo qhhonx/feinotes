@@ -35,7 +35,7 @@ impl Editor {
             TableAction::Background(value) => self.core.table_set_bg(value),
             TableAction::Vertical(value) => self.core.table_set_valign(value),
             #[cfg(target_os = "ios")]
-            TableAction::Width { table,col,width } => { self.core.table_set_width(table,col,width); }
+            TableAction::Width { table,col,width } => { self.core.table_set_width(table,col,width,0.); }
             #[cfg(target_os = "ios")]
             TableAction::Move(to) => { self.core.table_move_selected(to); }
         }

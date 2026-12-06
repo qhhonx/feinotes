@@ -559,25 +559,25 @@ fn apply_document(db: &Connection, root: &Path, id: &str, room: Option<&shared::
             |row| row.get::<_, bool>(0)).optional()?;
         if let Some(trashed) = trashed {
             let (current, _, front) = Store::read_sync_body(db, id, trashed)?;
-            if let Some(room) = room && current.comments != doc.comments {
+            if let Some(room) = room && current.fei_comments != doc.fei_comments {
                 let local = super::author_evidence::identity(&room.note, account);
                 let evidence = crate::block_authors::compact(super::author_evidence::read(db, id)?);
                 let peers: HashSet<_> = evidence.iter().filter_map(|span| span.collaborator_peer(&local)).collect();
                 let events = loro.get_map("fei-comments");
-                activity::reconcile_replies(db, id, &doc.comments, |key| !current.comments.contains_key(key)
+                activity::reconcile_replies(db, id, &doc.fei_comments, |key| !current.fei_comments.contains_key(key)
                     && events.get_last_editor(key).is_some_and(|peer| peers.contains(&peer)))?;
                 #[cfg(any(test,target_os = "ios"))]
                 let own_author = crate::settings::prefs().comment_author;
                 #[cfg(any(test,target_os = "ios"))]
-                for thread in fdl_core::comments::threads(&doc.comments).into_iter().filter(|t| !t.resolved) {
+                for thread in fdl_core::fei_comments::threads(&doc.fei_comments).into_iter().filter(|t| !t.resolved) {
                     let identity = |key: &str| events.get_last_editor(key)
                         .and_then(|peer| evidence.iter().find_map(|span| span.author_for_peer(peer)));
                     let mine = identity(thread.id).map(|who| who.id == local).unwrap_or_else(|| {
                         // An existing personal annotation can predate its first CloudKit edit.
-                        !own_author.is_empty() && current.comments.get(thread.id).is_some_and(|root| root.author == own_author)
+                        !own_author.is_empty() && current.fei_comments.get(thread.id).is_some_and(|root| root.author == own_author)
                     });
                     if !mine { continue; }
-                    for reply in thread.messages.iter().skip(1).filter(|m| !current.comments.contains_key(m.id)) {
+                    for reply in thread.messages.iter().skip(1).filter(|m| !current.fei_comments.contains_key(m.id)) {
                         if let Some(who) = identity(reply.id).filter(|who| who.id != local) {
                             let preview: String = reply.text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
                             db.execute("INSERT OR IGNORE INTO shared_reply_alerts VALUES (?1,?2,?3,?4,?5,?6)",
@@ -836,7 +836,7 @@ impl Journal {
         let result = store.save_sqlite_with(id, doc, |tx, _| {
             let (seen, front) = revision(tx, id)?;
             if shared && !activity::unread_replies(tx, id)?.is_empty() {
-                activity::reconcile_replies(tx, id, &doc.comments, |_| false)?;
+                activity::reconcile_replies(tx, id, &doc.fei_comments, |_| false)?;
             }
             if let Some((old, history)) = active {
                 let before = history.doc.oplog_vv();
@@ -2181,7 +2181,7 @@ fn restores_existing_xml_and_compressed_versions_from_the_same_library() -> Resu
 #[test]
 fn anchored_comments_survive_personal_and_shared_sync_and_history_compaction() -> Result<()> {
     use crate::model::CellRange;
-    use fdl_core::comments::{self, Anchor, Change, CommentEvent};
+    use fdl_core::fei_comments::{Anchor, Change, CommentEvent};
     for participant in [false, true] {
         let source = HistoryFixture::new()?;
         let destination = HistoryFixture::new()?;
@@ -2215,15 +2215,15 @@ fn anchored_comments_survive_personal_and_shared_sync_and_history_compaction() -
         let board_anchor = Anchor::on_block(&core, board, "Board".into(), true).unwrap();
         let cell_anchor = Anchor::on_cells(&core, table, emphasis, "A1".into(), true).unwrap();
         for (index, (key, anchor)) in [("board", board_anchor), ("cell", cell_anchor)].into_iter().enumerate() {
-            std::sync::Arc::make_mut(&mut core.doc.comments).insert(key.into(), CommentEvent {
+            std::sync::Arc::make_mut(&mut core.doc.fei_comments).insert(key.into(), CommentEvent {
                 thread: key.into(), order: index as u64 + 1, time: 1, author: "qa".into(),
                 change: Change::Start { anchor: vec![anchor], text: "Please review".into() },
             });
             journal.save(&mut store, &id, &core).with_context(|| format!("save {key} comment (shared={participant})"))?;
         }
-        let expected = core.doc.comments.clone();
+        let expected = core.doc.fei_comments.clone();
         let state = journal.text_state(&id)?.context("missing updated note")?;
-        assert_eq!(content::render(&state).context("render sender snapshot")?.comments, expected);
+        assert_eq!(content::render(&state).context("render sender snapshot")?.fei_comments, expected);
         let mut receiver = Journal::open(&destination.0, None)?;
         let initial_edit = Edit { id: uuid::Uuid::new_v4().to_string(), note: id.clone(),
             data: super::Bytes(initial.export(ExportMode::Snapshot)?), collaborator: false, author: None };
@@ -2234,23 +2234,23 @@ fn anchored_comments_survive_personal_and_shared_sync_and_history_compaction() -
             room_access: participant.then_some(Access::ReadOnly), upload_quota_exceeded: false, #[cfg(feature = "devtools")] cursor_replayed: false })?;
         receiver.merge(&Default::default()).context("merge received edits")?;
         let downloaded = receiver.text_state(&id)?.context("missing received note")?;
-        assert_eq!(content::render(&downloaded).context("render receiver snapshot")?.comments, expected);
+        assert_eq!(content::render(&downloaded).context("render receiver snapshot")?.fei_comments, expected);
         let compacted = retention::compact(&receiver.db, &id, &downloaded)?.context("missing checkpoint")?
             .snapshot.context("missing compacted data")?;
         let (_, bytes) = retention::unpack(&compacted.data.0)?;
         let restored = Core::new(content::render(&content::open(bytes)?).context("render retained checkpoint")?);
-        assert_eq!(restored.doc.comments, expected);
-        let cards = comments::threads(&restored.doc.comments);
+        assert_eq!(restored.doc.fei_comments, expected);
+        let cards = fdl_core::fei_comments::threads(&restored.doc.fei_comments);
         assert_eq!(cards[0].anchor[0].object_block(&restored), Some(board));
         assert_eq!(cards[1].anchor[0].object_block(&restored), Some(table));
         assert_eq!(cards[1].anchor[0].object_cells(restored.table(table).unwrap()), Some((vec![0], vec![0])));
         let version = archive(&receiver.db, &id, &restored.doc, "", true)?;
         let encoding: String = receiver.db.query_row("SELECT typeof(body) FROM sync_history WHERE sequence = ?1", [version], |r| r.get(0))?;
         assert_eq!(encoding, "blob");
-        assert_eq!(receiver.version(&id, version)?.0.comments, expected);
+        assert_eq!(receiver.version(&id, version)?.0.fei_comments, expected);
         if participant {
             journal.access = Some(Access::ReadOnly);
-            assert_eq!(store.load(&id)?.comments, expected);
+            assert_eq!(store.load(&id)?.fei_comments, expected);
             assert!(journal.save(&mut store, &id, &core).is_err());
         }
     }
@@ -2260,7 +2260,7 @@ fn anchored_comments_survive_personal_and_shared_sync_and_history_compaction() -
 #[cfg(test)]
 #[test]
 fn shared_reply_receipts_follow_visible_replies_and_survive_replay() -> Result<()> {
-    use fdl_core::comments::{Change, CommentEvent};
+    use fdl_core::fei_comments::{Change, CommentEvent};
     let fixture = HistoryFixture::new()?;
     let id = uuid::Uuid::new_v4().to_string();
     let room = shared::Room { scope: shared::Scope { note: id.clone(), owner: None, folder: false }, title: "Review".into() };
@@ -2269,7 +2269,7 @@ fn shared_reply_receipts_follow_visible_replies_and_survive_replay() -> Result<(
     let mut receiver = Journal::open(&fixture.0, None)?;
     let mut body = crate::docxml::parse("<title>Review</title><p>Document</p>")?;
     let add = |doc: &mut Document, key: &str, change, author: &str| {
-        let events = std::sync::Arc::make_mut(&mut doc.comments);
+        let events = std::sync::Arc::make_mut(&mut doc.fei_comments);
         events.insert(key.into(), CommentEvent { thread: "root".into(), time: 1, order: events.len() as u64,
             author: author.into(), change });
     };
@@ -2314,7 +2314,7 @@ fn shared_reply_receipts_follow_visible_replies_and_survive_replay() -> Result<(
 #[cfg(test)]
 #[test]
 fn reply_notification_is_directed_by_account_and_deduplicated() -> Result<()> {
-    use fdl_core::comments::{Change, CommentEvent};
+    use fdl_core::fei_comments::{Change, CommentEvent};
     let fixture = HistoryFixture::new()?;
     let note = uuid::Uuid::new_v4().to_string();
     let room = shared::Room { scope: shared::Scope { note:note.clone(),owner:None,folder:false },title:"Review".into() };
@@ -2327,7 +2327,7 @@ fn reply_notification_is_directed_by_account_and_deduplicated() -> Result<()> {
     let remote = "b".repeat(32);
     let mut add = |key:&str,thread:&str,change,peer:u64,identity:&str| -> Result<()> {
         let source = receiver.text_state(&note)?.unwrap();
-        let events = std::sync::Arc::make_mut(&mut doc.comments);
+        let events = std::sync::Arc::make_mut(&mut doc.fei_comments);
         events.insert(key.into(),CommentEvent {thread:thread.into(),order:events.len() as u64,time:1,author:format!("device-{peer}"),change});
         let edit = Edit {id:uuid::Uuid::new_v4().to_string(),note:note.clone(),collaborator:identity != me,
             author:Some(crate::block_authors::Identity {id:identity.into(),name:Some("Reviewer".into()),owner:false}),

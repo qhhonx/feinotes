@@ -308,6 +308,10 @@ pub struct TextSpec {
     /// Drawn this far from where layout puts it: less than a device pixel,
     /// which layout rounds positions to (board text: where the board's is).
     pub shift: Point<Pixels>,
+    /// Inline formulas sized to the text (`FONT_PX` × size / body size) and
+    /// kept inside the line box (captions: their field shows the source while
+    /// typed in, so a row grown for a formula would jump on leaving it).
+    pub caption_math: bool,
 }
 
 /// A hard line's rows as byte ranges; what lies between two rows (spaces
@@ -340,6 +344,7 @@ impl TextSpec {
             metrics: None,
             breaks: None,
             shift: Point::default(),
+            caption_math: false,
         }
     }
 }
@@ -364,10 +369,19 @@ pub struct RichTextElement {
     pub marked: Option<Range<usize>>,
     pub cache: LayoutCache,
     pub show_caret: bool,
+    /// Vim outside Insert: the caret covers the character under it.
+    pub block_caret: bool,
+    /// Vim 整行可视 (`V`): selected rows fill the block's width.
+    pub line_select: bool,
     pub highlight: Option<Box<dyn Fn(&str) -> Vec<crate::highlight::Span>>>,
     /// 查找和替换 hits as (range, is_current), tinted over the glyphs.
     pub found: Vec<(Range<usize>, bool)>,
-    pub comments: Vec<Range<usize>>,
+    /// 拼写和语法检查: (range, grammar) underlined with a wavy line, red for a
+    /// misspelling, green for grammar (editor/proof.rs).
+    pub spelling: Vec<(Range<usize>, bool)>,
+    /// 评论 on these runs as (range, the selected thread's): a faint marker under the glyphs.
+    pub comments: Vec<(Range<usize>, bool)>,
+    pub fei_comments: Vec<Range<usize>>,
     pub author_marks: Vec<(Range<usize>, Hsla)>,
     /// Equation numbers shown before this block (`katexEqnNo`).
     pub eq_counter: u32,
@@ -380,6 +394,9 @@ pub struct RichTextElement {
     /// Unwrapped text as wide as its longest line (at least the parent), for
     /// a scroller around it: a code block that doesn't wrap (#161).
     pub fit_content: bool,
+    /// Drawn only (the outline's copy of a heading): inline objects neither
+    /// hover nor press, nor light up with the block's own when it is pressed.
+    pub inert: bool,
 }
 
 #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"),
@@ -444,6 +461,8 @@ enum EqBody {
     /// 日期提醒: the clock icon box (x, y, size), filled when it notifies,
     /// and the date text from `text_x`.
     Reminder { line: ShapedLine, icon: [f32; 3], icon_color: Hsla, filled: bool, text_x: f32 },
+    /// A footnote reference: its id, smaller, painted from (x, top) in a `h` tall line box.
+    Note { line: ShapedLine, font: Font, at: [f32; 3] },
 }
 
 enum ObjSrc {
@@ -452,6 +471,7 @@ enum ObjSrc {
     File(crate::model::FileBlock),
     Rem(crate::model::InlineReminder),
     Doc(crate::model::InlineDocLink),
+    Note(String),
 }
 
 thread_local! {
@@ -500,6 +520,19 @@ fn doc_geom(ix: usize, l: &crate::model::InlineDocLink, spec: &TextSpec, row_w: 
         ext: Some([0., lh]),
         body: EqBody::Doc { line, font, emoji, deleted, icon: [2., (lh - s) / 2., s], text_x },
     }
+}
+
+/// A footnote reference `[^id]`: the id as a superscript (.75em, baseline
+/// raised .33em) in the link colour, 1px either side.
+fn note_geom(ix: usize, id: &str, spec: &TextSpec, window: &mut Window) -> EqGeom {
+    let (fs, lh) = (spec.size, spec.line_height);
+    let font = Font { family: theme::DOC_UI_FONT.into(), features: FontFeatures::default(), fallbacks: Some(FontFallbacks::from_fonts(vec!["PingFang SC".into()])), weight: spec.weight, style: FontStyle::Normal };
+    let id: String = id.chars().take(40).collect();
+    let run = TextRun { len: id.len(), font: font.clone(), color: Theme::link(), background_color: None, underline: None, strikethrough: None };
+    let line = window.text_system().shape_line(id.into(), px(0.75 * fs), &[run], None);
+    let w = f32::from(line.width) + 2.;
+    let (top, h) = (lh / 2. - 0.69 * fs, 0.9 * fs);
+    EqGeom { ix, display: false, adv: w, box_h: lh, view: [0., top.max(0.), w, h], placeholder: false, ext: Some([0., lh]), body: EqBody::Note { line, font, at: [1., top, h] } }
 }
 
 /// `.docx-reminder-inline-component`: margin-left .25em, padding
@@ -608,9 +641,11 @@ fn button_geom(ix: usize, b: &crate::model::InlineButton, editing: bool, spec: &
     }
 }
 
-fn eq_geom(ix: usize, src: &str, fs: f32, row_w: f32, color: Hsla, eqno: u32, window: &mut Window) -> EqGeom {
+fn eq_geom(ix: usize, src: &str, fs: f32, caption: bool, row_w: f32, color: Hsla, eqno: u32, window: &mut Window) -> EqGeom {
     let display = math::is_block(src);
-    let parsed = if src.trim().is_empty() { None } else { Some(math::layout(src, display, math::FONT_PX, color, eqno, window)) };
+    let k = if caption { fs / theme::body_size() } else { 1. };
+    let mpx = math::FONT_PX * k;
+    let parsed = if src.trim().is_empty() { None } else { Some(math::layout(src, display, mpx, color, eqno, window)) };
     let Some(Some(m)) = parsed else {
         // `.equation-block-placeholder` / `-error-placeholder`: 14px/20px,
         // padding 3px 8px; the error text has margin-left 4 after the icon.
@@ -669,7 +704,7 @@ fn eq_geom(ix: usize, src: &str, fs: f32, row_w: f32, color: Hsla, eqno: u32, wi
         }
         // `.overflow-numbering`: the tag follows the formula and the view
         // shrinks to fit, scaled about its left centre.
-        let sm = if d < 1. { math::layout(src, true, math::FONT_PX * d, color, eqno, window).unwrap_or(m.clone()) } else { m.clone() };
+        let sm = if d < 1. { math::layout(src, true, mpx * d, color, eqno, window).unwrap_or(m.clone()) } else { m.clone() };
         let view_w = a + 4.;
         let base = (top + 15. + m.ascent) * d;
         return EqGeom {
@@ -686,15 +721,14 @@ fn eq_geom(ix: usize, src: &str, fs: f32, row_w: f32, color: Hsla, eqno: u32, wi
     // Inline: `.editor-kit-equation-view { padding: 0 2px; min-width: 16px }`;
     // the katex strut is at least 16.48 / 6.59 around the baseline, plus
     // the content's 3px bottom padding.
-    let asc = m.ascent.max(16.48);
-    let desc = m.depth.max(6.59);
+    let asc = m.ascent.max(16.48 * k);
+    let desc = m.depth.max(6.59 * k);
     let view_w = (m.width + 4.).max(16.);
     let view_h = asc + desc + 3.;
     let top = -view_h / 2.;
     let d = ((row_w - 4.) / (m.width + 1.)).min(1.);
-    let _ = fs;
     let (math, d) = if d < 1. {
-        (math::layout(src, false, math::FONT_PX * d, color, eqno, window).unwrap_or(m), d)
+        (math::layout(src, false, mpx * d, color, eqno, window).unwrap_or(m), d)
     } else {
         (m, 1.)
     };
@@ -702,7 +736,7 @@ fn eq_geom(ix: usize, src: &str, fs: f32, row_w: f32, color: Hsla, eqno: u32, wi
         ix,
         display,
         adv: (view_w + 2.).min(row_w),
-        box_h: view_h,
+        box_h: if caption { 0. } else { view_h },
         view: [1., top * d, view_w * d, view_h * d],
         placeholder: false,
         ext: None,
@@ -724,7 +758,7 @@ fn font_for(spec: &TextSpec, m: &Marks) -> Font {
 
 /// `strong { font-weight }` (700).
 fn bold_weight() -> FontWeight {
-    if crate::settings::feishu() { FontWeight::BOLD } else { FontWeight(theme::style().num("strong.weight")) }
+    FontWeight(theme::style().num("strong.weight"))
 }
 
 fn span_color(spec: &TextSpec, m: &Marks) -> Hsla {
@@ -741,6 +775,18 @@ fn span_color(spec: &TextSpec, m: &Marks) -> Hsla {
     };
     // Strikethrough: colour blended 35% toward the background.
     if m.strike && !crate::settings::feishu() { c.opacity(c.a * 0.65) } else { c }
+}
+
+/// A run's highlight, dimmed in a quote like its ink.
+fn mark_bg(spec: &TextSpec, m: &Marks) -> Option<Hsla> {
+    m.bg_color.as_ref().and_then(|c| theme::bg_color(&c.0)).map(|c| if spec.dim_marks { c.opacity(0.7) } else { c })
+}
+
+/// A run's ink and highlight as the page draws them. The folder page's cards colour their text
+/// with it too (`folder_page::thumb_runs`), so a note reads in the same colours in its card as open.
+pub fn run_colors(spec: &TextSpec, m: &Marks) -> (Hsla, Option<Hsla>) {
+    let (ink, bg) = (span_color(spec, m), mark_bg(spec, m));
+    (if bg.is_some() { crate::theme::on_mark(ink) } else { ink }, bg)
 }
 
 use crate::editor_ui::{cjk_punct_font, is_cjk_punct};
@@ -854,7 +900,7 @@ pub fn build_runs(
             let in_marked = marked.is_some_and(|mr| mr.start <= a && b <= mr.end && mr.start < mr.end);
             // `a { text-decoration: underline }`: links stay underlined, not
             // only while being edited.
-            let link_line = m.link.is_some() && !m.underline && !in_marked && !crate::settings::feishu() && theme::style().flag("a.underline");
+            let link_line = m.link.is_some() && !m.underline && !in_marked && theme::style().flag("a.underline");
             let underline = if link_line {
                 Some(UnderlineStyle { thickness: px(1.), color: Some(theme::style().color("a.underline-color").unwrap_or(color)), wavy: false })
             } else if in_marked || m.underline || (spec.link_underline && m.link.is_some()) {
@@ -884,9 +930,10 @@ pub fn build_runs(
                 font.style = FontStyle::Italic;
             }
             if m.code && !spec.mono {
-                font.weight = if m.bold { bold_weight() } else { FontWeight::NORMAL };
+                // iOS's Bold Text: the body a step heavier.
+                font.weight = if m.bold { bold_weight() } else if crate::phone::system().bold { FontWeight::MEDIUM } else { FontWeight::NORMAL };
             }
-            let background_color = m.bg_color.as_ref().and_then(|c| theme::bg_color(&c.0)).map(|c| if spec.dim_marks { c.opacity(0.7) } else { c });
+            let background_color = mark_bg(spec, m);
             let fonts = match &spec.font_runs { Some(f) => f(&text.text[a..b]), None => vec![(b - a, font)] };
             for (len, font) in fonts {
                 runs.push(TextRun {
@@ -968,6 +1015,10 @@ impl Element for RichTextElement {
                     for (i, _) in self.text.text[r.clone()].char_indices() {
                         eq_src.push((r.start + i, ObjSrc::Doc(l.clone())));
                     }
+                } else if let Some(id) = obj.footnote() {
+                    for (i, _) in self.text.text[r.clone()].char_indices() {
+                        eq_src.push((r.start + i, ObjSrc::Note(id.to_string())));
+                    }
                 } else if let Some(&rm) = obj.reminder() {
                     for (i, _) in self.text.text[r.clone()].char_indices() {
                         eq_src.push((r.start + i, ObjSrc::Rem(rm)));
@@ -1002,6 +1053,7 @@ impl Element for RichTextElement {
         };
         let wrap = self.spec.wrap;
         let spacing = px(self.spec.letter_spacing);
+        let justify = self.align == Align::Justify;
         let fs = self.spec.size;
         let color = self.spec.color;
         let eq_counter = self.eq_counter;
@@ -1025,7 +1077,7 @@ impl Element for RichTextElement {
             {
                 return size(known.width.unwrap_or(if fit { p.width } else { px(0.) }), p.height);
             }
-            let custom = spacing != px(0.) || !eq_src.is_empty() || breaks.is_some();
+            let custom = spacing != px(0.) || !eq_src.is_empty() || breaks.is_some() || justify;
             let mut lines = window
                 .text_system()
                 .shape_text(text.clone(), font_size, &runs, if custom { None } else { wrap_width }, None)
@@ -1036,7 +1088,7 @@ impl Element for RichTextElement {
                 .iter()
                 .map(|(ix, src)| match src {
                     ObjSrc::Eq(src) => {
-                        let g = Rc::new(eq_geom(*ix, src, fs, row_w, color, eqno, window));
+                        let g = Rc::new(eq_geom(*ix, src, fs, spec.caption_math, row_w, color, eqno, window));
                         eqno += math::numbers_in(src);
                         g
                     }
@@ -1044,6 +1096,7 @@ impl Element for RichTextElement {
                     ObjSrc::File(f) => Rc::new(file_geom(*ix, f, &spec, row_w, window)),
                     ObjSrc::Rem(r) => Rc::new(reminder_geom(*ix, r, &spec, window)),
                     ObjSrc::Doc(l) => Rc::new(doc_geom(*ix, l, &spec, row_w, window)),
+                    ObjSrc::Note(id) => Rc::new(note_geom(*ix, id, &spec, window)),
                 })
                 .collect();
             let mut start = 0;
@@ -1058,7 +1111,7 @@ impl Element for RichTextElement {
                     let rows = b(&l.text);
                     break_line(&mut l, &rows);
                 } else if custom {
-                    adjust_line(&mut l, spacing, &line_eqs, start, wrap_width);
+                    adjust_line(&mut l, spacing, &line_eqs, start, wrap_width, justify);
                 }
                 let (ascent, descent) = metrics;
                 // A line in the text's font alone keeps its own (the same, to rounding).
@@ -1145,13 +1198,13 @@ impl Element for RichTextElement {
             bounds_ix.push((line.len(), layout.width));
             // A line that reads right to left keeps the default (left)
             // alignment against the right edge, as the platform text views do.
-            let align = if self.align == Align::Left && bidi::rtl_line(&line.text) { Align::Right } else { self.align };
+            let align = if matches!(self.align, Align::Left | Align::Justify) && bidi::rtl_line(&line.text) { Align::Right } else { self.align };
             for w in bounds_ix.windows(2) {
                 let (a, xa) = w[0];
                 let (b, xb) = w[1];
                 let width = xb - xa;
                 let align_dx = match align {
-                    Align::Left => px(0.),
+                    Align::Left | Align::Justify => px(0.),
                     Align::Center => ((bounds.size.width - width) / 2.).max(px(0.)),
                     Align::Right => (bounds.size.width - width).max(px(0.)),
                 };
@@ -1206,7 +1259,19 @@ impl Element for RichTextElement {
             Align::Left => TextAlign::Left,
             Align::Center => TextAlign::Center,
             Align::Right => TextAlign::Right,
+            Align::Justify if bidi::rtl_line(&line.text) => TextAlign::Right,
+            Align::Justify => TextAlign::Left,
         };
+        // 评论 (comments-feishu.md 4): commented runs underlined in yellow, filled while their
+        // thread is picked or pointed at.
+        let mark_h = (px(self.spec.size * 1.4)).min(lh);
+        for (range, active) in &self.comments {
+            for r in layout.rects_for(range.clone()) {
+                let top = r.top() + (lh - mark_h) / 2.;
+                if *active { window.paint_quad(fill(Bounds::new(point(r.left(), top), size(r.size.width, mark_h)), Theme::comment_bg())); }
+                window.paint_quad(fill(Bounds::new(point(r.left(), top + mark_h - px(1.5)), size(r.size.width, px(1.5))), Theme::comment_line()));
+            }
+        }
         // Inline code chips behind the text: a grey chip with a 1pt rim,
         // radius 3, 4.5pt beyond the glyphs.
         if !self.text.is_empty() && !self.spec.mono {
@@ -1219,7 +1284,7 @@ impl Element for RichTextElement {
                     let (pad, radius) = (theme::style().num("code.pad"), theme::style().num("code.radius"));
                     let r = Bounds::from_corners(point(r.left() - px(pad), r.top() + inset), point(r.right() + px(pad), r.bottom() - inset));
                     window.paint_quad(
-                        quad(r, px(radius), if crate::settings::feishu() { Theme::bg_overlay() } else { Theme::code_chip() }, px(1.), if crate::settings::feishu() { Theme::line_border() } else { Theme::code_chip_border() }, BorderStyle::Solid),
+                        quad(r, px(radius), if crate::settings::feishu() { theme::style().color("code.bg").unwrap_or_else(Theme::bg_overlay) } else { Theme::code_chip() }, px(1.), if crate::settings::feishu() { theme::style().color("code.border").unwrap_or_else(Theme::line_border) } else { Theme::code_chip_border() }, BorderStyle::Solid),
                     );
                 }
             }
@@ -1252,7 +1317,10 @@ impl Element for RichTextElement {
             }
         }
         if let Some(sel) = &self.selection {
-            let rects = if self.text.is_empty() {
+            let rects = if self.line_select {
+                if self.text.is_empty() { vec![Bounds::new(bounds.origin, size(bounds.size.width, lh))] }
+                else { layout.rows.iter().filter(|r| r.range.start <= sel.end && (r.range.end > sel.start || r.range.start >= sel.start)).map(|r| Bounds::new(point(bounds.left(), bounds.top() + r.y), size(bounds.size.width, r.h))).collect() }
+            } else if self.text.is_empty() {
                 vec![Bounds::new(bounds.origin, size(px(5.), lh))]
             } else {
                 // Equations show their own selected background instead
@@ -1276,11 +1344,22 @@ impl Element for RichTextElement {
                 window.paint_quad(fill(r, Theme::selection()));
             }
         }
+        // Vim's block caret, under the glyphs so the character stays readable.
+        if self.show_caret && self.block_caret && let Some(c) = self.caret {
+            let p = if self.text.is_empty() { bounds.origin } else { layout.position_for(c) };
+            let next = crate::editor::core::next_grapheme(&self.text.text, c);
+            let w = (c < self.text.len() && !self.text.text[c..].starts_with('\n')).then(|| layout.rects_for(c..next).first().map(|r| r.size.width)).flatten()
+                .filter(|w| *w > px(0.)).unwrap_or(px(self.spec.size * 0.55));
+            let font_h = px(self.spec.size * 1.18);
+            let mut color = Theme::caret();
+            color.a = 0.35;
+            window.paint_quad(fill(Bounds::new(point(p.x, p.y + (lh - font_h) / 2.), size(w, font_h)), color).corner_radii(px(1.)));
+        }
         for eq in prepaint.placed.iter().filter(|e| e.geom.ext.is_none()) {
             let ix = eq.geom.ix;
             let selected = self.selection.as_ref().is_some_and(|s| s.start <= ix && ix + 3 <= s.end);
-            let pressed = EQ_PRESSED.get() == Some((self.id, ix));
-            let hovered = eq.hitbox.is_hovered(window);
+            let pressed = self.pressed(ix);
+            let hovered = self.hovered(eq, window);
             let ph = eq.geom.placeholder;
             let bg = if selected {
                 Some(Theme::block_selected())
@@ -1317,6 +1396,7 @@ impl Element for RichTextElement {
                 EqBody::File { .. } => self.paint_file(eq, window, cx),
                 EqBody::Doc { .. } => self.paint_doc(eq, window, cx),
                 EqBody::Reminder { .. } => self.paint_reminder(eq, window, cx),
+                EqBody::Note { .. } => self.paint_note(eq, window, cx),
                 EqBody::Text { line, at, icon } => {
                     let top = o.y + px(at[1]) - line.ascent;
                     let _ = crate::gpui_compat::paint_line(line, point(o.x + px(at[0]), top), line.ascent + line.descent, window, cx);
@@ -1349,7 +1429,7 @@ impl Element for RichTextElement {
             self.paint_strikes(layout, window);
         }
         let accent = crate::design::color::control_fill();
-        for range in &self.comments {
+        for range in &self.fei_comments {
             for row in layout.rects_for(range.clone()) {
                 window.paint_quad(fill(row, accent.opacity(0.12)));
                 window.paint_quad(fill(Bounds::new(point(row.left(), row.bottom() - px(2.)), size(row.size.width, px(1.))), accent));
@@ -1365,6 +1445,7 @@ impl Element for RichTextElement {
                 window.paint_quad(fill(Bounds::new(point(r.left(), top), size(r.size.width, box_h)), color));
             }
         }
+        self.paint_spelling(layout, window);
         #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
         {
             let font_h = px(self.spec.size * 1.18);
@@ -1399,7 +1480,7 @@ impl Element for RichTextElement {
                 }
             }
         }
-        if self.show_caret && let Some(c) = self.caret {
+        if self.show_caret && !self.block_caret && let Some(c) = self.caret {
             let p = self.caret_position(layout, bounds, c, self.caret_row_end);
             // The caret: the accent, 2pt wide, the font's ascent + descent tall.
             let font_h = px(self.spec.size * 1.18);
@@ -1413,11 +1494,15 @@ impl RichTextElement {
     fn caret_position(&self, layout: &TextLayout, bounds: Bounds<Pixels>, offset: usize, row_end: bool) -> Point<Pixels> {
         if self.text.is_empty() {
             let dx = match self.align {
-                Align::Left => px(0.), Align::Center => bounds.size.width / 2., Align::Right => bounds.size.width - px(2.),
+                Align::Left | Align::Justify => px(0.), Align::Center => bounds.size.width / 2., Align::Right => bounds.size.width - px(2.),
             };
             point(bounds.left() + dx, bounds.top() + layout.rows.first().map_or(px(0.), |row| row.base_dy))
         } else if row_end { layout.position_at_row_end(offset) } else { layout.position_for(offset) }
     }
+
+    fn pressed(&self, ix: usize) -> bool { !self.inert && EQ_PRESSED.get() == Some((self.id, ix)) }
+
+    fn hovered(&self, eq: &PlacedEq, window: &Window) -> bool { !self.inert && eq.hitbox.is_hovered(window) }
 
     fn paint_button(&self, eq: &PlacedEq, window: &mut Window, cx: &mut App) {
         let EqBody::Button { line, font, color, disabled, editing, bh, wrap_h, pad } = &eq.geom.body else { return };
@@ -1428,8 +1513,8 @@ impl RichTextElement {
             window.paint_quad(fill(Bounds::new(v.origin, size(v.size.width, px(*wrap_h))), Theme::selection()));
         }
         let pal = crate::editor::button::palette(color);
-        let pressed = EQ_PRESSED.get() == Some((self.id, ix));
-        let hovered = eq.hitbox.is_hovered(window);
+        let pressed = self.pressed(ix);
+        let hovered = self.hovered(eq, window);
         let (bg, tc) = if *disabled {
             (if color.starts_with("deep") { pal.disabled_bg } else { pal.bg }, Theme::text_disabled())
         } else if pressed {
@@ -1470,7 +1555,7 @@ impl RichTextElement {
         let o = eq.origin;
         let ib = Bounds::new(point(o.x + px(icon[0]), o.y + px(icon[1])), size(px(icon[2]), px(icon[2])));
         crate::editor::file::paint_type_icon(*kind, ib, window, cx);
-        let color = if eq.hitbox.is_hovered(window) { Theme::link_hover() } else { Theme::link() };
+        let color = if self.hovered(eq, window) { Theme::link_hover() } else { Theme::link() };
         let run = TextRun { len: line.text.len(), font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
         let line = window.text_system().shape_line(line.text.clone(), line.font_size, &[run], None);
         let clip = Bounds::new(point(o.x + px(*text_x), v.top()), size((v.size.width - px(text_x + 2.)).max(px(0.)), v.size.height));
@@ -1483,11 +1568,11 @@ impl RichTextElement {
         let EqBody::Doc { line, font, emoji, deleted, icon, text_x } = &eq.geom.body else { return };
         let ix = eq.geom.ix;
         let v = eq.view;
-        let hovered = !deleted && eq.hitbox.is_hovered(window);
+        let hovered = !deleted && self.hovered(eq, window);
         if self.selection.as_ref().is_some_and(|s| s.start <= ix && ix + 3 <= s.end) {
             window.paint_quad(fill(v, Theme::selection()));
         } else if hovered {
-            let a = if EQ_PRESSED.get() == Some((self.id, ix)) { 0.2 } else { 0.1 };
+            let a = if self.pressed(ix) { 0.2 } else { 0.1 };
             window.paint_quad(fill(v, Theme::primary_500().opacity(a)).corner_radii(px(4.)));
         }
         let o = eq.origin;
@@ -1511,6 +1596,19 @@ impl RichTextElement {
         });
     }
 
+    fn paint_note(&self, eq: &PlacedEq, window: &mut Window, cx: &mut App) {
+        let EqBody::Note { line, font, at } = &eq.geom.body else { return };
+        let ix = eq.geom.ix;
+        if self.selection.as_ref().is_some_and(|s| s.start <= ix && ix + 3 <= s.end) {
+            window.paint_quad(fill(eq.view, Theme::selection()));
+        }
+        let color = if self.hovered(eq, window) { Theme::link_hover() } else { Theme::link() };
+        let run = TextRun { len: line.text.len(), font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
+        let line = window.text_system().shape_line(line.text.clone(), line.font_size, &[run], None);
+        let o = eq.origin;
+        let _ = line.paint(point(o.x + px(at[0]), o.y + px(at[1])), px(at[2]), TextAlign::Left, None, window, cx);
+    }
+
     fn paint_reminder(&self, eq: &PlacedEq, window: &mut Window, cx: &mut App) {
         let EqBody::Reminder { line, icon, icon_color, filled, text_x } = &eq.geom.body else { return };
         let ix = eq.geom.ix;
@@ -1528,14 +1626,21 @@ impl RichTextElement {
 
     /// Pointer cursor, hover and `:active` repaints for equation views.
     fn listen_equations(&self, placed: &[PlacedEq], window: &mut Window) {
-        if placed.is_empty() {
+        if placed.is_empty() || self.inert {
             return;
         }
         let id = self.id;
         let hits: Vec<(Hitbox, usize, bool)> =
             placed.iter().map(|e| (e.hitbox.clone(), e.geom.ix, e.hitbox.is_hovered(window))).collect();
-        for (h, _, _) in &hits {
-            window.set_cursor_style(CursorStyle::PointingHand, h);
+        // Links (an @文档, a footnote) point; controls (a 按钮 not disabled, a file or reminder chip) take the control
+        // cursor; a formula keeps the arrow over the text's I-beam (#538).
+        for e in placed {
+            let cursor = match &e.geom.body {
+                EqBody::Doc { .. } | EqBody::Note { .. } => CursorStyle::PointingHand,
+                EqBody::Button { disabled: false, .. } | EqBody::File { .. } | EqBody::Reminder { .. } => crate::design::CONTROL_CURSOR,
+                _ => CursorStyle::Arrow,
+            };
+            window.set_cursor_style(cursor, &e.hitbox);
         }
         let hs = hits.clone();
         window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, _| {
@@ -1565,6 +1670,23 @@ impl RichTextElement {
     /// middle stroke of most CJK glyphs, and drops glyphs after a font
     /// fallback switch. Draw it like the browser does instead: through the
     /// middle of the glyph box (done to-dos: 1.6px at 56%, per `.todo-line-through`).
+    /// 拼写和语法检查's wavy lines, just under the baseline of each row the
+    /// range covers.
+    fn paint_spelling(&self, layout: &TextLayout, window: &mut Window) {
+        if self.spelling.is_empty() { return }
+        let fs = self.spec.size;
+        let font_h = fs * 1.18;
+        for (range, grammar) in &self.spelling {
+            let color = if *grammar { Theme::grammar() } else { Theme::spelling() };
+            let style = UnderlineStyle { thickness: px(1.), color: Some(color), wavy: true };
+            for r in layout.rects_for(range.clone()) {
+                if r.size.width < px(1.) { continue }
+                let y = r.top() + (r.size.height - px(font_h)) / 2. + px(fs * 1.02);
+                window.paint_underline(point(r.left(), y), r.size.width, &style);
+            }
+        }
+    }
+
     fn paint_strikes(&self, layout: &TextLayout, window: &mut Window) {
         let font_h = self.spec.size * 1.3;
         let (thickness, at) = if self.spec.strike_all { (1.6, 0.56) } else { (1., 0.5) };
@@ -1584,8 +1706,9 @@ impl RichTextElement {
 /// GPUI has no letter-spacing: shift the glyphs of an unwrapped line the way
 /// CSS does (the spacing goes after every character), widen each equation's
 /// stand-in glyph to the equation's advance, and redo the wrapping on the
-/// adjusted positions.
-fn adjust_line(line: &mut WrappedLine, ls: Pixels, eqs: &[&EqGeom], start: usize, wrap_width: Option<Pixels>) {
+/// adjusted positions. Justified lines then widen the gaps of every row but
+/// the last one.
+fn adjust_line(line: &mut WrappedLine, ls: Pixels, eqs: &[&EqGeom], start: usize, wrap_width: Option<Pixels>, justify: bool) {
     let text = line.text.clone();
     let src = line.unwrapped_layout.clone();
     let x_at = |ix: usize| {
@@ -1631,12 +1754,104 @@ fn adjust_line(line: &mut WrappedLine, ls: Pixels, eqs: &[&EqGeom], start: usize
     };
     let marks: Vec<(usize, bool)> = eqs.iter().map(|e| (e.ix - start, e.display)).collect();
     let wraps = wrap_width.map(|w| wrap_spaced(&text, &layout, w, &marks)).unwrap_or_default();
+    let mut layout = layout;
+    if justify && let Some(w) = wrap_width {
+        justify_rows(&text, &mut layout, &wraps, w);
+    }
     let wrapped: &mut std::sync::Arc<WrappedLineLayout> = line;
     *wrapped = std::sync::Arc::new(WrappedLineLayout {
         unwrapped_layout: std::sync::Arc::new(layout),
         wrap_boundaries: wraps.into(),
         wrap_width,
     });
+}
+
+/// A row's justification gaps: (byte offset where the extra space begins,
+/// extra width). Only gaps after spaces and between CJK characters stretch;
+/// inline objects keep their advance, and a row with nothing to stretch (or
+/// no room left) stays as it is. Trailing spaces hang past the right edge
+/// instead of counting as row width, as they do in a browser.
+fn justify_gaps(text: &str, glyphs: &[(usize, Pixels)], start: usize, end: usize, row_end: Pixels, width: Pixels) -> Vec<(usize, Pixels)> {
+    if end <= start + 1 {
+        return vec![];
+    }
+    let mut visible_end = row_end;
+    let mut k = end;
+    while k > start + 1 && text[glyphs[k - 1].0..].starts_with(' ') {
+        let next = glyphs.get(k).map_or(row_end, |g| g.1);
+        visible_end -= next - glyphs[k - 1].1;
+        k -= 1;
+    }
+    let extra = width - (visible_end - glyphs[start].1);
+    if extra <= px(0.) {
+        return vec![];
+    }
+    // Gaps up to the last visible glyph: trailing spaces hang past the edge.
+    let mut offsets = vec![];
+    for g in &glyphs[start + 1..k] {
+        let ix = g.0;
+        let cur = text[ix..].chars().next().unwrap_or('\0');
+        let prev = text[..ix].chars().next_back().unwrap_or('\0');
+        if prev == ' ' || is_cjk(prev) && is_cjk(cur) {
+            offsets.push(ix);
+        }
+    }
+    if offsets.is_empty() {
+        return vec![];
+    }
+    let per = extra / offsets.len() as f32;
+    offsets.into_iter().map(|ix| (ix, per)).collect()
+}
+
+/// Justify every row but the last of a hard line: widen its gaps so the row
+/// reaches `width`, moving the glyphs after each gap. Positions stay
+/// absolute along the line, so the caret, selection and find marks reuse
+/// the geometry painting uses.
+fn justify_rows(text: &str, layout: &mut LineLayout, wraps: &[WrapBoundary], width: Pixels) {
+    let glyphs: Vec<(usize, Pixels)> = layout.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (g.index, g.position.x))).collect();
+    let total = glyphs.len();
+    if wraps.is_empty() || total == 0 {
+        return;
+    }
+    let mut starts = vec![0usize];
+    let mut ordinal = 0;
+    for (ri, run) in layout.runs.iter().enumerate() {
+        for b in wraps.iter().filter(|b| b.run_ix == ri) {
+            starts.push(ordinal + b.glyph_ix);
+        }
+        ordinal += run.glyphs.len();
+    }
+    let mut shift = vec![px(0.); total];
+    let mut carry = px(0.);
+    for w in starts.windows(2) {
+        let (s, e) = (w[0], w[1]);
+        let gaps = justify_gaps(text, &glyphs, s, e, glyphs[e].1, width);
+        let per = gaps.first().map_or(px(0.), |g| g.1);
+        let (mut gi, mut local) = (0, px(0.));
+        for k in s..e {
+            while gi < gaps.len() && glyphs[k].0 >= gaps[gi].0 {
+                local += per;
+                gi += 1;
+            }
+            shift[k] = carry + local;
+        }
+        carry += local;
+    }
+    let last = starts.last().copied().unwrap_or(total);
+    for s in &mut shift[last..] {
+        *s = carry;
+    }
+    if carry <= px(0.) {
+        return;
+    }
+    let mut k = 0;
+    for run in &mut layout.runs {
+        for g in &mut run.glyphs {
+            g.position.x += shift[k];
+            k += 1;
+        }
+    }
+    layout.width += carry;
 }
 
 /// Cuts a line into `rows` (`break_rows`).
@@ -1799,6 +2014,106 @@ mod wrap_tests {
         assert_eq!(breaks("你好世界"), [1, 2, 3]);
         assert_eq!(breaks("中文。한국어"), [1, 3], "Chinese still breaks, but not before closing punctuation");
         assert_eq!(breaks("Hello world"), [6]);
+    }
+}
+
+#[cfg(test)]
+mod justify_tests {
+    use super::{justify_gaps, justify_rows};
+    use gpui::{point, px, FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun, WrapBoundary};
+
+    /// One glyph per char, each 10px wide.
+    fn glyphs_of(text: &str) -> Vec<(usize, gpui::Pixels)> {
+        text.char_indices().enumerate().map(|(n, (i, _))| (i, px(n as f32 * 10.))).collect()
+    }
+
+    fn line(text: &str, xs: &[f32]) -> LineLayout {
+        let glyphs = text.char_indices().enumerate().map(|(n, (i, _))| ShapedGlyph {
+            id: GlyphId(0),
+            position: point(px(xs[n]), px(0.)),
+            index: i,
+            is_emoji: false,
+        }).collect();
+        LineLayout {
+            font_size: px(15.),
+            width: px(xs.last().copied().unwrap_or(0.) + 10.),
+            ascent: px(12.),
+            descent: px(3.),
+            runs: vec![ShapedRun { font_id: FontId(0), glyphs }],
+            len: text.len(),
+        }
+    }
+
+    fn xs(layout: &LineLayout) -> Vec<f32> {
+        layout.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| f32::from(g.position.x))).collect()
+    }
+
+    /// 中英文混排：汉字间隙与空格平分剩余宽度；末行不参与。
+    #[test]
+    fn spaces_and_cjk_gaps_share_the_extra_width() {
+        let text = "中文 ab テスト";
+        let glyphs = glyphs_of(text);
+        // 9 个字形，行宽 90；目标 108 → 余量 18，5 个间隙各 3.6。
+        let gaps = justify_gaps(text, &glyphs, 0, glyphs.len(), px(90.), px(108.));
+        assert_eq!(gaps, vec![(3, px(3.6)), (7, px(3.6)), (10, px(3.6)), (13, px(3.6)), (16, px(3.6))]);
+        // 英文只在空格处伸展。
+        let text = "hello world";
+        let glyphs = glyphs_of(text);
+        let gaps = justify_gaps(text, &glyphs, 0, glyphs.len(), px(110.), px(130.));
+        assert_eq!(gaps, vec![(6, px(20.))]);
+        // 没有间隙（单个长词）时整行不动。
+        assert!(justify_gaps("abcdef", &glyphs_of("abcdef"), 0, 6, px(60.), px(90.)).is_empty());
+        // 宽度不足时不伸展。
+        assert!(justify_gaps(text, &glyphs, 0, glyphs.len(), px(110.), px(100.)).is_empty());
+        // 行末空格悬挂在右边缘外，不计入行宽：可见文字仍顶住右边。
+        let text = "ab cd ";
+        let glyphs = glyphs_of(text);
+        assert_eq!(justify_gaps(text, &glyphs, 0, 6, px(60.), px(80.)), vec![(3, px(30.))]);
+        // 空段。
+        assert!(justify_gaps("", &[], 0, 0, px(0.), px(80.)).is_empty());
+    }
+
+    /// 两行段落：第一行补齐到行宽，最后一行（含硬换行结束的行）保持原样，
+    /// 但其字形随上一行整体平移，绝对坐标保持单调。
+    #[test]
+    fn only_rows_before_the_last_stretch() {
+        let text = "ab cd ef";
+        let mut layout = line(text, &[0., 10., 20., 30., 40., 50., 60., 70.]);
+        let wraps = [WrapBoundary { run_ix: 0, glyph_ix: 6 }];
+        let original = xs(&layout);
+        justify_rows(text, &mut layout, &wraps, px(100.));
+        // 行末空格悬挂：可见行宽 50 → 余量 50，全部给 "c" 前的空格。
+        assert_eq!(xs(&layout), vec![0., 10., 20., 80., 90., 100., 110., 120.]);
+        assert_eq!(f32::from(layout.width), 130.);
+        // 末行内部间距不变。
+        assert_eq!(xs(&layout)[7] - xs(&layout)[6], original[7] - original[6]);
+        // 单行段落就是最后一行：没有换行边界时完全不拉伸。
+        let mut single = line("两端的 段落", &[0., 10., 20., 30., 40., 50.]);
+        let before = xs(&single);
+        justify_rows("两端的 段落", &mut single, &[], px(400.));
+        assert_eq!(xs(&single), before);
+        assert_eq!(f32::from(single.width), *before.last().unwrap() + 10.);
+        // 空布局不崩。
+        let mut empty = line("", &[]);
+        justify_rows("", &mut empty, &[WrapBoundary { run_ix: 0, glyph_ix: 0 }], px(80.));
+        assert!(empty.runs[0].glyphs.is_empty());
+    }
+
+    /// 行内公式是原子：只随间隙平移，自身宽度不变。
+    #[test]
+    fn inline_objects_are_never_stretched() {
+        let text = "中 \u{fffc} 文";
+        // 公式字形在 20，下一字形在 60：对象占 40px。
+        let mut layout = line(text, &[0., 10., 20., 60., 70.]);
+        let wraps = [WrapBoundary { run_ix: 0, glyph_ix: 4 }];
+        let glyphs: Vec<(usize, gpui::Pixels)> = layout.runs[0].glyphs.iter().map(|g| (g.index, g.position.x)).collect();
+        let gaps = justify_gaps(text, &glyphs, 0, 4, px(70.), px(90.));
+        assert_eq!(gaps, vec![(4, px(30.))], "one space gap, none inside the object");
+        justify_rows(text, &mut layout, &wraps, px(90.));
+        let x = xs(&layout);
+        assert_eq!(x[3] - x[2], 40., "object advance unchanged");
+        assert_eq!(x[2], 50., "the object moves with its gap");
+        assert_eq!(x[4], 100., "the last row follows the stretched row");
     }
 }
 

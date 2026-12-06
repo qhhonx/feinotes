@@ -51,6 +51,46 @@ const MARKDOWN: &[Row] = &[
     Some(("divider", "分隔线", "--- 或 ***")),
 ];
 
+/// Vim 编辑模式's keys (shown while it is on): (中文, English, keys); `None` separates groups.
+/// ⌃ reads as Ctrl off the Mac (`shortcuts::keys`).
+const VIM: &[Option<(&str, &str, &str)>] = &[
+    Some(("回到普通模式", "Back to Normal mode", "Esc / ⌃[")),
+    Some(("在光标前 / 行首插入", "Insert before caret / at line start", "i / I")),
+    Some(("在光标后 / 行尾插入", "Append after caret / at line end", "a / A")),
+    Some(("在下方 / 上方新起一行", "Open a line below / above", "o / O")),
+    Some(("可视 / 整行可视", "Visual / Visual line", "v / V")),
+    None,
+    Some(("左 / 下 / 上 / 右", "Left / down / up / right", "h / j / k / l")),
+    Some(("下一词 / 词尾 / 上一词", "Next word / word end / previous word", "w / e / b")),
+    Some(("行首 / 第一个字 / 行尾", "Line start / first character / line end", "0 / ^ / $")),
+    Some(("文档开头 / 结尾", "Document start / end", "gg / G")),
+    Some(("上一个 / 下一个标题", "Previous / next heading", "[h / ]h")),
+    Some(("上一段 / 下一段", "Previous / next paragraph", "{ / }")),
+    Some(("向下 / 向上半页", "Half a page down / up", "⌃D / ⌃U")),
+    Some(("在行内找字符", "Find a character in the line", "f / F / t / T")),
+    Some(("Flash 跳转", "Flash jump", "s")),
+    Some(("查找 / 下一个 / 上一个", "Find / next / previous", "/ / n / N")),
+    None,
+    Some(("删除 / 整行 / 到行尾", "Delete / line / to line end", "d / dd / D")),
+    Some(("修改 / 整行 / 到行尾", "Change / line / to line end", "c / cc / C")),
+    Some(("复制 / 整行 / 粘贴", "Yank / line / paste", "y / yy / p / P")),
+    Some(("缩进 / 减少缩进", "Indent / outdent", ">> / <<")),
+    Some(("撤销 / 重做 / 重复", "Undo / redo / repeat", "u / ⌃R / .")),
+    Some(("切换大小写 / 合并行", "Toggle case / join lines", "~ / J")),
+    Some(("文本对象", "Text objects", "iw / aw / i\" / i(")),
+    None,
+    Some(("后退 / 前进", "Back / forward", "⌃O / ⌃I")),
+    Some(("搜索文档", "Search documents", "Space b")),
+    Some(("目录 / 侧栏 / 快捷键", "Outline / sidebar / shortcuts", "Space o / Space e / Space ?")),
+];
+
+fn vim_rows() -> Vec<AnyElement> {
+    VIM.iter().map(|r| match r {
+        None => div().h(px(12.)).into_any_element(),
+        Some((zh, en, keys)) => row(crate::settings::tr(zh, en), None, seq(crate::shortcuts::keys(keys))),
+    }).collect()
+}
+
 fn rows(list: &[Row]) -> Vec<AnyElement> {
     list.iter()
         .map(|r| match r {
@@ -305,7 +345,7 @@ impl Workspace {
         let btn = self.mode_btn_bounds.clone();
         let menu = Popover::new("doc-mode-menu")
             .menu()
-            .w(px(200.))
+            .w(px(crate::design::menu_w::MD))
             .on_mouse_down_out(cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
                 // The button toggles the menu itself.
                 if btn.get().is_none_or(|b| !b.contains(&ev.position)) {
@@ -313,6 +353,7 @@ impl Workspace {
                     cx.notify();
                 }
             }))
+            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.mode_menu = false; cx.notify(); }))
             .child(item("mode-edit", "pen-line", crate::settings::text("编辑"), crate::settings::text("可编辑文档"), !reading, false))
             .child(item("mode-read", if crate::FEI_NOTES { "book-open" } else { "eye-open" }, crate::settings::text("阅读"),
                 if crate::FEI_NOTES { crate::settings::tr("仅查看文档", "View this document") }
@@ -360,6 +401,7 @@ impl Workspace {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
+                        .track_scroll(&crate::design::scroll::handle("shortcuts-body"))
                         .pt(px(4.))
                         .px(px(16.))
                         .pb(px(24.))
@@ -376,7 +418,10 @@ impl Workspace {
                                 .text_color(crate::design::color::muted_foreground())
                                 .child(crate::settings::text("Markdown 是一种快速输入带格式文本的方式，让你书写文档时行云流水，一气呵成，例如输入#空格，即可输入一级标题。")),
                         )
-                        .children(rows(MARKDOWN)),
+                        .children(rows(MARKDOWN))
+                        .when(crate::settings::vim(), |d| d.child(crate::design::Separator::new().my(px(16.))).child(section(crate::settings::tr("Vim 编辑模式", "Vim mode"))).children(vim_rows()))
+                        // the shared scrollbar, down to the window's corner (the rows keep 16 from the side: room enough)
+                        .child(crate::design::scroll::bar_corners("shortcuts-body", &crate::design::scroll::handle("shortcuts-body"), 0., crate::design::scroll::WINDOW_R)),
                 )
                 .into_any_element(),
         )

@@ -1504,7 +1504,7 @@ pub fn shared_reconnect_waiting() -> Result<bool, JsValue> {
 }
 
 #[wasm_bindgen]
-pub fn remembers_last_document() -> bool { !crate::settings::prefs().start_home }
+pub fn remembers_last_document() -> bool { !crate::settings::prefs().start_folder }
 
 #[wasm_bindgen]
 pub fn resume_shared_route(route: &str) -> Result<bool, JsValue> {

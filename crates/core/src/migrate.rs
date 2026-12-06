@@ -102,6 +102,55 @@ pub fn sync_of(path: &Path) -> SyncService {
     SyncService::Local
 }
 
+/// The service that already keeps `path` in sync with other devices: `icloud` (also 文稿 and 桌面
+/// with 桌面与文稿 on), `onedrive`, `dropbox`, `google`, `nutstore` (坚果云), `baidu` (百度网盘),
+/// `box`, or the name of another under `~/Library/CloudStorage` — found there, or by the folders
+/// they make on Windows and in the home folder. Quiet's sync on top of it keeps a second copy in
+/// step (Settings › Sync says so).
+pub fn sync_drive(path: &Path) -> Option<String> {
+    match sync_of(path) {
+        SyncService::ICloud => return Some("icloud".into()),
+        SyncService::Provider(p) => return Some(named_drive(&p).unwrap_or(p)),
+        SyncService::Local => {}
+    }
+    if let Some((_, by)) = drive_roots().iter().find(|(r, _)| path.starts_with(r)) { return Some(by.to_string()) }
+    // Google Drive for desktop on Windows: a drive of its own, `G:\My Drive\…`.
+    let mut c = path.components().skip_while(|c| !matches!(c, std::path::Component::RootDir));
+    if c.next().is_some() && let Some(first) = c.next() && matches!(first.as_os_str().to_str(), Some("My Drive" | "我的云端硬盘" | "Shared drives" | "共享云端硬盘")) && cfg!(windows) {
+        return named_drive("google");
+    }
+    None
+}
+
+/// Where OneDrive and Dropbox say they are (OneDrive in the environment, Dropbox in its
+/// info.json), then the folders the others make in the home folder; read once.
+fn drive_roots() -> &'static [(PathBuf, &'static str)] {
+    static ROOTS: std::sync::OnceLock<Vec<(PathBuf, &'static str)>> = std::sync::OnceLock::new();
+    ROOTS.get_or_init(|| {
+        let home = dirs::home_dir().unwrap_or_default();
+        let mut roots: Vec<(PathBuf, &'static str)> = vec![];
+        for var in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
+            if let Some(d) = std::env::var_os(var).filter(|d| !d.is_empty()) { roots.push((PathBuf::from(d), "onedrive")) }
+        }
+        for info in [home.join(".dropbox/info.json"), dirs::data_local_dir().unwrap_or_default().join("Dropbox/info.json"), dirs::data_dir().unwrap_or_default().join("Dropbox/info.json")] {
+            let Ok(v) = crate::vfs::read(&info) else { continue };
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&v) else { continue };
+            for kind in ["personal", "business"] { if let Some(p) = v[kind]["path"].as_str() { roots.push((PathBuf::from(p), "dropbox")) } }
+        }
+        for (name, by) in [("Dropbox", "dropbox"), ("OneDrive", "onedrive"), ("Nutstore Files", "nutstore"), ("Nutstore", "nutstore"), ("坚果云", "nutstore"), ("我的坚果云", "nutstore"), ("BaiduSyncdisk", "baidu"), ("Google Drive", "google")] {
+            roots.push((home.join(name), by));
+        }
+        roots.retain(|(r, _)| !r.as_os_str().is_empty() && r != &home);
+        roots
+    })
+}
+
+/// A provider's id from its folder's name (`OneDrive-Personal`'s `OneDrive`).
+fn named_drive(p: &str) -> Option<String> {
+    let p = p.to_lowercase();
+    Some(match p.as_str() { "googledrive" | "google" => "google", "nutstore" | "坚果云" => "nutstore", "baidu" | "baidusyncdisk" => "baidu", "dropbox" | "onedrive" | "box" => &p, _ => return None }.to_string())
+}
+
 /// Signs that another computer uses the old library at `root`.
 fn other_device(root: &Path) -> Option<DeviceHint> {
     let index: HashMap<String, Meta> = reread(&root.join("index.json")).unwrap_or_default();
@@ -241,11 +290,8 @@ pub(super) fn run(root: &Path, warnings: &mut Vec<String>) -> Result<MigrationRe
     let report = |docs, folders| MigrationReport { docs, folders, backup: internal.join(BACKUP) };
     if internal.join("format.json").fs_is_file() { finish(root, warnings); return Ok(report(0, 0)); }
     let format = reread::<FormatMarker>(&root.join("format.json")).map_or(0, |m| m.format);
-    anyhow::ensure!(format <= 3, "这个文档库由更新版本的 Quiet.md 创建，请升级后再打开");
-    if let Some(plan) = reread::<Plan>(&internal.join(PLAN)) {
-        undo(root, &plan);
-        let _ = crate::vfs::remove_file(internal.join(PLAN));
-    }
+    anyhow::ensure!(format <= 3, "这个文档库由更新版本的 Quiet 创建，请升级后再打开");
+    if let Some(plan) = reread::<Plan>(&internal.join(PLAN)) { settle(root, &plan, warnings); }
     // A backup of an earlier move (the user went back since) is kept apart.
     if internal.join(BACKUP).fs_exists() { crate::vfs::rename(internal.join(BACKUP), internal.join(format!("{BACKUP}-{}", now())))?; }
     let mut plan = Plan::default();
@@ -259,14 +305,55 @@ pub(super) fn run(root: &Path, warnings: &mut Vec<String>) -> Result<MigrationRe
             Ok(report(docs, folders))
         }
         Err(e) => {
-            undo(root, &plan);
-            let _ = crate::vfs::remove_file(internal.join(PLAN));
+            settle(root, &plan, warnings);
             Err(anyhow::anyhow!("文档库升级到新格式失败，已保持原样：{e}"))
         }
     }
 }
 
-/// Remove what an unfinished move wrote; the old layout was never touched.
+/// Undo what an unfinished move wrote (`plan`), and forget the plan. One this build
+/// would not have written (a path out of the library or through a link, a file of
+/// the old layout, an entry of `.quiet/` a move never makes) is not followed: nothing
+/// is removed, the plan is kept aside as `migration.json.rejected`, and the library
+/// opens as it is.
+fn settle(root: &Path, plan: &Plan, warnings: &mut Vec<String>) {
+    let internal = root.join(INTERNAL);
+    if planned(root, plan) {
+        undo(root, plan);
+        let _ = crate::vfs::remove_file(internal.join(PLAN));
+    } else {
+        let kept = format!("{PLAN}.rejected");
+        let _ = crate::vfs::rename(internal.join(PLAN), internal.join(&kept));
+        warnings.push(format!("上次未完成的格式升级留下的记录无效，没有按它清理（记录保留为 {INTERNAL}/{kept}）"));
+    }
+}
+
+/// Whether every path in `plan` is one a move writes: documents and folders named by
+/// `file_name_for`, inside the library, none of them a link nor under one, none
+/// the old layout's; in `.quiet/` only what a move makes there.
+fn planned(root: &Path, plan: &Plan) -> bool {
+    let Ok(library) = root.fs_canonicalize() else { return false };
+    // The old layout's names at the top (as it wrote them): a move numbers its own around them.
+    let old: Vec<String> = crate::vfs::read_dir(root).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| OLD.contains(&n.as_str())).collect()).unwrap_or_default();
+    let inside = |rel: &str| {
+        if rel.split('/').next().is_some_and(|top| old.iter().any(|o| o.eq_ignore_ascii_case(top))) { return false }
+        let mut path = root.to_path_buf();
+        rel.split('/').all(|part| {
+            if unlisted_part(part) || part.contains(['\\', ':']) || part.ends_with([' ', '.']) { return false }
+            path.push(part);
+            match path.fs_symlink_metadata() {
+                Ok(m) => !m.file_type().is_symlink() && path.fs_canonicalize().is_ok_and(|p| p.starts_with(&library)),
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            }
+        })
+    };
+    plan.files.iter().all(|f| f.ends_with(".xml") || f.ends_with(".md"))
+        && plan.files.iter().chain(&plan.dirs).all(|rel| inside(rel))
+        && plan.internal.iter().all(|n| matches!(n.as_str(), "index.json" | "trash") || KEPT.contains(&n.as_str()))
+        && (plan.internal.is_empty() || root.join(INTERNAL).fs_symlink_metadata().is_ok_and(|m| m.is_dir()))
+}
+
+/// Remove what an unfinished move wrote (`planned`); the old layout was never touched.
 fn undo(root: &Path, plan: &Plan) {
     let abs = |rel: &str| rel.split('/').fold(root.to_path_buf(), |p, s| p.join(s));
     for f in &plan.files { let _ = crate::vfs::remove_file(abs(f)); }
@@ -274,7 +361,8 @@ fn undo(root: &Path, plan: &Plan) {
     let internal = root.join(INTERNAL);
     for name in &plan.internal {
         let p = internal.join(name);
-        let _ = if p.fs_is_dir() { crate::vfs::remove_dir_all(&p) } else { crate::vfs::remove_file(&p) };
+        // A link goes, not what it leads to.
+        let _ = if p.fs_symlink_metadata().is_ok_and(|m| m.is_dir()) { crate::vfs::remove_dir_all(&p) } else { crate::vfs::remove_file(&p) };
     }
     if plan.assets && !root.join("assets").fs_exists() && root.join(ASSETS).fs_is_dir() { let _ = crate::vfs::rename(root.join(ASSETS), root.join("assets")); }
 }
@@ -351,7 +439,10 @@ fn migrate(root: &Path, format: u32, plan: &mut Plan, warnings: &mut Vec<String>
     let internal = root.join(INTERNAL);
     let docs_dir = root.join("docs");
     let mut index: HashMap<String, Meta> = load_json(&root.join("index.json"), "文档索引", warnings);
-    let trash: HashMap<String, Trashed> = load_json(&root.join("trash").join("index.json"), "回收站索引", warnings);
+    // `Attached::of` writes no 收藏: it goes over as the 置顶 it is now.
+    index.retain(|id, _| safe_entry_id(id));
+    index.values_mut().for_each(Meta::take_star);
+    let trash = checked_trash(load_json(&root.join("trash").join("index.json"), "回收站索引", warnings));
     let file_of = |id: &str| -> Option<PathBuf> { ["xml", "md"].iter().map(|x| docs_dir.join(format!("{id}.{x}"))).find(|p| p.fs_is_file()) };
     if format < 2 {
         pages_to_folders(&mut index, |id| file_of(id).is_some(), |id| file_of(id).and_then(|p| crate::vfs::read_to_string(p).ok()).and_then(|x| docxml::parse(&x).ok()).map(|d| d.title.text));

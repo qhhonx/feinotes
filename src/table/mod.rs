@@ -1,4 +1,4 @@
-//! 数据表 (多维表格) view, after 飞书's: tabs for the file's tables and the
+//! 数据库 (多维表格) view, after 飞书's: tabs for the file's tables and the
 //! table's views, a toolbar (字段配置 / 筛选 / 分组 / 排序 / 行高 / 填色), and
 //! the view itself (`grid`, one 表格 per file), with 记录详情 beside it.
 //! The engine is `fdl_core::table` (re-exported here); this module is the
@@ -25,12 +25,15 @@ mod menus;
 mod notes;
 mod panels;
 mod record;
+pub mod still;
 
 pub use fdl_core::table::*;
 
 /// A new file's one blank table, it and its columns named in the interface language.
-pub fn blank_base() -> Base { Base::blank_named(field::now(), crate::settings::text("未命名数据表"), crate::settings::text("文本")) }
+pub fn blank_base() -> Base { Base::blank_named(field::now(), crate::settings::text("未命名数据库"), crate::settings::text("文本")) }
 pub use fdl_core::table::View;
+/// 记录详情's open notes, one document with the windows showing them as pages (#488).
+pub(crate) use notes::editors as note_editors;
 
 use crate::input::{TextField, TextFieldEvent};
 use gpui::prelude::FluentBuilder;
@@ -92,7 +95,7 @@ impl BaseState {
         match sqlite::load_marked(&self.path) {
             // what the file lacks (sort keys of a format 1 file, rows added elsewhere) is written now
             Ok((base, dirty)) => { self.doc.replace(base); self.doc.dirty = dirty; self.error = None; self.stamp = sqlite::stamp(&self.path); self.write(); }
-            Err(e) => self.error = Some(format!("{}：{e}", crate::settings::label("无法读取数据表")).into()),
+            Err(e) => self.error = Some(format!("{}：{e}", crate::settings::label("无法读取数据库")).into()),
         }
     }
     #[cfg(target_family = "wasm")]
@@ -104,10 +107,10 @@ impl BaseState {
         self.save = None;
         if self.read_only || self.doc.dirty.is_clean() || self.path.as_os_str().is_empty() { self.doc.dirty = Dirty::default(); return; }
         // never write a new file where one was: it moved or was deleted under us
-        if !self.path.exists() { log::error!("数据表文件不在原处，未写入 {}", self.path.display()); return; }
+        if !self.path.exists() { log::error!("数据库文件不在原处，未写入 {}", self.path.display()); return; }
         match sqlite::save(&self.path, &self.doc.base, &self.doc.dirty) {
             Ok(()) => { self.doc.dirty = Dirty::default(); self.stamp = sqlite::stamp(&self.path); }
-            Err(e) => log::error!("数据表保存失败 {}: {e}", self.path.display()),
+            Err(e) => log::error!("数据库保存失败 {}: {e}", self.path.display()),
         }
     }
     #[cfg(target_family = "wasm")]
@@ -175,6 +178,8 @@ pub enum TableEvent {
     LibraryChanged,
     /// 笔记: the note in the record panel was saved.
     NoteSaved(Box<NoteSaved>),
+    /// A short note for the page around it to show (a link that does not open).
+    Toast(&'static str),
 }
 
 /// A note as its save left it, for the rows that list it.
@@ -225,8 +230,8 @@ pub(crate) enum Popup {
     Date { rec: RecId, field: FieldId, year: i64, month: u32 },
     Links { rec: RecId, field: FieldId },
     Files { rec: RecId, field: FieldId },
-    /// 指向已有笔记: the library's documents, searched.
-    NotePick { rec: RecId, field: FieldId },
+    /// 指向已有笔记: the library's documents, searched; `new`: an empty cell opened, 新建笔记 first.
+    NotePick { rec: RecId, field: FieldId, new: bool },
     Panel(panels::Panel),
     /// The 「…」 menu: export, copy as Markdown.
     More,
@@ -235,6 +240,7 @@ pub(crate) enum Popup {
 /// A plain list of choices on top of a popup (a form's select boxes).
 pub(crate) struct Dropdown {
     pub pos: Point<Pixels>,
+    pub corner: Anchor,
     pub width: f32,
     pub items: Vec<DropItem>,
     pub pick: Rc<dyn Fn(&mut TableView, usize, &mut Window, &mut Context<TableView>)>,
@@ -320,9 +326,10 @@ pub struct TableView {
     /// point when it hangs from one (`hang_popup`); a popup opened at the pointer has none.
     pub(crate) anchors: Rc<std::cell::RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     pub(crate) popup_corner: Option<Anchor>,
-    popup_from: Option<SharedString>,
-    /// The grid's scroll thumbs' fades, down and across (`design::scroll::Fade`).
-    pub(crate) bar_fades: Rc<[crate::design::scroll::Fade; 2]>,
+    /// The button the open popup hangs from (`hang_popup`), so pressing it again shuts it.
+    pub(crate) popup_from: Option<String>,
+    /// The grid's scroll thumbs, down and across (`design::scroll::Thumb`).
+    pub(crate) bar_thumbs: [Rc<crate::design::scroll::Thumb>; 2],
     _refresh: Task<()>,
     _subs: Vec<Subscription>,
 }
@@ -385,7 +392,7 @@ impl TableView {
             sel: None, rows_sel: HashSet::new(), col_sel: vec![], editing: None, input, aux, scroll: point(0., 0.),
             body: Rc::new(Cell::new(Bounds::default())), lanes: Cell::new((0., 0.)), drag: None, popup: None, dropdown: None, rename: None,
             expanded: None, record: Default::default(), notes: Default::default(), find: None, find_input,
-            grip_hover: None, slide: Default::default(), fit_lines: HashMap::new(), anchors: Default::default(), popup_corner: None, popup_from: None, bar_fades: Default::default(), _refresh: refresh, _subs: subs,
+            grip_hover: None, slide: Default::default(), fit_lines: HashMap::new(), anchors: Default::default(), popup_corner: None, popup_from: None, bar_thumbs: Default::default(), _refresh: refresh, _subs: subs,
         }
     }
 
@@ -468,31 +475,43 @@ impl TableView {
     pub(crate) fn open_popup(&mut self, pos: Point<Pixels>, popup: Popup, cx: &mut Context<Self>) {
         self.dropdown = None;
         self.popup = Some((pos, popup));
-        self.popup_corner = None;
-        self.popup_from = None;
+        (self.popup_corner, self.popup_from) = (None, None);
         cx.notify();
     }
 
     /// A button's menu or panel, hung from the button as last laid out (`design::hang`), never the
     /// pointer; a button not laid out yet opens nothing. `open` opens it at the point given.
+    /// A popup in the place of the one open, hanging the same way (a menu's row opening a form there).
+    pub(crate) fn swap_popup(&mut self, pos: Point<Pixels>, popup: Popup, cx: &mut Context<Self>) {
+        let corner = self.popup_corner;
+        self.open_popup(pos, popup, cx);
+        self.popup_corner = corner;
+    }
+
     pub(crate) fn hang_popup(&mut self, key: &str, align: crate::design::Align, open: impl FnOnce(&mut Self, Point<Pixels>)) {
         let Some(b) = self.anchors.borrow().get(key).copied() else { return };
         let (pos, corner) = crate::design::hang(b, align, None);
         open(self, pos);
         if self.popup.is_some() {
             self.popup_corner = Some(corner);
-            self.popup_from = Some(key.to_owned().into());
+            self.popup_from = Some(key.to_owned());
         }
     }
 
-    /// Captured before the outside mouse-down handler closes the panel.
-    fn popup_open_from(&self, key: &str) -> bool {
-        self.popup.is_some() && self.popup_from.as_deref() == Some(key)
-    }
+    /// The popup hung from the button `key` is open (read as the button draws: by the click, the
+    /// press outside the popup has already shut it).
+    pub(crate) fn popup_open_from(&self, key: &str) -> bool { self.popup.is_some() && self.popup_from.as_deref() == Some(key) }
 
     /// The open popup's room to the window's edge, for its `Popover::fit` (`design::room`).
     pub(crate) fn popup_room(&self) -> f32 {
         self.popup.as_ref().map_or(600., |(pos, _)| crate::design::room(*pos, self.popup_corner.unwrap_or(Anchor::TopLeft)))
+    }
+
+    /// Records where the box it is laid over is, for a list it opens (`open_dropdown`).
+    pub(crate) fn mark() -> (AnyElement, Rc<Cell<Bounds<Pixels>>>) {
+        let b = Rc::new(Cell::new(Bounds::default()));
+        let set = b.clone();
+        (canvas(move |bounds, _, _| set.set(bounds), |_, _, _, _| {}).absolute().inset_0().into_any_element(), b)
     }
 
     /// Records where the button it is laid over is, for `hang_popup` (`key` its id).
@@ -510,8 +529,11 @@ impl TableView {
         }
     }
 
-    pub(crate) fn open_dropdown(&mut self, pos: Point<Pixels>, width: f32, items: Vec<DropItem>, pick: impl Fn(&mut TableView, usize, &mut Window, &mut Context<TableView>) + 'static, cx: &mut Context<Self>) {
-        self.dropdown = Some(Dropdown { pos, width, items, pick: Rc::new(pick) });
+    /// A list of choices hung from the box that opens it (`from`, as `mark` records it), as wide as
+    /// the box or `width`, whichever is more (the shared `hang`: under it, or over it when there is no room).
+    pub(crate) fn open_dropdown(&mut self, from: Bounds<Pixels>, width: f32, items: Vec<DropItem>, pick: impl Fn(&mut TableView, usize, &mut Window, &mut Context<TableView>) + 'static, cx: &mut Context<Self>) {
+        let (pos, corner) = crate::design::hang(from, crate::design::Align::Start, None);
+        self.dropdown = Some(Dropdown { pos, corner, width: width.max(f32::from(from.size.width)), items, pick: Rc::new(pick) });
         cx.notify();
     }
 
@@ -751,12 +773,12 @@ impl Render for TableView {
         // around the block, and as tall as its rows. Full pane: the whole chrome.
         let root = if self.full {
             // a sheet of its own under the page's header: squircle corners and a 0.5pt hairline
-            // (as Home's cards), set in from the pane's edges by the header's own margin round
+            // (as a folder page's cards), set in from the pane's edges by the header's own margin round
             // its buttons (8pt): below them on top, so the sheet starts at the header's foot
-            const GAP: f32 = (crate::app::HEADER_H - crate::app::HEADER_ACTIONS_H) / 2.;
+            const GAP: f32 = crate::design::PAGE_INSET;
             const RADIUS: f32 = SHEET_R;
             // Home's document cards' shadow (`theme::shadow_sheet`), not cast down but all round
-            let around: Vec<BoxShadow> = crate::theme::shadow_sheet().into_iter().map(|mut s| { s.offset = point(px(0.), px(0.)); s }).collect();
+            let around: Vec<BoxShadow> = crate::design::shadow::sheet().into_iter().map(|mut s| { s.offset = point(px(0.), px(0.)); s }).collect();
             root.px(px(GAP)).pt(px(if cfg!(target_os = "ios") { 10. } else { 0. })).pb(px(if cfg!(target_os = "ios") { 12. } else { GAP })).child(div().relative().flex_1().min_h_0()
                 .child(div().absolute().inset_0().rounded(px(RADIUS)).shadow(around))
                 .child(crate::ui::squircle_surface(RADIUS, Theme::bg_body()).absolute().inset_0())

@@ -1,0 +1,348 @@
+Preserve asynchronous Web clipboard delivery and macOS document Handoff
+
+diff --git a/crates/gpui_macos/src/platform.rs b/crates/gpui_macos/src/platform.rs
+index ad5abc3751cd07d48b64f21a80d02a61be2eeb08..e6303445a87d294586c003479fc3d330646bdc64 100644
+--- a/crates/gpui_macos/src/platform.rs
++++ b/crates/gpui_macos/src/platform.rs
+@@ -1542,14 +1542,31 @@ extern "C-unwind" fn on_system_wake(this: &AnyObject, _: Sel, _: *mut AnyObject)
+     }
+ }
+ 
+-// Fei Notes: CloudKit invitation links can arrive as universal-link activities.
++// Fei Notes: forward Universal Links and the document Handoff activity.
+ extern "C-unwind" fn continue_user_activity(this: &AnyObject, _: Sel, app: *mut AnyObject, activity: *mut AnyObject, _: *mut AnyObject) -> Bool {
+     unsafe {
+         if activity.is_null() { return Bool::NO; }
+         let kind: *mut AnyObject = msg_send![activity, activityType];
+         if kind.is_null() { return Bool::NO; }
+         let kind: *const std::ffi::c_char = msg_send![kind, UTF8String];
+-        if kind.is_null() || CStr::from_ptr(kind).to_bytes() != b"NSUserActivityTypeBrowsingWeb" { return Bool::NO; }
++        if kind.is_null() { return Bool::NO; }
++        let kind = CStr::from_ptr(kind).to_bytes();
++        if kind == b"app.feinotes.handoff.document" {
++            let info: *mut AnyObject = msg_send![activity, userInfo];
++            if info.is_null() { return Bool::NO; }
++            let key = NSString::from_str("feiDocument");
++            let value: *mut AnyObject = msg_send![info, objectForKey: &*key];
++            if value.is_null() { return Bool::NO; }
++            let is_string: Bool = msg_send![value, isKindOfClass: class!(NSString)];
++            if !is_string.as_bool() { return Bool::NO; }
++            let payload: *const std::ffi::c_char = msg_send![value, UTF8String];
++            if payload.is_null() { return Bool::NO; }
++            let Ok(payload) = CStr::from_ptr(payload).to_str() else { return Bool::NO; };
++            if payload.len() > 3000 { return Bool::NO; }
++            dispatch_open_urls(this, vec![format!("fei-handoff:{payload}")]);
++            return Bool::YES;
++        }
++        if kind != b"NSUserActivityTypeBrowsingWeb" { return Bool::NO; }
+         let url: *mut AnyObject = msg_send![activity, webpageURL];
+         if url.is_null() { return Bool::NO; }
+         let urls: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: url];
+@@ -1576,6 +1593,10 @@ extern "C-unwind" fn open_urls(this: &AnyObject, _: Sel, _: *mut AnyObject, urls
+             })
+             .collect::<Vec<_>>()
+     };
++    dispatch_open_urls(this, urls);
++}
++
++fn dispatch_open_urls(this: &AnyObject, urls: Vec<String>) {
+     let platform = unsafe { get_mac_platform(this) };
+     let mut lock = platform.0.lock();
+     if let Some(mut callback) = lock.open_urls.take() {
+diff --git a/crates/gpui_web/src/events.rs b/crates/gpui_web/src/events.rs
+index cdde7f678199e3b01d39d4414718719d87cf6c3b..d34b3a63429760dbc474f8001034d9a6028e8080 100644
+--- a/crates/gpui_web/src/events.rs
++++ b/crates/gpui_web/src/events.rs
+@@ -1133,7 +1133,8 @@ impl WebWindowInner {
+     /// on the desktop: Markdown parsed, pictures inserted. Only when nothing
+     /// takes the key does the text go to the input handler. Pasted image
+     /// files only expose their bytes through asynchronous blob reads, so
+-    /// pastes containing images are delivered once those reads resolve.
++    /// pastes containing images are delivered once those reads resolve,
++    /// provided the original input field and selection are still current.
+     fn register_paste(self: &Rc<Self>) -> EventListenerHandle {
+         let this = Rc::clone(self);
+         self.listen_input("paste", move |event: JsValue| {
+@@ -1150,6 +1151,15 @@ impl WebWindowInner {
+                 .ok()
+                 .filter(|text| !text.is_empty());
+ 
++            // quiet.md: preserve the HTML flavor on the same event used for text,
++            // so application paste handlers can choose a representation.
++            let html = clipboard_data.get_data("text/html").ok().filter(|html| !html.is_empty());
++            let text = match (text, html) {
++                (text, Some(html)) => Some(ClipboardString::new(text.unwrap_or_default()).with_html(html)),
++                (Some(text), None) => Some(ClipboardString::new(text)),
++                (None, None) => None,
++            };
++
+             // File handles must be collected synchronously: the browser
+             // clears `clipboardData`'s item list once this handler returns,
+             // while the `File`s themselves stay readable afterwards.
+@@ -1193,15 +1203,20 @@ impl WebWindowInner {
+             }
+ 
+             if image_files.is_empty() && !as_files {
+-                this.deliver_paste(keystroke, text.map(ClipboardItem::new_string));
++                this.deliver_paste(keystroke, text.map(|text| ClipboardItem { entries: vec![ClipboardEntry::String(text)] }));
+                 return;
+             }
+ 
++            let input_target = |handler: &mut gpui::PlatformInputHandler| {
++                let selection = handler.selected_text_range(false).map(|selection| (selection.range, selection.reversed));
++                (handler.focus_id(), selection)
++            };
++            let target = this.with_input_handler(input_target);
+             let this = Rc::clone(&this);
+             wasm_bindgen_futures::spawn_local(async move {
+                 let mut entries = Vec::new();
+                 if let Some(text) = text {
+-                    entries.push(ClipboardEntry::String(ClipboardString::new(text)));
++                    entries.push(ClipboardEntry::String(text));
+                 }
+                 if as_files {
+                     let paths = crate::files::take_files(files).await;
+@@ -1226,7 +1241,9 @@ impl WebWindowInner {
+                 if entries.is_empty() {
+                     crate::files::forget_clipboard(true);
+                 }
+-                this.deliver_paste(keystroke, (!entries.is_empty()).then_some(ClipboardItem { entries }));
++                if this.with_input_handler(input_target) == target && !entries.is_empty() {
++                    this.deliver_paste(keystroke, Some(ClipboardItem { entries }));
++                }
+             });
+         })
+     }
+@@ -1239,7 +1256,11 @@ impl WebWindowInner {
+         match &item {
+             Some(item) => {
+                 let picture = item.entries().iter().any(|e| !matches!(e, ClipboardEntry::String(_)));
+-                let ours = !picture && crate::files::clipboard().is_some_and(|c| c.text().is_some() && c.text() == item.text());
++                let has_rich_external = item.entries().iter().any(|entry| match entry {
++                    ClipboardEntry::String(text) => text.html.is_some(),
++                    _ => false,
++                });
++                let ours = !picture && !has_rich_external && crate::files::clipboard().is_some_and(|c| c.text().is_some() && c.text() == item.text());
+                 if !ours {
+                     crate::files::set_clipboard(item.clone(), true);
+                 }
+diff --git a/crates/gpui_web/src/gpui_web.rs b/crates/gpui_web/src/gpui_web.rs
+index 3d60663a367f94855eacc4daccf43ea12e37b796..286fa14766c5ad2c548b0c27037a6303e3893ad3 100644
+--- a/crates/gpui_web/src/gpui_web.rs
++++ b/crates/gpui_web/src/gpui_web.rs
+@@ -53,6 +53,6 @@ pub use keyboard::WebKeyboardLayout;
+ #[cfg(target_family = "wasm")]
+ pub use logging::init_logging;
+ #[cfg(target_family = "wasm")]
+-pub use platform::{WebPlatform, WebWindowError};
++pub use platform::{BrowserClipboard, WebPlatform, WebWindowError, read_browser_clipboard};
+ #[cfg(target_family = "wasm")]
+ pub use window::WebWindow;
+diff --git a/crates/gpui_web/src/platform.rs b/crates/gpui_web/src/platform.rs
+index 6b7163254863b2ddb78df75d00f6dde697174e42..198b933aa6e9fda34e36c89f15d73b789b17b974 100644
+--- a/crates/gpui_web/src/platform.rs
++++ b/crates/gpui_web/src/platform.rs
+@@ -622,64 +622,8 @@ impl Platform for WebPlatform {
+     }
+ 
+     fn read_from_clipboard_async(&self) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
+-        let navigator = self.browser_window.navigator();
+-        // `navigator.clipboard` is undefined outside secure contexts; probing
+-        // first avoids a wasm-bindgen abort from invoking a method on
+-        // `undefined`.
+-        let clipboard_available = js_sys::Reflect::get(navigator.as_ref(), &"clipboard".into())
+-            .is_ok_and(|clipboard| !clipboard.is_undefined() && !clipboard.is_null());
+-        if !clipboard_available {
+-            return Task::ready(Err(ClipboardReadError::Unavailable));
+-        }
+-        // `read()` must be called synchronously so it is still covered by the
+-        // user activation (e.g. the click on a context-menu item) that
+-        // triggered this read.
+-        let read = navigator.clipboard().read();
+-        self.foreground_executor.spawn(async move {
+-            let items = wasm_bindgen_futures::JsFuture::from(read)
+-                .await
+-                .map_err(clipboard_read_rejection_error)?;
+-            let mut entries = Vec::new();
+-            let mut saw_unsupported_type = false;
+-            for item in js_sys::Array::from(&items).iter() {
+-                let item: web_sys::ClipboardItem = item.unchecked_into();
+-                for mime_type in item.types().iter() {
+-                    let Some(mime_type) = mime_type.as_string() else {
+-                        continue;
+-                    };
+-                    // Only fetch blobs for types we can convert; copies from
+-                    // other web apps routinely carry `text/html` and
+-                    // `web application/...` custom formats whose `getType`
+-                    // fetches would be wasted or rejected.
+-                    if mime_type == "text/plain" {
+-                        match read_clipboard_item_text(&item, &mime_type).await {
+-                            Ok(text) if !text.is_empty() => {
+-                                entries.push(ClipboardEntry::String(ClipboardString::new(text)));
+-                            }
+-                            Ok(_) => {}
+-                            Err(error) => log_clipboard_entry_error(&mime_type, &error),
+-                        }
+-                    } else if let Some(format) = ImageFormat::from_mime_type(&mime_type) {
+-                        match read_clipboard_item_bytes(&item, &mime_type).await {
+-                            Ok(bytes) => {
+-                                entries
+-                                    .push(ClipboardEntry::Image(Image::from_bytes(format, bytes)));
+-                            }
+-                            Err(error) => log_clipboard_entry_error(&mime_type, &error),
+-                        }
+-                    } else {
+-                        saw_unsupported_type = true;
+-                    }
+-                }
+-            }
+-            if !entries.is_empty() {
+-                Ok(Some(ClipboardItem { entries }))
+-            } else if saw_unsupported_type {
+-                Err(ClipboardReadError::UnsupportedContent)
+-            } else {
+-                Ok(None)
+-            }
+-        })
++        let read = read_browser_clipboard(false, None);
++        self.foreground_executor.spawn(async move { read.await.map(|result| result.item) })
+     }
+ 
+     fn write_to_clipboard(&self, item: ClipboardItem) {
+@@ -722,6 +666,111 @@ impl Platform for WebPlatform {
+     }
+ }
+ 
++/// Standard clipboard representations and an optional application text flavor.
++pub struct BrowserClipboard {
++    /// GPUI's plain text, HTML metadata and images.
++    pub item: Option<ClipboardItem>,
++    /// The caller's explicitly requested text flavor.
++    pub extra_text: Option<String>,
++}
++
++/// Read the browser clipboard from an input event. The request starts before
++/// the returned future is polled so it retains the event's user activation.
++/// Pass an extra MIME type only if the application understands that format.
++pub fn read_browser_clipboard(plain: bool, extra_format: Option<&'static str>)
++    -> impl std::future::Future<Output = Result<BrowserClipboard, ClipboardReadError>> {
++    let request = (|| {
++        let navigator = web_sys::window().ok_or(ClipboardReadError::Unavailable)?.navigator();
++        // Clipboard is undefined outside secure contexts.
++        let available = js_sys::Reflect::get(navigator.as_ref(), &"clipboard".into())
++            .is_ok_and(|value| !value.is_undefined() && !value.is_null());
++        if !available { return Err(ClipboardReadError::Unavailable); }
++        let clipboard = navigator.clipboard();
++        Ok(if plain { clipboard.read_text() } else { clipboard.read() })
++    })();
++    async move {
++        let value = wasm_bindgen_futures::JsFuture::from(request?)
++            .await.map_err(clipboard_read_rejection_error)?;
++        if plain {
++            return Ok(BrowserClipboard {
++                item: value.as_string().filter(|text| !text.is_empty()).map(ClipboardItem::new_string),
++                extra_text: None,
++            });
++        }
++        decode_browser_clipboard(&js_sys::Array::from(&value), extra_format).await
++    }
++}
++
++async fn decode_browser_clipboard(items: &js_sys::Array, extra_format: Option<&str>) -> Result<BrowserClipboard, ClipboardReadError> {
++    // Check sizes before reading blobs and share the bitmap budget across all items.
++    const FLAVOR_LIMIT: f64 = 32. * 1024. * 1024.;
++    let (mut html, mut extra_text) = (None, None);
++    let mut strings = Vec::new();
++    let mut entries = Vec::new();
++    let mut image_budget = FLAVOR_LIMIT;
++    let mut saw_unsupported_type = false;
++    for item in items.iter() {
++        let item: web_sys::ClipboardItem = item.unchecked_into();
++        let mut text = None;
++        let mut have_image = false;
++        for mime_type in item.types().iter() {
++            let Some(mime_type) = mime_type.as_string() else { continue; };
++            let field = match mime_type.as_str() {
++                "text/plain" => Some(&mut text),
++                "text/html" => Some(&mut html),
++                mime if Some(mime) == extra_format => Some(&mut extra_text),
++                _ => None,
++            };
++            if let Some(field) = field {
++                if field.is_none() {
++                    match read_clipboard_item_blob(&item, &mime_type).await {
++                        Ok(blob) if blob.size() <= FLAVOR_LIMIT => match read_blob_text(&blob).await {
++                            Ok(value) if !value.is_empty() => *field = Some(value),
++                            Ok(_) => {}
++                            Err(error) => log_clipboard_entry_error(&mime_type, &error),
++                        },
++                        Ok(_) => saw_unsupported_type = true,
++                        Err(error) => log_clipboard_entry_error(&mime_type, &error),
++                    }
++                }
++            } else if let Some(format) = ImageFormat::from_mime_type(&mime_type) {
++                if have_image { continue; }
++                match read_clipboard_item_blob(&item, &mime_type).await {
++                    Ok(blob) if blob.size() > 0. && blob.size() <= image_budget => {
++                        match read_blob_bytes(&blob).await {
++                            Ok(bytes) => {
++                                image_budget -= blob.size();
++                                have_image = true;
++                                entries.push(ClipboardEntry::Image(Image::from_bytes(format, bytes)));
++                            }
++                            Err(error) => log_clipboard_entry_error(&mime_type, &error),
++                        }
++                    }
++                    Ok(_) => saw_unsupported_type = true,
++                    Err(error) => log_clipboard_entry_error(&mime_type, &error),
++                }
++            } else {
++                saw_unsupported_type = true;
++            }
++        }
++        strings.extend(text);
++    }
++    let mut strings = strings.into_iter();
++    if let Some(html) = html {
++        entries.insert(0, ClipboardEntry::String(
++            ClipboardString::new(strings.next().unwrap_or_default()).with_html(html),
++        ));
++    }
++    entries.extend(strings.map(|text| ClipboardEntry::String(ClipboardString::new(text))));
++    if entries.is_empty() && extra_text.is_none() && saw_unsupported_type {
++        return Err(ClipboardReadError::UnsupportedContent);
++    }
++    Ok(BrowserClipboard {
++        item: (!entries.is_empty()).then_some(ClipboardItem { entries }),
++        extra_text,
++    })
++}
++
+ /// Maps a `navigator.clipboard.read()` rejection to a [`ClipboardReadError`].
+ ///
+ /// Only `NotAllowedError` and `SecurityError` mean the user or browser
+@@ -745,22 +794,9 @@ async fn read_clipboard_item_blob(
+     Ok(blob.unchecked_into())
+ }
+ 
+-async fn read_clipboard_item_text(
+-    item: &web_sys::ClipboardItem,
+-    mime_type: &str,
+-) -> Result<String, JsValue> {
+-    let blob = read_clipboard_item_blob(item, mime_type).await?;
++async fn read_blob_text(blob: &web_sys::Blob) -> Result<String, JsValue> {
+     let text = wasm_bindgen_futures::JsFuture::from(blob.text()).await?;
+-    text.as_string()
+-        .ok_or_else(|| JsValue::from_str("blob text is not a string"))
+-}
+-
+-async fn read_clipboard_item_bytes(
+-    item: &web_sys::ClipboardItem,
+-    mime_type: &str,
+-) -> Result<Vec<u8>, JsValue> {
+-    let blob = read_clipboard_item_blob(item, mime_type).await?;
+-    read_blob_bytes(&blob).await
++    text.as_string().ok_or_else(|| JsValue::from_str("blob text is not a string"))
+ }
+ 
+ pub(crate) async fn read_blob_bytes(blob: &web_sys::Blob) -> Result<Vec<u8>, JsValue> {

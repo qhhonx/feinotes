@@ -1,34 +1,54 @@
 //! Touch presentation for the same board tools, property controls and contextual actions.
+#[cfg(target_os = "ios")]
 use super::tip::ExTip;
+#[cfg(target_os = "ios")]
 use super::*;
+#[cfg(target_os = "ios")]
 use crate::board::action::{BoardAction, Tool};
+#[cfg(target_os = "ios")]
 use crate::settings::tr;
-use std::{cell::Cell, rc::Rc, time::{Duration, Instant}};
+#[cfg(target_os = "ios")]
+use std::{cell::Cell, rc::Rc};
+#[cfg(target_os = "ios")]
+use std::time::Duration;
+#[cfg(target_os = "ios")]
+use web_time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TouchPanel {
+    #[cfg(target_os = "ios")]
     Tools,
     Style,
 }
 
+#[cfg(target_os = "ios")]
 const EDGE: f32 = 8.;
+#[cfg(target_os = "ios")]
 pub(super) fn dock_width(board_width: Pixels) -> f32 {
     (f32::from(board_width) - 2. * EDGE).clamp(44., 408.)
 }
 
+#[cfg(target_os = "ios")]
 const ROW_HEIGHT: f32 = 48.;
+#[cfg(target_os = "ios")]
 const FOLDED_WIDTH: f32 = 36.;
+#[cfg(target_os = "ios")]
 const GRIP_WIDTH: f32 = 24.;
+#[cfg(target_os = "ios")]
 const IDLE_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub(crate) struct TouchDock {
+    #[cfg(target_os = "ios")]
     drag: Option<DockDrag>,
+    #[cfg(target_os = "ios")]
     settling: Cell<Option<DockSettle>>,
+    #[cfg(target_os = "ios")]
     peek: Option<EdgePeek>,
 }
 
 // The persisted position stays folded until the user actually relocates or resets it.
+#[cfg(target_os = "ios")]
 struct EdgePeek {
     activity: Rc<Cell<Instant>>,
     _timer: Task<()>,
@@ -36,10 +56,12 @@ struct EdgePeek {
 
 impl TouchDock {
     pub(crate) fn note_input(&self) {
+        #[cfg(target_os = "ios")]
         if let Some(peek) = &self.peek { peek.activity.set(Instant::now()); }
     }
 }
 
+#[cfg(target_os = "ios")]
 fn peek_from_edge(me: &mut BoardView, cx: &mut Context<BoardView>) {
     let activity = Rc::new(Cell::new(Instant::now()));
     let timer = cx.spawn(async move |board, cx| {
@@ -70,32 +92,42 @@ fn peek_from_edge(me: &mut BoardView, cx: &mut Context<BoardView>) {
 }
 
 #[derive(Clone, Copy)]
+#[cfg(target_os = "ios")]
 struct DockDrag {
+    #[cfg(target_os = "ios")]
     start: Point<Pixels>,
     origin: Point<Pixels>,
     delta: Point<Pixels>,
+    #[cfg(target_os = "ios")]
     moved: bool,
     width: f32,
-    sample: std::time::Instant,
+    #[cfg(target_os = "ios")]
+    sample: web_time::Instant,
+    #[cfg(target_os = "ios")]
     velocity: Point<Pixels>,
 }
 
 #[derive(Clone, Copy)]
+#[cfg(target_os = "ios")]
 struct DockSettle {
     from: DockGeometry,
     velocity: Point<Pixels>,
-    start: std::time::Instant,
+    start: web_time::Instant,
 }
 
 #[derive(Clone, Copy)]
+#[cfg(target_os = "ios")]
 struct DockGeometry {
     center: Point<Pixels>, // relative to the safe area
     area: Size<Pixels>,
     width: f32,
+    #[cfg(target_os = "ios")]
     folded: bool,
+    #[cfg(target_os = "ios")]
     right_edge: bool,
 }
 
+#[cfg(target_os = "ios")]
 impl DockGeometry {
     fn new(me: &BoardView) -> Self {
         let prefs = crate::settings::prefs();
@@ -112,8 +144,13 @@ impl DockGeometry {
             point(area.width / 2., area.height)
         };
         let width = me.touch_dock.drag.map_or(width, |d| d.width);
-        let right_edge = prefs.board_dock_center.is_some_and(|p| p[0] == 1.);
-        let mut g = Self { center, area, width, folded, right_edge };
+        let mut g = Self {
+            center, area, width,
+            #[cfg(target_os = "ios")]
+            folded,
+            #[cfg(target_os = "ios")]
+            right_edge: prefs.board_dock_center.is_some_and(|p| p[0] == 1.),
+        };
         g.clamp_to_area();
         if let Some(motion) = me.touch_dock.settling.get() {
             let spring = SpringConfig::new(460., 2. * 460_f32.sqrt(), 1.);
@@ -149,6 +186,7 @@ impl DockGeometry {
         self.center.y = self.center.y.clamp(inset_y, self.area.height - inset_y);
     }
 
+    #[cfg(target_os = "ios")]
     fn panel_space(self) -> (bool, f32) {
         let above = self.center.y >= self.area.height / 2.;
         let space = if above { self.center.y } else { self.area.height - self.center.y };
@@ -156,6 +194,7 @@ impl DockGeometry {
     }
 }
 
+#[cfg(target_os = "ios")]
 pub(super) fn selection_menu_position(me: &BoardView, x: Pixels) -> (Point<Pixels>, bool, f32) {
     let g = DockGeometry::new(me);
     let (above, room) = g.panel_space();
@@ -163,6 +202,7 @@ pub(super) fn selection_menu_position(me: &BoardView, x: Pixels) -> (Point<Pixel
     (point(x, row_y + px(if above { -30. } else { 30. })), above, room)
 }
 
+#[cfg(target_os = "ios")]
 fn settle(me: &BoardView, from: DockGeometry, velocity: Point<Pixels>, cx: &Context<BoardView>) {
     #[cfg(target_os = "ios")]
     let reduce = {
@@ -178,8 +218,9 @@ fn settle(me: &BoardView, from: DockGeometry, velocity: Point<Pixels>, cx: &Cont
     let _ = cx;
 }
 
+#[cfg(target_os = "ios")]
 fn move_grip(me: &mut BoardView, pos: Point<Pixels>, phase: TouchPhase, cx: &mut Context<BoardView>) {
-    let now = std::time::Instant::now();
+    let now = web_time::Instant::now();
     if phase == TouchPhase::Started {
         let g = DockGeometry::new(me);
         me.touch_dock.settling.set(None);
@@ -238,6 +279,7 @@ fn move_grip(me: &mut BoardView, pos: Point<Pixels>, phase: TouchPhase, cx: &mut
     cx.notify();
 }
 
+#[cfg(target_os = "ios")]
 fn grip(me: &BoardView, geometry: DockGeometry, cx: &Context<BoardView>) -> Stateful<Div> {
     let board = cx.entity().downgrade();
     let activity = me.touch_dock.peek.as_ref().map(|peek| peek.activity.clone());
@@ -298,6 +340,7 @@ fn grip(me: &BoardView, geometry: DockGeometry, cx: &Context<BoardView>) -> Stat
         })).child(input)
 }
 
+#[cfg(target_os = "ios")]
 fn text_button(id: impl Into<ElementId>, label: &'static str, selected: bool) -> Stateful<Div> {
     tool_icon(id, 44., selected)
         .w_auto()
@@ -306,6 +349,7 @@ fn text_button(id: impl Into<ElementId>, label: &'static str, selected: bool) ->
         .child(label)
 }
 
+#[cfg(target_os = "ios")]
 fn tools_panel(me: &BoardView, cx: &mut Context<BoardView>) -> Stateful<Div> {
     let mut grid = div().id("board-tool-grid").grid().grid_cols(5).gap(px(4.));
     for tool in toolbar::MAIN.into_iter().chain(toolbar::EXTRA) {
@@ -327,6 +371,7 @@ fn tools_panel(me: &BoardView, cx: &mut Context<BoardView>) -> Stateful<Div> {
     )
 }
 
+#[cfg(target_os = "ios")]
 fn history(me: &BoardView, redo: bool, cx: &Context<BoardView>) -> Stateful<Div> {
     let (id, name, action, available) = if redo {
         ("board-touch-redo", "redo", BoardAction::Redo, me.can_redo())
@@ -349,6 +394,7 @@ fn history(me: &BoardView, redo: bool, cx: &Context<BoardView>) -> Stateful<Div>
         })
 }
 
+#[cfg(target_os = "ios")]
 pub(super) fn viewport_controls(me: &BoardView, cx: &Context<BoardView>) -> Div {
     let run = |action: BoardAction| {
         cx.listener(move |me: &mut BoardView, _, window, cx| me.run(action.clone(), window, cx))
@@ -376,6 +422,7 @@ pub(super) fn viewport_controls(me: &BoardView, cx: &Context<BoardView>) -> Div 
         )
 }
 
+#[cfg(target_os = "ios")]
 pub(super) fn render(me: &BoardView, window: &mut Window, cx: &mut Context<BoardView>) -> Div {
     let bounds = me.bounds.get().size;
     let g = DockGeometry::new(me);

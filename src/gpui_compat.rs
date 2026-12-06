@@ -69,8 +69,5 @@ pub fn paint_image(window: &mut Window, bounds: gpui::Bounds<gpui::Pixels>, corn
 }
 
 pub fn hide_cursor(cx: &mut App) {
-    #[cfg(not(target_os = "ios"))]
-    cx.hide_cursor_until_mouse_moves();
-    #[cfg(target_os = "ios")]
-    let _ = cx;
+    crate::devtools::hide_cursor(cx);
 }

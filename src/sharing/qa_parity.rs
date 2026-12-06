@@ -32,7 +32,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
                 doc.blocks.push(crate::model::Block::text(&"padding ".repeat(100)));
                 doc.blocks.push(crate::model::Block::text("SHARED_BODY_TAIL_NEEDLE"));
                 store.save(&rooms[0].scope.note, &doc)?;
-                let entry = store.list().into_iter().find(|entry| entry.id == rooms[0].scope.note).context("Missing shared fixture")?;
+                let entry = store.list().iter().find(|entry| entry.id == rooms[0].scope.note).cloned().context("Missing shared fixture")?;
                 cloud_sync::activity::update_entry(&rooms[0].scope, &entry, cx);
                 ws.entries.set(ws.store.list()); ws.sort(); ws.folded[0] = false; ws.folded[1] = false; ws.sharing.folded = false;
                 ws.home.grid = false; ws.navigate_home(window, cx);
@@ -120,7 +120,7 @@ pub(crate) fn step(name: &str, cx: &mut App) -> Result<()> {
             }
             "parity-copied" => {
                 ensure!(!ws.sharing.busy, "Shared copy did not finish");
-                let copies = ws.store.list().into_iter().filter(|entry| entry.title.contains("副本") || entry.title.contains("Copy")).collect::<Vec<_>>();
+                let copies = ws.store.list().iter().filter(|entry| entry.title.contains("副本") || entry.title.contains("Copy")).cloned().collect::<Vec<_>>();
                 ensure!(copies.len() == 2 && copies.iter().all(|entry| rooms.iter().all(|room| room.scope.note != entry.id)), "Shared copies were missing or reused source identities");
                 ensure!(shared::rooms(&crate::store::Store::root_dir())?.len() == 2, "Copy changed membership");
                 ws.batch = Some(vec![rooms[0].scope.note.clone(), rooms[1].scope.note.clone()]); ws.sharing.batch = true;

@@ -13,6 +13,7 @@ use crate::editor_theme::Theme;
 use crate::editor_ui::{ROW_RADIUS, TipExt, icon};
 use crate::design::{Button, ButtonSize, Field, Popover, color};
 use gpui::{prelude::FluentBuilder, *};
+use crate::design::Pointer;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EmojiTarget {
@@ -132,9 +133,12 @@ impl Editor {
         self.set_emoji_search_active(false, cx);
         self.menu = Some(Menu::Emoji { target, selected: 0 });
         // Keys go to the search box (typing must not reach the block), but it
-        // only looks focused once clicked or typed into.
-        let fh = self.emoji_field.read(cx).focus_handle(cx);
-        crate::gpui_compat::focus(window, &fh, cx);
+        // only looks focused once clicked or typed into. A phone's sheet
+        // keeps the keyboard down until the box is tapped: nothing has focus.
+        if cfg!(target_os = "ios") || crate::theme::compact(f32::from(self.pane_size().width)) { window.blur(cx); } else {
+            let fh = self.emoji_field.read(cx).focus_handle(cx);
+            crate::gpui_compat::focus(window, &fh, cx);
+        }
         cx.notify();
     }
 
@@ -215,6 +219,7 @@ impl Editor {
         let tabs = target == EmojiTarget::DocIcon;
         let viewport = window.viewport_size();
         let mobile = cfg!(target_os = "ios");
+        let phone = !mobile && crate::theme::compact(f32::from(self.pane_size().width));
         // Native navigation and the single editing toolbar can overlay the GPUI frame.
         // Keep the picker in the visible editor and keep the triggering glyph in sight.
         let (chrome_top,chrome_bottom) = if mobile { super::render::editor_chrome_insets() } else { (0.,0.) };
@@ -225,8 +230,12 @@ impl Editor {
         let panel_space = if mobile && above.max(below) >= 160. {
             (above.max(below) + 16.).min(usable)
         } else { usable };
+        let panel_space = if phone {
+            let ime = f32::from(window.insets().ime.bottom);
+            ((f32::from(viewport.height) - ime) * 0.5).max(SCROLL_H) + H - SCROLL_H
+        } else { panel_space };
         let PickerLayout { width,height,inset,boundary,columns,scroll_height } =
-            picker_layout(size(viewport.width,px(panel_space)),tabs,mobile);
+            picker_layout(size(viewport.width,px(panel_space)),tabs,mobile || phone);
         let q = self.emoji_query(cx);
         let searching = !q.is_empty();
         let secs = sections(&q,columns);
@@ -258,12 +267,13 @@ impl Editor {
                     r = r.child(
                         div()
                             .id(("emoji", si * 10_000 + i))
-                            .size(px(CELL))
+                            .w(px(CELL))
+                            .h(px(CELL))
                             .flex()
                             .items_center()
                             .justify_center()
                             .rounded(px(ROW_RADIUS))
-                            .cursor_pointer()
+                            .cursor_control()
                             .text_size(px(24.))
                             .line_height(px(CELL))
                             .when(lit, |d| d.bg(hover_bg))
@@ -291,8 +301,9 @@ impl Editor {
             let y = (next - off - TITLE_H).min(0.);
             title_el(s.title, TITLE_H).absolute().top(px(y)).left_0().bg(theme::ta(255, 255, 255, 0.8))
         });
-        // the shared scrollbar (shadcn's ScrollArea), square-edged: the area sits inside the picker's padding
-        let thumb = self.emoji_bar.render(&self.emoji_scroll);
+        // the shared scrollbar (shadcn's ScrollArea), square-edged: the area sits inside the picker's padding;
+        // a phone's sheet scrolls under the finger, with no bar
+        let thumb = (!phone).then(|| self.emoji_bar.render(&self.emoji_scroll));
         let scroll = div()
             .id("emoji-scroll-area")
             .group("emoji-scroll")
@@ -303,7 +314,7 @@ impl Editor {
             .overflow_hidden()
             .child(div().id("emoji-scroll").size_full().overflow_y_scroll().track_scroll(&self.emoji_scroll).child(content))
             .children(sticky)
-            .child(thumb);
+            .children(thumb);
 
         let field_on = self.emoji_search_active && self.emoji_field.read(cx).is_focused(window);
         let has_text = !self.emoji_field.read(cx).text.is_empty();
@@ -311,8 +322,8 @@ impl Editor {
         let search = Field::new("emoji-search")
             .focused(field_on)
             .relative()
-            .when(mobile,|d|d.flex_1().min_w_0())
-            .when(!mobile,|d|d.w(px(363.)))
+            .when(mobile || phone,|d|d.flex_1().min_w_0())
+            .when(!mobile && !phone,|d|d.w(px(363.)))
             .pl(px(39.))
             .pr(px(43.))
             .child(div().absolute().left(px(11.)).top(px(9.)).child(icon("search", 16., color::muted_foreground())))
@@ -386,7 +397,7 @@ impl Editor {
 
         let el = Popover::new("emoji-picker")
             .relative()
-            .w(px(width))
+            .when(!phone, |d| d.w(px(width)))
             .h(px(height))
             .flex()
             .flex_col()
@@ -413,7 +424,7 @@ impl Editor {
                 )
             })
             .child(div().flex_none().pt(px(if tabs && !mobile { inset-10. } else { inset })).pl(px(inset))
-                .when(mobile,|d|d.pr(px(inset))).flex().gap(px(7.)).child(search).child(random)
+                .when(mobile || phone,|d|d.pr(px(inset))).flex().gap(px(7.)).child(search).child(random)
                 .when(mobile,|d|d.child(div().id("emoji-close").size(px(36.)).flex_none().flex().items_center().justify_center()
                     .child(icon("x",16.,Theme::icon())).tip(crate::settings::tr("关闭","Close"),None)
                     .on_mouse_down(MouseButton::Left,|_,_,cx|cx.stop_propagation())
@@ -421,6 +432,7 @@ impl Editor {
             .child(scroll)
             .child(nav);
 
+        if phone { return Some(self.emoji_sheet(el, window, cx)); }
         // bottomLeft, else right-start, whichever overflows the window less,
         // then shifted inside it (`boundaryPadding: 20`).
         let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
@@ -437,6 +449,27 @@ impl Editor {
 }
 
 /// Category title: a 12pt semibold group name in the secondary colour, 24px in.
+impl Editor {
+    /// A phone's picker, as iOS presents one: a sheet up from the bottom
+    /// edge over a scrim, the window's width with its top corners round;
+    /// tapping the scrim closes it.
+    fn emoji_sheet(&self, picker: Popover, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let vp = window.viewport_size();
+        let insets = window.insets();
+        let (bottom, ime) = (f32::from(insets.safe_area.bottom), f32::from(insets.ime.bottom));
+        // The whole window: the sheet reaches behind the keyboard, whose round corners show it.
+        let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
+        deferred(anchored().position(point(px(0.), px(0.))).child(
+            div().id("emoji-sheet").relative().w(px(vw)).h(px(vh))
+                .child(div().id("emoji-scrim").absolute().inset_0().bg(color::overlay()).occlude()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|ed, _, window, cx| { cx.stop_propagation(); ed.close_menu_focus(window, cx); })))
+                .child(div().absolute().left_0().right_0().bottom_0().pb(px(if ime > 0. { ime } else { bottom })).bg(color::popover())
+                    .rounded_t(px(crate::design::R + 6.)).shadow(crate::design::shadow::dialog()).occlude()
+                    .child(picker.w_full().rounded_none().rounded_t(px(crate::design::R + 6.)).shadow_none())),
+        )).with_priority(3).into_any_element()
+    }
+}
+
 fn title_el(t: &'static str, h: f32) -> Div {
     div()
         .w_full()
