@@ -1,3 +1,11 @@
+const connectionLabels={
+  disconnected:['连接 iCloud','Connect iCloud'],
+  restoring:['正在连接 iCloud…','Connecting to iCloud…'],
+  reconnect:['重新连接 iCloud','Reconnect to iCloud'],
+  offline:['iCloud 离线','iCloud offline'],
+  connected:['iCloud 已连接','iCloud connected'],
+};
+
 export function showStartupHome({catalogue,english,openAccount,openItem}){
   const element=id=>document.getElementById('startup-'+id);
   const home=element('home'), account=element('account'), workspace=element('workspace');
@@ -13,9 +21,13 @@ export function showStartupHome({catalogue,english,openAccount,openItem}){
   search.placeholder=text('搜索文档标题…','Search titles…');
   search.setAttribute('aria-label',search.placeholder);
   search.hidden=!Array.isArray(rows)||!rows.length;
-  account.textContent=text('连接 iCloud','Connect iCloud');
   account.hidden=!openAccount;
   account.onclick=openAccount;
+
+  function setConnection(connection){
+    account.textContent=text(...connectionLabels[connection]);
+    account.disabled=connection==='restoring';
+  }
   workspace.textContent=text('打开工作区','Open workspace');
   workspace.onclick=()=>home.remove();
 
@@ -48,6 +60,7 @@ export function showStartupHome({catalogue,english,openAccount,openItem}){
   render();
   home.hidden=false;
   return {
+    setConnection,
     ready(){
       if(!opening&&!search.value){home.remove();return;}
       workspace.hidden=false;
