@@ -1774,7 +1774,7 @@ impl Workspace {
             if crate::FEI_NOTES && !crate::WEB_LIBRARY && !self.is_shared() && meta.as_ref().is_some_and(|m| !m.local() && m.share_root.is_none()) {
                 e.embedded_store = Some(self.store.clone());
             }
-            e.cat_pinned = pinned && !crate::settings::prefs().hide_outline;
+            e.open_with_catalogue(pinned && (crate::FEI_NOTES || !crate::settings::prefs().hide_outline));
             e.markdown = meta.as_ref().is_some_and(|m| m.markdown);
             e.core.markdown = e.markdown;
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]

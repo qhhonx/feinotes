@@ -2203,7 +2203,7 @@ impl Editor {
             .is_some_and(|b| b.top() < viewport.top() || b.top() + px(26.) > viewport.bottom());
         self.code_rows = code_rows(&self.cache.borrow());
         // Sets the margins `sync_items` keys on.
-        self.update_catalogue();
+        self.update_catalogue(window);
         let catalogue = self.render_catalogue(window, cx);
         // Reads last frame's bar segments.
         self.table_autoscroll(window);

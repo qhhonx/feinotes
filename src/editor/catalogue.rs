@@ -65,37 +65,21 @@ fn compact_catalogue(width: f32) -> bool {
         || unsafe { crate::ipad::fei_ios_compact_catalogue() }
 }
 
-fn page_layout_with_padding(o: f32, max: Option<f32>, has_cat: bool, pinned: bool, pad: f32) -> PageLayout {
-    let left_pad = pad.max(HANDLE_GUTTER);
-    let centered = |cat| {
-        let m = max.map_or(pad, |w| ((o - w) / 2.).max(pad));
-        let ml = m.max(left_pad);
-        PageLayout { ml, mr: m, content: o - ml - m, cat }
-    };
-    if !has_cat {
-        return centered(CatMode::None);
-    }
-    if !pinned {
-        return centered(CatMode::Unpinned);
-    }
-    if o < RESPONSE_MIN + left_pad + EDITOR_MIN + pad {
-        return centered(CatMode::Forced);
-    }
-    let (ml, mr) = match max {
-        None => (UNFOLD + left_pad, pad),
-        Some(w) if o - pad >= UNFOLD + left_pad + EDITOR_MIN => {
-            let a = (o - UNFOLD - left_pad).min(w);
-            let l = o - a;
-            if l / 2. < UNFOLD + left_pad {
-                let l = l - UNFOLD;
-                (UNFOLD + (l / 2.).max(left_pad), (l / 2.).max(pad))
-            } else {
-                (l / 2., l / 2.)
-            }
-        }
-        Some(_) => (o - EDITOR_MIN - pad, pad),
-    };
-    PageLayout { ml, mr, content: o - ml - mr, cat: CatMode::Pinned(ml - left_pad) }
+fn fits_pinned(pane: f32, max: Option<f32>, outline: f32, pad: f32) -> bool {
+    max.is_none_or(|limit| limit >= EDITOR_MIN)
+        && pane >= outline + pad.max(HANDLE_GUTTER) + EDITOR_MIN + pad
+}
+
+fn page_layout_with_padding(pane: f32, max: Option<f32>, has_cat: bool, pinned: bool, pad: f32, outline: f32) -> PageLayout {
+    let cat = if !has_cat { CatMode::None }
+        else if !pinned { CatMode::Unpinned }
+        else if fits_pinned(pane, max, outline, pad) { CatMode::Pinned(outline) }
+        else { CatMode::Forced };
+    let reserved = match cat { CatMode::Pinned(w) => w, _ => 0. };
+    let margin = max.map_or(pad, |w| ((pane - w) / 2.).max(pad));
+    let ml = margin.max(reserved + pad.max(HANDLE_GUTTER));
+    let mr = if reserved > 0. { (pane - ml - max.unwrap_or(pane)).max(pad) } else { margin };
+    PageLayout { ml, mr, content: pane - ml - mr, cat }
 }
 
 /// Centre the document inside the area beside a docked outline. Floating
@@ -224,6 +208,12 @@ impl Editor {
         }
     }
 
+    pub(crate) fn open_with_catalogue(&mut self, pinned: bool) {
+        self.cat_pinned = pinned;
+        // A saved pin resumes in a wide pane. In a narrow pane the reader opens the overlay explicitly.
+        self.cat_pin_dismissed = pinned;
+    }
+
     #[cfg(feature = "cloudkit-sync")]
     pub(crate) fn restore_catalogue(&mut self, pinned: bool) {
         self.cat_pinned = pinned;
@@ -275,11 +265,11 @@ impl Editor {
     }
 
     /// Recomputes the outline and the page margins for this frame.
-    pub(super) fn update_catalogue(&mut self) {
+    pub(super) fn update_catalogue(&mut self, window: &Window) {
         if self.cat_generation != Some(self.core.generation) {
             self.cat_generation = Some(self.core.generation);
             self.cat_entries = Rc::new(entries(&self.core.doc));
-            self.cat_measured_width = None;
+            self.cat_measured_width = [None; 2];
         }
         let o = f32::from(self.pane_size().width);
         let shown = !self.cat_entries.is_empty();
@@ -288,9 +278,10 @@ impl Editor {
             self.layout = PageLayout { ml: edge, mr: edge, content: (o - 2. * edge).max(1.), cat: self.compact_outline_mode(shown) };
             return;
         }
+        let max = self.column_max();
+        let outline = if shown && self.cat_pinned { self.catalogue_natural_width(true, window) } else { RESPONSE_MIN };
         #[cfg(target_os = "ios")]
         {
-            let max = self.column_max();
             if compact_catalogue(o) {
                 let cat = self.compact_outline_mode(shown);
                 if o < 700. || unsafe { crate::ipad::fei_ios_is_phone() } {
@@ -301,11 +292,11 @@ impl Editor {
                 }
                 return;
             }
-            let cat = page_layout_with_padding(o, max, shown, self.cat_pinned, padding()).cat;
+            let cat = page_layout_with_padding(o, max, shown, self.cat_pinned, padding(), outline).cat;
             self.layout = mobile_page_layout(o, max, padding(), cat);
         }
         #[cfg(not(target_os = "ios"))]
-        { self.layout = page_layout_with_padding(o, self.column_max(), shown, self.cat_pinned, padding()); }
+        { self.layout = page_layout_with_padding(o, max, shown, self.cat_pinned, padding(), outline); }
         if self.layout.cat == CatMode::Forced && self.cat_pin_dismissed {
             self.layout.cat = CatMode::Unpinned;
         } else if self.layout.cat != CatMode::Forced {
@@ -425,11 +416,11 @@ impl Editor {
         let open = mode != CatMode::Unpinned;
         let pinned = matches!(mode, CatMode::Pinned(_));
         let float_first = crate::FEI_NOTES;
-        #[cfg(not(target_os = "ios"))]
-        let can_pin = width >= RESPONSE_MIN + left_padding() + EDITOR_MIN + padding();
+        let mut can_pin = float_first && !crate::ui::web_compact()
+            && fits_pinned(width, self.column_max(), RESPONSE_MIN, padding());
         #[cfg(target_os = "ios")]
-        let can_pin = !compact_catalogue(width);
-        let can_pin = can_pin && float_first && !crate::ui::web_compact();
+        { can_pin &= !compact_catalogue(width); }
+        if can_pin { can_pin = fits_pinned(width, self.column_max(), self.catalogue_natural_width(true, window), padding()); }
         // Keep the hit box inside the pane even when the glyph is centred in a narrow margin.
         let closed_margin = if pinned && mobile {
             mobile_page_layout(width, self.column_max(), padding(), CatMode::Unpinned).ml
@@ -456,9 +447,9 @@ impl Editor {
                 else { ed.set_cat_pinned(true, cx); }
             }));
         let narrow_pane = width < 600.;
-        let inset = if narrow_pane && mobile { self.layout.mr } else { 12. };
+        let inset = if pinned { 0. } else if narrow_pane && mobile { self.layout.mr } else { 12. };
         let list_w = match mode {
-            CatMode::Pinned(u) => Some((u.min(RESPONSE_MAX) - inset).max(hit)),
+            CatMode::Pinned(w) => Some(w),
             CatMode::Forced => {
                 let available = if narrow_pane { self.layout.content / 2. } else { width - 2. * inset };
                 Some(self.catalogue_natural_width(can_pin, window).min(available.max(hit)))
@@ -518,8 +509,8 @@ impl Editor {
     // The cached natural width is independent of the viewport and of folded sections.
     fn catalogue_natural_width(&mut self, can_pin: bool, window: &Window) -> f32 {
         let family = theme::ui_family();
-        if let Some((cached_family, cached_pin, width)) = self.cat_measured_width
-            && (family, can_pin) == (cached_family, cached_pin) { return width; }
+        if let Some((cached_family, width)) = self.cat_measured_width[usize::from(can_pin)]
+            && family == cached_family { return width; }
         let mut width = RESPONSE_MIN;
         for (index, entry) in self.cat_entries.iter().enumerate() {
             let parent = entry.id != TITLE && self.cat_entries.get(index + 1).is_some_and(|next| next.level > entry.level);
@@ -530,7 +521,7 @@ impl Editor {
             width = width.max(f32::from(label).ceil() + 2. * ROW_INSET + indent + control).min(UNFOLD);
             if width == UNFOLD { break; }
         }
-        self.cat_measured_width = Some((family, can_pin, width));
+        self.cat_measured_width[usize::from(can_pin)] = Some((family, width));
         width
     }
 
@@ -689,7 +680,7 @@ mod tests {
             for width in [480., 820., 1280., 2600.] {
                 for max in [None, Some(820.), Some(1200.)] {
                     for (has_cat, pinned) in [(false, false), (true, false), (true, true)] {
-                        let l = page_layout_with_padding(width, max, has_cat, pinned, pad);
+                        let l = page_layout_with_padding(width, max, has_cat, pinned, pad, RESPONSE_MIN);
                         assert!(l.ml >= HANDLE_GUTTER && l.mr >= pad && l.content > 0., "{l:?}");
                         assert!((l.ml + l.content + l.mr - width).abs() < 0.01);
                         assert!(max.is_none_or(|w| l.content <= w + 0.01), "{l:?}");
@@ -700,7 +691,19 @@ mod tests {
                 }
             }
         }
-        let feishu = page_layout_with_padding(1280., Some(820.), true, true, 66.);
-        assert_eq!((feishu.ml, feishu.mr, feishu.content), (348.25, 111.75, 820.));
+    }
+
+    #[test]
+    fn pinned_outline_uses_measured_width_and_keeps_room_for_text() {
+        for outline in [144., 146., 202., super::UNFOLD] {
+            let threshold = outline + 66. + super::EDITOR_MIN + 28.;
+            let layout = |pane| page_layout_with_padding(pane, Some(820.), true, true, 28., outline);
+            assert_eq!(layout(threshold - 1.).cat, CatMode::Forced);
+            let at = layout(threshold);
+            assert_eq!((at.cat, at.content), (CatMode::Pinned(outline), super::EDITOR_MIN));
+            assert_eq!(at.ml - 66., outline);
+            let wide = layout(1800.);
+            assert_eq!((wide.ml, wide.mr, wide.content), (490., 490., 820.));
+        }
     }
 }

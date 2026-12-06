@@ -2684,12 +2684,14 @@ impl Workspace {
                 |w, i, cx| w.set_pref(|p| p.title_size = ["", "small", "hidden"][i].into(), cx), cx)
         }).into_any_element());
         }
-        document.push(row(tr("文档大纲", "Outline"), desc(tr("在正文旁显示标题目录。", "Shows the headings beside the text.")), {
-            let p = prefs();
-            let sel = if p.hide_outline { 2 } else { usize::from(p.outline_right) };
-            segmented("pref-outline", &[tr("左侧", "Left"), tr("右侧", "Right"), tr("关闭", "Off")], sel,
-                |w, i, cx| w.set_pref(|p| { p.hide_outline = i == 2; if i < 2 { p.outline_right = i == 1 } }, cx), cx)
-        }).into_any_element());
+        if !crate::FEI_NOTES {
+            document.push(row(tr("文档大纲", "Outline"), desc(tr("在正文旁显示标题目录。", "Shows the headings beside the text.")), {
+                let p = prefs();
+                let sel = if p.hide_outline { 2 } else { usize::from(p.outline_right) };
+                segmented("pref-outline", &[tr("左侧", "Left"), tr("右侧", "Right"), tr("关闭", "Off")], sel,
+                    |w, i, cx| w.set_pref(|p| { p.hide_outline = i == 2; if i < 2 { p.outline_right = i == 1 } }, cx), cx)
+            }).into_any_element());
+        }
         document.extend([theme_row, sample]);
         document.extend(css);
         div().w_full().flex().flex_col().gap(px(crate::design::geo().section_gap))

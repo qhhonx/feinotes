@@ -998,6 +998,7 @@ final class InlineParagraphUITests: XCTestCase {
         wait("Wide single column") { self.button("fei.ipad.focus").isHittable && self.list.isHittable == false }
         try tapOutline()
         wait("Wide opens floating") { self.m3["outlineMode"] as? String == "Forced" }
+        let floatingRect = try XCTUnwrap(m3["outlineRect"] as? [CGFloat])
         capture("wide-floating")
         func pin() throws {
             let rect = try XCTUnwrap(m3["outlineRect"] as? [CGFloat])
@@ -1006,6 +1007,8 @@ final class InlineParagraphUITests: XCTestCase {
         }
         try pin()
         wait("Pin reserves space beside the text") { (self.m3["outlineMode"] as? String ?? "").hasPrefix("Pinned") }
+        let pinnedRect = try XCTUnwrap(m3["outlineRect"] as? [CGFloat])
+        XCTAssertEqual(pinnedRect[2], floatingRect[2], accuracy: 0.5)
         try tapOutline(row: 1)
         XCTAssertTrue((m3["outlineMode"] as? String ?? "").hasPrefix("Pinned"))
         capture("wide-pinned")

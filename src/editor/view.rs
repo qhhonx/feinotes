@@ -374,7 +374,7 @@ pub struct Editor {
     pub(super) cat_pin_dismissed: bool,
     /// Child pages of the open document (kept current by the workspace).
     pub sub_pages: Vec<SubPage>,
-    pub(super) cat_measured_width: Option<(&'static str, bool, f32)>,
+    pub(super) cat_measured_width: [Option<(&'static str, f32)>; 2],
     pub(super) cat_entries: Rc<Vec<super::catalogue::CatEntry>>,
     /// The `core.generation` `cat_entries` was built from.
     pub(super) cat_generation: Option<u64>,
@@ -792,7 +792,7 @@ impl Editor {
             cat_pin_dismissed: false,
             sub_pages: vec![],
             cat_entries: Rc::default(),
-            cat_measured_width: None,
+            cat_measured_width: [None; 2],
             cat_generation: None,
             cat_width: (None, 0.),
             cat_collapsed: Default::default(),

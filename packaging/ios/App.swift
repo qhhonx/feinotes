@@ -364,7 +364,26 @@ final class EditorHost: FeiRouteController {
     private var frameConstraints: [NSLayoutConstraint] = []
     private let editorToolbar = FeiEditorToolbar()
     #if FEI_MOBILE_QA
-    private let liveQAProbe = UIView(frame:CGRect(x:0,y:0,width:1,height:1))
+    // GPUI can repaint the outline without changing the native toolbar. Ask for the
+    // latest painted geometry after an accessibility read, outside UIKit's snapshot.
+    private final class LiveEditorProbe: UIView {
+        private var refreshQueued = false
+        override var accessibilityValue: String? {
+            get {
+                if !refreshQueued {
+                    refreshQueued = true
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        fei_ios_refresh_workspace_browser()
+                        self.refreshQueued = false
+                    }
+                }
+                return super.accessibilityValue
+            }
+            set { super.accessibilityValue = newValue }
+        }
+    }
+    private let liveQAProbe = LiveEditorProbe(frame:CGRect(x:0,y:0,width:1,height:1))
     #endif
     private final class EditingBarContainer: UIView {
         weak var bar: FeiEditorToolbar?
