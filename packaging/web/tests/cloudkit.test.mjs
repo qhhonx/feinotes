@@ -832,6 +832,27 @@ console.log('PASS: owner discovery reads only confirmed private shares and drops
 const inviteGuid='0feinotes-synthetic';
 const inviteLink='https://feinotes.app/share/?c='+inviteGuid;
 assert.deepEqual(parseInvitation(inviteLink),{guid:inviteGuid,region:'china'});
+
+test('the short invitation and legacy paths preserve the same Apple URL in Web and App', async()=>{
+  const {invitation,invitationFromFragment,invitationWebURL,cloudInvitationURL}=await import('../../../website/w/invitation-link.mjs');
+  const apple='https://www.icloud.com.cn/share/'+inviteGuid+'?source=icloud#Topic';
+  const short=invitationWebURL(apple);
+  const legacy=short.replace('/s/','/share/');
+  const query=new URL(short).search.slice(1);
+  assert.ok(short.startsWith('https://feinotes.app/s/?'));
+  for(const link of [short,legacy]){
+    const entry=invitation(link);
+    assert.equal(entry.browser,'/w/#'+query);
+    assert.equal(entry.app,'feinotes://share/?'+query);
+    assert.equal(cloudInvitationURL(entry.app),apple);
+    assert.equal(invitationWebURL(link),short);
+    assert.deepEqual(parseInvitation(link),{guid:inviteGuid,region:'china'});
+  }
+  assert.equal(invitationFromFragment('#'+query),short);
+  assert.equal(invitationFromFragment('#object=not-an-invitation'),null);
+  assert.throws(()=>invitation(short+'&other=value'),/Invalid invitation/);
+});
+
 assert.deepEqual(parseInvitation('feinotes://share/?g='+inviteGuid),{guid:inviteGuid,region:'global'});
 assert.deepEqual(parseInvitation('https://www.icloud.com.cn/share/'+inviteGuid+'#Title'),{guid:inviteGuid,region:'china'});
 for(const value of ['https://feinotes.app/share/?c=test&g=other','https://www.icloud.com@other.example/share/test',

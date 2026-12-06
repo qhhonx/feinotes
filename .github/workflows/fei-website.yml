@@ -91,6 +91,10 @@ jobs:
           tar --dereference --hard-dereference --directory "$SITE_PATH" \
             --exclude=.git --exclude=.github -cf "$RUNNER_TEMP/feinotes-pages.tar" .
           tar -tf "$RUNNER_TEMP/feinotes-pages.tar" | grep -Fx './.well-known/apple-app-site-association'
+          if [[ "$GITHUB_REF_NAME" == "product/quiet-sync" ]]; then
+            tar -tf "$RUNNER_TEMP/feinotes-pages.tar" | grep -Fx './o/index.html'
+            tar -xOf "$RUNNER_TEMP/feinotes-pages.tar" ./s/index.html | cmp - "$SITE_PATH/share/index.html"
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: github-pages

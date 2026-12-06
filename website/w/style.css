@@ -7,6 +7,38 @@
 html, body { width: 100%; height: 100%; overflow: hidden; }
 body { margin: 0; }
 canvas { outline: none; }
+#open-app-banner:not([hidden]) {
+  display: flex; align-items: center; gap: 8px; grid-area: 1 / 1;
+  padding: 4px clamp(8px, 3vw, 24px);
+  border-bottom: 1px solid light-dark(#e5e5e8, #3a3a3e);
+  background: light-dark(#f8f8f9, #262629); color: light-dark(#1f2225, #f2f2f3);
+}
+#open-app-banner img { flex: none; border-radius: 6px; }
+#open-app-brand { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#open-app-action,
+#open-app-dismiss {
+  font: inherit; display: inline-flex; align-items: center; justify-content: center;
+  box-sizing: border-box; border: 0; border-radius: 8px; min-height: 36px;
+  cursor: pointer; white-space: nowrap;
+}
+#open-app-action {
+  padding-inline: 12px; color: var(--interface-accent-foreground, #fff);
+  background: var(--interface-accent, #306af2); font-weight: 600; text-decoration: none;
+}
+#open-app-action:hover { filter: brightness(.92); }
+#open-app-dismiss { width: 36px; color: inherit; background: transparent; font-size: 22px; line-height: 1; }
+#open-app-dismiss:hover { background: light-dark(#ededf0, #37373b); }
+#open-app-banner :focus-visible { outline: 2px solid light-dark(#306af2, #80a3e8); outline-offset: 2px; }
+@media (pointer: coarse) {
+  #open-app-action, #open-app-dismiss { min-height: 44px; }
+  #open-app-dismiss { width: 44px; }
+}
+body.open-app-banner-visible { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+body.open-app-banner-visible > canvas,
+body.open-app-banner-visible > #loading,
+body.open-app-banner-visible > #startup-home:not([hidden]) { grid-area: 2 / 1; min-height: 0; }
+body.open-app-banner-visible > #loading,
+body.open-app-banner-visible > #startup-home:not([hidden]) { position: relative; inset: auto; }
 @media (pointer: coarse) {
   html, body { overscroll-behavior-x: none; }
   canvas { touch-action: none; }

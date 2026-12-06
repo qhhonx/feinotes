@@ -1,13 +1,13 @@
 # Fei Notes invitation links
 
-Copied invitations use `https://feinotes.app/share/?v=2&u=<encoded>`. The
+Copied invitations use `https://feinotes.app/s/?v=2&u=<encoded>`. The
 payload is the full Apple HTTPS share address encoded as unpadded Base64URL.
 This preserves the region, parameters and fragment in CloudKit's original
 address. The static page relays the same envelope to the app. Raw Apple
-invitation URLs can also be pasted into the app. Older Fei Notes links use
-`?g=<id>` for global iCloud or `?c=<id>` for iCloud China. Both the website and
-the app accept these links. The website passes the original format to the app;
-new invitations copied from the app use v2.
+invitation URLs can also be pasted into the app. Existing `/share/` invitations
+keep working with both v2 and the older `?g=<id>` for global iCloud and
+`?c=<id>` for iCloud China. The landing page carries the original payload to
+the selected destination.
 
 Both `src/sharing/links.rs` and `website/share/links.mjs` validate the envelope
 and accept only supported iCloud HTTPS share addresses. The envelope grants
@@ -21,12 +21,10 @@ the same bounded invitation queue,
 reuse the current window and show a confirmation. Opening a link never accepts
 an invitation automatically. Busy requests retain their queued URL.
 
-The landing page reuses the home page background, typography and download
-button together, without the document card, outline or long help sections. A valid page
-tries to open the app once, then retains a manual button and Get Fei Notes / Copy
-Link options. A hidden page does not attempt to open the app. Returning from the
-app does not trigger another attempt. Browsers may require user activation or
-confirmation; the website cannot guarantee automatic launch.
+The landing page offers an explicit choice between the existing
+`feinotes://share/` app URL and the Web workspace. The Web workspace can return
+the visitor to the same invitation in the app when Apple requires it.
+An older installed app can use the same custom-scheme URL from the landing page.
 
 No document content or remote destination is fetched by this page. It has no
 analytics, advertising or external script. The encoded invitation in the requested URL
@@ -36,33 +34,27 @@ specified in HTML rather than a hosting-specific headers configuration.
 ## GitHub Pages
 
 `website/` is the source for the existing `.github/workflows/fei-website.yml`
-publication workflow. The `/share/` directory has a real `index.html`, so every
-invitation receives the same static page with HTTP 200; no dynamic path rewrite
-or custom 404 handling is required. Preserve the custom domain `feinotes.app`,
-HTTPS enforcement and the existing email DNS records during the hosting change.
+publication workflow. `/s/` and `/share/` serve the same static page. Pages
+dereferences the short entry's symlink when it builds the artifact. Neither
+route needs dynamic rewrites. Preserve the custom domain, HTTPS, and the
+existing email DNS records.
 
-`website/.well-known/apple-app-site-association` lists the Mac App ID and
-`/share/*`. Preserve `.nojekyll` and include the dot-directory in the Pages
-artifact. GitHub Pages controls response content types; validate the deployed
-extensionless file and Apple's association service before claiming Universal
-Link acceptance. A fallback button/one-shot browser attempt is separate from
-OS-verified Universal Links. The signed Mac app includes
-`com.apple.developer.associated-domains = ["applinks:feinotes.app"]`; its profile
-must authorize this entitlement.
-
-Changing App ID capabilities invalidates old profiles for future builds.
-Regenerate affected development and distribution profiles before the next
-release. Never put credentials in Git. Do not publish a TestFlight beta as part
-of this website change.
-
-The current collaboration client is macOS. iOS must deliver user activities and
-custom URLs to the invitation handler before it is advertised as supported.
-Web editing is not released. A future web client can use the Apple invitation address without changing the CloudKit access model.
+The association file keeps `/share/*` for invitations. An object link uses
+`/o/?id=…`, with a candidate association restricted to the 44-character ID.
+When a browser loads the page, it redirects to `/w/#object=…`. The browser
+workspace and the short invitation landing page stay out of the association.
+In browsers that show the Open in App banner, an open iCloud document or
+folder hands the same object ID to the installed app using
+`feinotes://o/?id=…`. The workspace address stays at `/w/`. On the home
+page, the banner only launches the app. The app checks the current
+iCloud account and access through the same object-link resolver.
+Check the signed Mac and mobile entitlements and Apple's CDN. Before enabling
+a new associated path, verify that an older signed app can handle the route or
+that the affected builds are no longer supported.
 
 ## Verification
 
-Run `node tools/test-share-links.mjs` for both invitation formats, payload fidelity, invalid URLs, automatic
-opening once, blocked-launch fallback, bilingual status and copy behavior. The
+Run `node tools/test-share-links.mjs` for the two paths, payload fidelity, invalid URLs, the bilingual destination choice, and copy behavior. The
 offline `tools/harness/sharing_ui.py` additionally verifies that personal sidebar
 order and expanded children survive shared navigation, shared titles update
 before saving, shared drag order persists without touching personal metadata, and

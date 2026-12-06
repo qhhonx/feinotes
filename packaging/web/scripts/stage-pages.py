@@ -62,7 +62,7 @@ manifest = re.search(r"^const SHELL=(.+);$", script, re.M)
 assert manifest, "existing Pages worker requires a shell manifest"
 paths = [path for path, _ in json.loads(manifest[1]) if not path.startswith(("./wasm/snippets/", "./covers/"))]
 for name in ("./apple-upload-ticket.js", "./release-access.js", "./wasm/feinotes_bg.wasm.br",
-             "./startup-home.js", "./brotli-stream.js", "./vendor/brotli-dec-wasm/brotli_dec_wasm.js",
+             "./startup-home.js", "./open-app-banner.js", "./brotli-stream.js", "./vendor/brotli-dec-wasm/brotli_dec_wasm.js",
              "./vendor/brotli-dec-wasm/brotli_dec_wasm_bg.wasm",
              "./vendor/brotli-dec-wasm/LICENSE-MIT", "./vendor/brotli-dec-wasm/LICENSE-Apache"):
     if name not in paths:

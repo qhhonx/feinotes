@@ -934,6 +934,7 @@ pub fn start(raw: &str, writable: bool, preferences: Option<String>, invitation_
         }
         crate::app::bind_keys(cx);
         crate::init_app(cx);
+        crate::cloud::init(cx);
         crate::shortcuts::init(cx);
         cx.intercept_keystrokes(|event, window, cx| {
             if event.keystroke.key != "escape" { return; }

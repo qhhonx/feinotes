@@ -11,6 +11,14 @@
   <link rel="preload" href="./wasm/feinotes_bg.wasm.br" as="fetch" crossorigin>
 </head>
 <body>
+  <aside id="open-app-banner" aria-label="在飞记 App 中打开" hidden>
+    <img src="./fei-notes.png" width="28" height="28" alt="">
+    <strong id="open-app-brand">飞记</strong>
+    <a id="open-app-action" href="feinotes://">在 App 中打开</a>
+    <button id="open-app-dismiss" type="button" aria-label="关闭打开 App 提示">
+      <span aria-hidden="true">×</span>
+    </button>
+  </aside>
   <div id="message" role="alert"></div>
   <div id="loading" role="status">
     <img src="./fei-notes.png" width="48" height="48" alt="">
@@ -244,6 +252,7 @@
       </div>
     </form>
   </dialog>
+  <script type="module" src="./open-app-banner.js"></script>
   <script type="module" src="./main.js"></script>
 </body>
 </html>

@@ -4,6 +4,7 @@ import {loadWorkspaceEngine} from './workspace-engine.js';
 import {openDatabase,readLibrary,writeLibrary,readStartupCatalogue,writeStartupCatalogue,writeLibrarySnapshot,
   saveRestoredLibrary,listRestoredLibraries,bytesB64} from './storage.js';
 import {showStartupHome} from './startup-home.js';
+import {onOpenAppClick,openAppBannerVisible,setOpenAppLanguage,setOpenAppLink} from './open-app-banner.js';
 import {loadCloudKit,createPrivateTransport,isDevelopmentLibrary,isExpiredSession,isProductionLibrary,isSharePermissionError,isSharedWebDenied,parseInvitation,readProductionPilotGrant} from './cloudkit.js';
 import {AppleSignIn} from './cloud-auth.js';
 import {createCloudSessionVault,sessionScope} from './cloud-session.js';
@@ -113,6 +114,7 @@ const cloudLabels={
 };
 let saveStatusText='正在打开文档库…',saveStatusPhase='saving',connectionText='';
 let reconnectingCloud=false;
+let cloudRestoreTask;
 let restoringAtStartup=false;
 let ready=false,db,config,transport,authorization,setupPromise,account=null,epoch=0,serial=Promise.resolve(),timer,syncing=false,dirty=false;
 const workspaceStarted=Promise.withResolvers();
@@ -369,8 +371,13 @@ function hasUnsavedChanges(){return ready&&writer&&(dirty||wasm.has_pending_docu
 function updateConnectionState(){
   if(ready)queueMicrotask(()=>{
     const time=lastSuccessfulSync?new Date(lastSuccessfulSync).toLocaleString(document.documentElement.lang):'';
-    wasm.set_cloud_state(!!transport,!!account,navigator.onLine,$('cloud-status').textContent,canLeaveShare(),time,syncing,cloudSyncPhase,cloudReadOnly);
+    const cloudExpected=!(demo||restoredWorkspace||browserWorkspace)&&(!!account||reconnectingCloud);
+    const connection=cloudExpected&&!navigator.onLine?'offline':!transport&&cloudRestoreTask?'restoring':
+      cloudExpected&&!transport?'reconnect':'';
+    wasm.set_cloud_state(!!transport,!!account,navigator.onLine,$('cloud-status').textContent,
+      canLeaveShare(),time,syncing,cloudSyncPhase,cloudReadOnly,connection);
     updateShareCreation();
+    refreshOpenAppTarget();
   });
 }
 function setCloudSyncPhase(phase){
@@ -678,6 +685,21 @@ function applyPersonalBody(edits,current){
   });
 }
 
+let personalAssetRequest=0;
+async function readPersonalBodyAssets(cloud,note,current,received,paths){
+  if(!paths.size||!current())return;
+  const request=++personalAssetRequest;
+  wasm.set_personal_asset_loading(request,note,[...paths]);
+  try{
+    const edits=await cloud.readDocumentScope(assetScope,current,received,paths);
+    await applyPersonalBody(edits,current);
+  }catch(error){
+    if(current())throw error;
+  }finally{
+    wasm.set_personal_asset_loading(request,note);
+  }
+}
+
 async function requestCloudAttachment({path,name,route,download}){
   if(!cloudReadOnly||!path?.startsWith('assets/'))return;
   const english=document.documentElement.lang.startsWith('en');
@@ -706,8 +728,7 @@ async function requestCloudAttachment({path,name,route,download}){
       try{await task;}finally{if(sharedTask===task)sharedTask=null;}
     }else{
       const {received}=JSON.parse(wasm.export_state());
-      const edits=await cloud.readDocumentScope(assetScope,current,received,paths);
-      await applyPersonalBody(edits,current);
+      await readPersonalBodyAssets(cloud,note,current,received,paths);
     }
     if(current()&&!wasm.finish_cloud_attachment(path,name,route??undefined,download))message(failure,'error');
   }catch(error){
@@ -773,10 +794,7 @@ async function loadDocumentBody(target,action){
       const readingAssets=()=>!rename&&current()&&(exportBody||inView());
       if(readingAssets()){
         const paths=new Set(JSON.parse(wasm.missing_body_asset_paths(target.id)));
-        if(paths.size){
-          const assets=await cloud.readDocumentScope(assetScope,readingAssets,stored.received,paths);
-          await applyPersonalBody(assets,readingAssets);
-        }
+        await readPersonalBodyAssets(cloud,target.id,readingAssets,stored.received,paths);
       }
     }
     if(exportBody&&current()){
@@ -864,9 +882,7 @@ async function refreshPrivateBodyAssets(cloud,active){
   const paths=note&&sameDocument()?new Set(JSON.parse(wasm.missing_body_asset_paths(note))):null;
   if(paths?.size){
     const {received}=JSON.parse(wasm.export_state());
-    const edits=await cloud.readDocumentScope(assetScope,sameDocument,received,paths)
-      .catch(error=>{if(sameDocument())throw error;return [];});
-    await applyPersonalBody(edits,sameDocument);
+    await readPersonalBodyAssets(cloud,note,sameDocument,received,paths);
   }
 }
 async function pullPrivateChanges(cloud,active){
@@ -1263,6 +1279,7 @@ async function openPendingObject(){
     if(!current())return;
     if(opened){
       pendingObject=null;
+      if(location.hash===objectFragment?.[0])history.replaceState(history.state,'',location.pathname+location.search);
       $('object-link').close();
       void refreshShared({validateOnly:true});
     }else if(waitingForOwnedDirectory){
@@ -1297,11 +1314,43 @@ async function resolveObjectLink({object,scope}){
   if(!owner||!cloud)throw new Error('iCloud unavailable');
   const range=await (scope?sharedScope(scope):personalScope(owner,config.zoneName));
   if(transport!==cloud||account!==owner)throw new Error('Account changed');
-  const url=new URL(encodeObjectLink(scope?2:1,range,object));
-  const id=url.searchParams.get('id');
-  if(!decodeObjectId(id))throw new Error('Invalid object link');
-  return new URL('./#object='+id,location.href).href;
+  return encodeObjectLink(scope?2:1,range,object);
 }
+let openAppTarget;
+function refreshOpenAppTarget(){
+  if(!ready||!openAppBannerVisible())return;
+  const raw=wasm.active_app_target();
+  if(raw==null){
+    openAppTarget=undefined;
+    setOpenAppLink();
+    return;
+  }
+  const owner=account,cloud=transport;
+  if(openAppTarget?.raw===raw&&openAppTarget.owner===owner&&openAppTarget.cloud===cloud)return openAppTarget;
+  const target={raw,owner,cloud,href:null,pending:!!(raw&&owner&&cloud)};
+  openAppTarget=target;
+  setOpenAppLink(null);
+  if(target.pending)resolveObjectLink(JSON.parse(raw)).then(link=>{
+    if(openAppTarget!==target)return;
+    target.href='feinotes://o/'+new URL(link).search;
+    setOpenAppLink(target.href);
+  }).catch(()=>{}).finally(()=>{target.pending=false;});
+  return target;
+}
+onOpenAppClick(event=>{
+  // Prepare the URL ahead of time. The browser can then hand it to the app
+  // during the same user gesture. Recheck the actual workspace before using it.
+  const target=refreshOpenAppTarget();
+  if(!target||target.href)return;
+  event.preventDefault();
+  const english=document.documentElement.lang==='en';
+  const text=target.pending
+    ? (english?'Preparing the link. Try again in a moment.':'正在准备链接，请稍后重试。')
+    : target.owner
+      ? (english?'This item is unavailable in the app. Check your iCloud connection and access.':'暂时无法在 App 中打开，请检查 iCloud 连接和访问权限。')
+      : (english?'Open an iCloud item to continue in the app.':'只有 iCloud 中的文档或文件夹可以在 App 中继续打开。');
+  message(text,'error');
+});
 function copyObjectLink(target){
   if(!account||!transport||!navigator.clipboard){message('暂时无法复制链接，请登录 iCloud 后重试。','error');return;}
   const text=resolveObjectLink(target).then(link=>new Blob([link],{type:'text/plain'}));
@@ -1312,8 +1361,10 @@ function openObjectTab(target){
   const tab=window.open('about:blank','_blank');
   if(!tab){message(cloudText('浏览器未打开新标签页。'),'error');return;}
   tab.opener=null;
-  resolveObjectLink(target).then(link=>tab.location.replace(link))
-    .catch(()=>{tab.close();message(cloudText('暂时无法打开此文档，请重试。'),'error');});
+  resolveObjectLink(target).then(link=>{
+    const id=new URL(link).searchParams.get('id');
+    tab.location.replace(new URL('./#object='+id,location.href));
+  }).catch(()=>{tab.close();message(cloudText('暂时无法打开此文档，请重试。'),'error');});
 }
 function invalidateInvitation(){
   invitationRevision++;
@@ -2370,6 +2421,7 @@ function updateTabTitle(){
   document.title=title?title+' · '+app:app+' · Beta';
 }
 function applyLanguage(language){
+  setOpenAppLanguage(language);
   const lang=language==='zh'?'zh-CN':language;
   if(document.documentElement.lang===lang)return;
   document.documentElement.lang=lang;
@@ -2416,6 +2468,7 @@ window.addEventListener('popstate',event=>{
 });
 window.addEventListener('feinotes',({detail:{type,data}})=>{
   if(type==='library-location'){recordLibraryLocation(data);return;}
+  if(type==='open-app-context'){queueMicrotask(refreshOpenAppTarget);return;}
   if(type==='ready'){
     ready=true;applyLanguage(data);
     drawMessage();
@@ -2596,8 +2649,14 @@ switchLocalConfirm.onclick=async()=>{
 $('sync').onclick=syncNow;
 $('download-recovery').onclick=()=>download('飞记恢复副本.xml',$('recovery-content').value,'application/xml;charset=utf-8');
 function restoreCloud(){
-  if(!transport&&navigator.onLine&&sessionVault?.read())
-    return setupCloud({restoreOnly:true}).catch(e=>showConnection(e?.userMessage||'暂时无法恢复 iCloud 会话。'));
+  if(cloudRestoreTask)return cloudRestoreTask;
+  if(transport||!navigator.onLine||!sessionVault?.read())return;
+  reconnectingCloud=true;
+  cloudRestoreTask=setupCloud({restoreOnly:true})
+    .catch(e=>showConnection(e?.userMessage||'暂时无法恢复 iCloud 会话。'))
+    .finally(()=>{cloudRestoreTask=undefined;updateConnectionState();});
+  updateConnectionState();
+  return cloudRestoreTask;
 }
 window.addEventListener('storage',event=>{
   if(sessionVault&&cloudSessionId&&(event.key===cloudSessionKey||event.key===null)&&

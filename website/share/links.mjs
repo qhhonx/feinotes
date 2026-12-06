@@ -1,1 +1,1 @@
-export { invitation } from '../w/invitation-link.mjs?v=1';
+export { invitation } from '../w/invitation-link.mjs?v=2';

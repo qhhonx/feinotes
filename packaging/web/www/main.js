@@ -1,4 +1,5 @@
 import init,* as wasm from './wasm/feinotes.js';
+import {invitationFromFragment} from './invitation-link.mjs';
 import {openDatabase,readLibrary,writeLibrary,saveRestoredLibrary,listRestoredLibraries,bytesB64} from './storage.js';
 import {loadCloudKit,createPrivateTransport,isExpiredSession,parseInvitation} from './cloudkit.js';
 import {AppleSignIn} from './cloud-auth.js';
@@ -116,9 +117,8 @@ const invitationPreview = parameters.get('invite-preview')!=='0';
 const localPreview=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
 const canAcceptInvitation=demo||(!cloudReadOnly&&localPreview&&parameters.get('invite-preview')==='1');
 const openInvitationInApp='请先在飞记 App 接受邀请，加入后可回到网页版打开共享。';
-const shareFragment=/^#[cg]=[A-Za-z0-9_-]{1,256}$/;
-let incomingInvitation=!demo&&!restoredWorkspace&&invitationPreview&&shareFragment.test(location.hash)
-  ?'https://feinotes.app/share/?'+location.hash.slice(1):null;
+let incomingInvitation=!demo&&!restoredWorkspace&&invitationPreview
+  ?invitationFromFragment(location.hash):null;
 let inspectedInvitation,invitationBusy=false,invitationRevision=0,checkInvitationAfterSignIn=false;
 const objectFragment=/^#object=([A-Za-z0-9_-]{44})$/.exec(location.hash);
 let pendingObject=!demo&&!restoredWorkspace&&objectFragment?decodeObjectId(objectFragment[1]):null;
@@ -270,10 +270,15 @@ async function persist(){
 function markUnsaved(){saveRevision++;dirty=true;status('正在保存…','saving');}
 function scheduleSave(){markUnsaved();clearTimeout(timer);timer=setTimeout(()=>run(async()=>{if(await persist()&&account)void sync({afterCurrent:true});}),400);}
 function hasUnsavedChanges(){return ready&&writer&&(dirty||wasm.has_pending_document_save());}
+let reconnectingCloud=false,cloudRestoreTask;
 function updateConnectionState(){
   if(ready)queueMicrotask(()=>{
     const time=lastSuccessfulSync?new Date(lastSuccessfulSync).toLocaleString(document.documentElement.lang):'';
-    wasm.set_cloud_state(!!transport,!!account,navigator.onLine,$('cloud-status').textContent,canLeaveShare(),time,syncing,cloudSyncPhase,cloudReadOnly);
+    const cloudExpected=!(demo||restoredWorkspace)&&(!!account||reconnectingCloud);
+    const connection=cloudExpected&&!navigator.onLine?'offline':!transport&&cloudRestoreTask?'restoring':
+      cloudExpected&&!transport?'reconnect':'';
+    wasm.set_cloud_state(!!transport,!!account,navigator.onLine,$('cloud-status').textContent,
+      canLeaveShare(),time,syncing,cloudSyncPhase,cloudReadOnly,connection);
   });
 }
 function setCloudSyncPhase(phase){
@@ -360,6 +365,7 @@ async function changeAccount(nextAccount,cloud=null,firstPage=null){
       }
       await writeLibrary(db,lastLibraryKey,JSON.stringify({key,account}));
       transport=cloud;
+      if(cloud)reconnectingCloud=false;
       setAccountLabel(account?(cloudReadOnly?'iCloud 文档库 · 只读预览':'iCloud 文档库'):'此浏览器');
       showConnection(account?(cloudReadOnly?'已连接 iCloud，可查看文档。':'已登录 Apple 账号。'):'尚未登录 Apple 账号。');
       if(cloud)void refreshTrial();
@@ -369,6 +375,7 @@ async function changeAccount(nextAccount,cloud=null,firstPage=null){
   });
 }
 function requireSignIn(text,reconnect=true){
+  reconnectingCloud=reconnect&&(!!account||reconnectingCloud);
   authGeneration++;
   sessionVault?.clear(cloudSessionId);
   cloudSessionId=undefined;
@@ -587,6 +594,21 @@ function applyPersonalBody(edits,current){
   });
 }
 
+let personalAssetRequest=0;
+async function readPersonalBodyAssets(cloud,note,current,received,paths){
+  if(!paths.size||!current())return;
+  const request=++personalAssetRequest;
+  wasm.set_personal_asset_loading(request,note,[...paths]);
+  try{
+    const edits=await cloud.readDocumentScope(assetScope,current,received,paths);
+    await applyPersonalBody(edits,current);
+  }catch(error){
+    if(current())throw error;
+  }finally{
+    wasm.set_personal_asset_loading(request,note);
+  }
+}
+
 async function requestCloudAttachment({path,name,route,download}){
   if(!cloudReadOnly||!path?.startsWith('assets/'))return;
   const english=document.documentElement.lang.startsWith('en');
@@ -615,8 +637,7 @@ async function requestCloudAttachment({path,name,route,download}){
       try{await task;}finally{if(sharedTask===task)sharedTask=null;}
     }else{
       const {received}=JSON.parse(wasm.export_state());
-      const edits=await cloud.readDocumentScope(assetScope,current,received,paths);
-      await applyPersonalBody(edits,current);
+      await readPersonalBodyAssets(cloud,note,current,received,paths);
     }
     if(current()&&!wasm.finish_cloud_attachment(path,name,route??undefined,download))message(failure,'error');
   }catch(error){
@@ -678,10 +699,7 @@ async function loadDocumentBody(target,action){
       const readingAssets=()=>current()&&(exportBody||inView());
       if(readingAssets()){
         const paths=new Set(JSON.parse(wasm.missing_body_asset_paths(target.id)));
-        if(paths.size){
-          const assets=await cloud.readDocumentScope(assetScope,readingAssets,stored.received,paths);
-          await applyPersonalBody(assets,readingAssets);
-        }
+        await readPersonalBodyAssets(cloud,target.id,readingAssets,stored.received,paths);
       }
     }
     if(exportBody&&current()){
@@ -758,9 +776,7 @@ async function refreshPrivateBodyAssets(cloud,active){
   const paths=cloudReadOnly&&note&&sameDocument()?new Set(JSON.parse(wasm.missing_body_asset_paths(note))):null;
   if(paths?.size){
     const {received}=JSON.parse(wasm.export_state());
-    const edits=await cloud.readDocumentScope(assetScope,sameDocument,received,paths)
-      .catch(error=>{if(sameDocument())throw error;return [];});
-    await applyPersonalBody(edits,sameDocument);
+    await readPersonalBodyAssets(cloud,note,sameDocument,received,paths);
   }
 }
 async function pullPrivateChanges(cloud,active){
@@ -1241,7 +1257,7 @@ $('invitation').addEventListener('close',()=>{
   invalidateInvitation();
   $('invitation-link').value='';
   if(incomingInvitation){
-    if(shareFragment.test(location.hash))history.replaceState(history.state,'',location.pathname+location.search);
+    if(invitationFromFragment(location.hash))history.replaceState(history.state,'',location.pathname+location.search);
     incomingInvitation=null;
   }
   if(!demo&&transport&&!checkedAt)void refreshShared();
@@ -2065,8 +2081,14 @@ $('shared-check').onclick=async()=>{
 };
 $('download-recovery').onclick=()=>download('飞记恢复副本.xml',$('recovery-content').value,'application/xml;charset=utf-8');
 function restoreCloud(){
-  if(!transport&&navigator.onLine&&sessionVault?.read())
-    return setupCloud({restoreOnly:true}).catch(e=>showConnection(e?.userMessage||'暂时无法恢复 iCloud 会话。'));
+  if(cloudRestoreTask)return cloudRestoreTask;
+  if(transport||!navigator.onLine||!sessionVault?.read())return;
+  reconnectingCloud=true;
+  cloudRestoreTask=setupCloud({restoreOnly:true})
+    .catch(e=>showConnection(e?.userMessage||'暂时无法恢复 iCloud 会话。'))
+    .finally(()=>{cloudRestoreTask=undefined;updateConnectionState();});
+  updateConnectionState();
+  return cloudRestoreTask;
 }
 window.addEventListener('storage',event=>{
   if(sessionVault&&cloudSessionId&&(event.key===cloudSessionKey||event.key===null)&&
@@ -2125,6 +2147,7 @@ try{
     const last=demo?'':await readLibrary(db,lastLibraryKey);
     if(last){
       const previous=JSON.parse(last);
+      reconnectingCloud=!!previous.account;
       if(!cloudReadOnly||!previous.account){key=previous.key;account=previous.account;}
     }
   }
