@@ -964,6 +964,33 @@ final class InlineParagraphUITests: XCTestCase {
         capture("outline-jump")
     }
 
+    func testOutlineFoldKeepsWidthAndLocation() throws {
+        let fixtures = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: fixtures, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixtures) }
+        let xml = "<title>周末散步计划</title><h1>出发</h1><p>十点在石桥集合。带上水和雨伞，一路向河口走去。</p><h2>石桥集合</h2><p>出门前确认天气。</p><h1>午餐</h1><p>在码头附近休息。</p><h1>返程</h1><p>沿原路回到石桥。</p>"
+        try xml.write(to: fixtures.appendingPathComponent("outline.xml"), atomically: true, encoding: .utf8)
+        app.launchEnvironment["FEI_MOBILE_QA_FIXTURES"] = fixtures.path
+        try matchedOpen("周末散步计划", bundled: true, navigationOnly: true)
+        try tapOutline()
+        wait("Outline floats") { self.m3["outlineMode"] as? String == "Forced" }
+        let rect = try XCTUnwrap(m3["outlineRect"] as? [CGFloat])
+        let origin = app.otherElements["fei.qa.editor-state"].firstMatch.frame.origin
+        let fold = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: origin.x + rect[0] + rect[2] - 30, dy: origin.y + rect[1] + 66))
+        capture("matched-outline-expanded")
+        fold.tap()
+        wait("Folding removes the child row") {
+            guard let folded = self.m3["outlineRect"] as? [CGFloat] else { return false }
+            return folded[0...2] == rect[0...2] && abs(folded[3] - rect[3] + 44) < 1
+        }
+        capture("matched-outline-folded")
+        fold.tap()
+        wait("Unfold restores the original geometry") { self.m3["outlineRect"] as? [CGFloat] == rect }
+        try tapOutline(row: 2)
+        wait("Child selection closes the outline") { self.m3["outlineMode"] as? String == "Unpinned" }
+    }
+
     func testOutlineAcrossPadWidths() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         try matchedOpen(river,bundled:true,navigationOnly:true)
