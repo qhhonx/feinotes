@@ -366,7 +366,7 @@ final class FeiReminderSettings: UITableViewController {
 #endif
 @_cdecl("fei_ios_reminders_changed")
 @MainActor
-func feiIOSRemindersChanged(_ json: UnsafePointer<CChar>) {
+public func feiIOSRemindersChanged(_ json: UnsafePointer<CChar>) {
     #if os(macOS)
     guard Bundle.main.bundleURL.pathExtension == "app" else { return }
     #endif
@@ -382,7 +382,7 @@ func feiIOSPresentReminderSettings(_ english: Bool) { DispatchQueue.main.async {
 
 #endif
 @_cdecl("fei_ios_request_notification_permission")
-func feiRequestNotificationPermission() {
+public func feiRequestNotificationPermission() {
     #if os(macOS)
     guard Bundle.main.bundleURL.pathExtension == "app" else { return }
     #endif
@@ -401,10 +401,10 @@ private final class FeiMacDateResponse: @unchecked Sendable {
     func take(_ library:String) -> Data? { lock.withLock { pending.removeValue(forKey:library) } }
 }
 @_cdecl("fei_mac_take_date_response")
-func feiMacTakeDateResponse(_ raw:UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
+public func feiMacTakeDateResponse(_ raw:UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
     guard let data = FeiMacDateResponse.shared.take(String(cString:raw)), let text = String(data:data,encoding:.utf8) else { return nil }
     return strdup(text)
 }
 @_cdecl("fei_mac_free_date_response")
-func feiMacFreeDateResponse(_ raw:UnsafeMutablePointer<CChar>) { free(raw) }
+public func feiMacFreeDateResponse(_ raw:UnsafeMutablePointer<CChar>) { free(raw) }
 #endif
