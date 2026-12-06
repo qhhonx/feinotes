@@ -369,11 +369,13 @@ function markUnsaved(){saveRevision++;dirty=true;status('正在保存…','savin
 function scheduleSave(){markUnsaved();clearTimeout(timer);timer=setTimeout(()=>run(async()=>{if(await persist()&&account)void sync({afterCurrent:true});}),400);}
 function hasUnsavedChanges(){return ready&&writer&&(dirty||wasm.has_pending_document_save());}
 function updateConnectionState(){
-  if(ready)queueMicrotask(()=>{
-    const time=lastSuccessfulSync?new Date(lastSuccessfulSync).toLocaleString(document.documentElement.lang):'';
+  queueMicrotask(()=>{
     const cloudExpected=!(demo||restoredWorkspace||browserWorkspace)&&(!!account||reconnectingCloud);
-    const connection=cloudExpected&&!navigator.onLine?'offline':!transport&&cloudRestoreTask?'restoring':
+    const connection=cloudExpected&&!navigator.onLine?'offline':!transport&&(cloudRestoreTask||restoringAtStartup)?'restoring':
       cloudExpected&&!transport?'reconnect':'';
+    startupHome?.setConnection(connection||(transport?'connected':'disconnected'));
+    if(!ready)return;
+    const time=lastSuccessfulSync?new Date(lastSuccessfulSync).toLocaleString(document.documentElement.lang):'';
     wasm.set_cloud_state(!!transport,!!account,navigator.onLine,$('cloud-status').textContent,
       canLeaveShare(),time,syncing,cloudSyncPhase,cloudReadOnly,connection);
     updateShareCreation();
@@ -2490,6 +2492,7 @@ window.addEventListener('feinotes',({detail:{type,data}})=>{
       if(restoring)status('正在连接 iCloud…','saving');
       void Promise.resolve(restoring).finally(()=>{
         restoringAtStartup=false;
+        updateConnectionState();
         wasm.set_write_access(canEdit());
         if(productionWrite&&transport?.writeShare){
           wasm.set_shared_write_preview(canEdit());
@@ -2724,7 +2727,9 @@ async function prepareWorkspace(){
       if(other)reconnectingCloud=!!JSON.parse(other).account;
     }
   }
-  restoringAtStartup=navigator.onLine&&!!sessionVault?.read();
+  const savedSession=!!sessionVault?.read();
+  reconnectingCloud ||= savedSession;
+  restoringAtStartup=navigator.onLine&&savedSession;
   useLock(await acquire(key));
   if(!writer&&!restoringAtStartup)message('文档库已在另一个标签页打开。此标签页可以查看文档。');
   let state=await readLibrary(db,key);
@@ -2754,6 +2759,7 @@ async function prepareWorkspace(){
         }));
       },
     });
+    updateConnectionState();
   }
   return {recovery,state,preferences};
 }
@@ -2797,6 +2803,8 @@ try{
     offlineDownload.then(()=>navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'})).catch(console.warn);
 }catch(e){
   workspaceStarted.reject(e);
+  restoringAtStartup=false;
+  updateConnectionState();
   startupHome?.failed();
   if($('loading')){
     $('loading').dataset.error='';
