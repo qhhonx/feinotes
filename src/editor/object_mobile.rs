@@ -14,7 +14,7 @@ pub(super) fn date_field(key: &str, title: &str, value: i64, whole: bool) -> Val
     field["date_mode"] = json!(if whole { "date" } else { "dateAndTime" });
     field
 }
-pub(super) fn dismiss_form() { unsafe { fei_ios_dismiss_object_form(); } }
+pub(super) fn dismiss_form() { #[cfg(target_os="ios")] unsafe { fei_ios_dismiss_object_form(); } }
 
 fn container_info(kind: &BlockKind) -> Option<(&'static str,&'static str)> {
     Some(match kind {
@@ -38,6 +38,7 @@ impl Editor {
         }
     }
 
+    #[cfg(target_os = "ios")]
     pub(crate) fn callout_emoji_picker_open(&self) -> bool {
         matches!(self.menu, Some(super::view::Menu::Emoji { target: super::emoji_picker::EmojiTarget::Callout(_), .. }))
     }
@@ -55,8 +56,9 @@ impl Editor {
     }
 
     pub(super) fn open_callout_emoji(&mut self, block: BlockId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only || self.composing() || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+        if self.read_only || self.composing() || !self.touch_edit_allowed(cx) { return; }
         self.invalidate_table_controls();
+        self.touch_controls.reset();
         self.toggle_emoji_picker(super::emoji_picker::EmojiTarget::Callout(block), window, cx);
     }
 
@@ -140,8 +142,12 @@ impl Editor {
         let request = json!({"serial":stamp.serial,"namespace":"objects","index_attachments":attachments,"index_query":query,"command":"object-open","title":tr("文内索引","Document index"),"done":tr("完成","Done"),"context":"","sections":[group("objects",tr("当前文档","Current document"),false,actions)]});
         self.table_menu = None;
         self.format_menu = Some(stamp);
+        #[cfg(target_os="ios")]
         self.dismiss_touch_menu();
-        if let Ok(json) = std::ffi::CString::new(request.to_string()) { unsafe { fei_ios_present_format_controls(json.as_ptr()); } }
+        if !self.receive_touch_panel(&request, "sections") {
+            #[cfg(target_os="ios")]
+            if let Ok(json) = std::ffi::CString::new(request.to_string()) { unsafe { fei_ios_present_format_controls(json.as_ptr()); } }
+        }
     }
 
     /// First tap in editing mode inspects the inline object. A second tap can
@@ -154,38 +160,10 @@ impl Editor {
         self.core.cell_sel = None;
         self.core.sel = selection;
         self.core.break_coalescing();
+        #[cfg(target_os="ios")]
         self.dismiss_touch_menu();
         cx.notify();
         true
-    }
-
-    pub(crate) fn mobile_context_object(&self) -> Option<String> {
-        if self.read_only || self.core.cell_sel.is_some() { return None; }
-        let selection = self.core.sel;
-        let block = match self.core.block_sel {
-            Some(range) if range.head == range.anchor => range.head,
-            Some(_) => return None,
-            None => selection.head.block,
-        };
-        let block_key = |kind: &str| Some(format!("{kind}:{}:0",block.0));
-        match self.core.kind_of(block)? {
-            BlockKind::Code { .. } => block_key("code"),
-            BlockKind::File(_) => block_key("file-preview"),
-            BlockKind::Board(_) => block_key("board"),
-            BlockKind::Countdown(_) => block_key("countdown"),
-            _ if self.core.block_sel.is_none() && selection.anchor.block == block => {
-                let text = self.core.text_of(block)?;
-                let start = selection.head.offset.min(selection.anchor.offset);
-                let end = selection.head.offset.max(selection.anchor.offset);
-                let len = super::core::EQUATION.len();
-                let at = if text.text.get(start..)?.starts_with(super::core::EQUATION) && (start == end || end-start == len) { start }
-                    else if start == end && text.text.get(..start)?.ends_with(super::core::EQUATION) { start - len } else { return None };
-                let inline = text.spans().find(|(range,_)|range.contains(&at))?.1.inline.as_ref()?;
-                let kind = match inline.kind { InlineKind::File(_) => "file-preview", InlineKind::Equation(_) => "equation", InlineKind::Button(_) => "button",InlineKind::Reminder(_) => "reminder",_ => return None };
-                Some(format!("{kind}:{}:{at}",block.0))
-            }
-            _ => None,
-        }
     }
 
     pub(crate) fn mobile_object_shortcut_state(&self, key: &str) -> Option<Value> {
@@ -218,7 +196,7 @@ impl Editor {
     }
 
     pub(crate) fn open_context_object(&mut self, target: Option<&str>,window: &mut Window,cx: &mut Context<Self>) {
-        if self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+        if self.read_only || !self.touch_edit_allowed(cx) { return; }
         if let Some(key) = [self.mobile_context_object(),self.mobile_enclosing_container()].into_iter().flatten().find(|key|Some(key.as_str()) == target) { self.open_object_key(&key,window,cx); }
     }
 
@@ -237,7 +215,10 @@ impl Editor {
         self.reveal = Some((if offset > 0 { super::render::Reveal::Find(pos) } else { super::render::Reveal::Block(block) },0));
         if preview {
             if kind == "file-preview" && let Some((file,_)) = self.mobile_file_at(pos) { self.preview_file(&file,cx); }
-            if kind == "image" { self.preview_mobile_image(block,cx); }
+            if kind == "image" {
+                #[cfg(target_os="ios")] self.preview_mobile_image(block,cx);
+                #[cfg(not(target_os="ios"))] self.open_lightbox(block,_window,cx);
+            }
         }
         cx.notify();
     }
@@ -245,7 +226,7 @@ impl Editor {
     pub(crate) fn mobile_object_shortcut(&mut self, token: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((action,key)) = token.and_then(|s|s.split_once('|')) else { return };
         let Some(block) = key.split(':').nth(1).and_then(|s|s.parse().ok()).map(BlockId) else { return };
-        if !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) || self.read_only { return; }
+        if !self.touch_edit_allowed(cx) || self.read_only { return; }
         if action == "callout-emoji" && self.mobile_enclosing_container().as_deref() == Some(key) && key.starts_with("callout:") {
             self.open_callout_emoji(block,window,cx);
             return;
@@ -254,7 +235,7 @@ impl Editor {
         match (action,self.core.kind_of(block)) {
             ("code-language", Some(BlockKind::Code { .. })) if !self.composing() => self.open_native_code(block,true,cx),
             ("code-view", Some(BlockKind::Code { lang, .. })) if lang == crate::mermaid::LANG && crate::mermaid::SUPPORTED && !self.composing() => self.toggle_diagram(block,window,cx),
-            ("copy-code",Some(BlockKind::Code {..})) => { if self.copy_code(block,cx) { self.toast(tr("已复制","Copied"),cx); } }
+            ("copy-code",Some(BlockKind::Code {..})) => self.copy_code(block,cx),
             ("wrap-code",Some(BlockKind::Code { .. })) if !self.composing() => self.toggle_code_wrap(block,window,cx),
             ("fold-code",Some(BlockKind::Code { .. })) if !self.composing() => {
                 if let Some(folded) = self.core.block(block).map(|b|b.folded) { self.set_code_fold(block,!folded,window,cx); }
@@ -271,6 +252,7 @@ impl Editor {
         }
     }
 
+    #[cfg(target_os = "ios")]
     pub(super) fn inspected_block(&self) -> Option<BlockId> {
         match &self.menu {
             Some(Menu::NativeImage { block } | Menu::NativeFilePreview { block, .. } | Menu::NativeCode { block,.. } |
@@ -285,10 +267,11 @@ impl Editor {
 
     /// A live inspector follows a tap on the page without first presenting the keyboard.
     pub(crate) fn retarget_native_panel(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only || self.composing() || self.mobile_block_picking || !crate::cloud_sync::shared::can_edit_in(&self.library_root, cx) { return; }
+        if self.read_only || self.composing() || self.mobile_block_picking || !self.touch_edit_allowed(cx) { return; }
         let Some((mut pos, row_end)) = self.pos_at_row(position) else { return };
         let atom = self.cache.borrow().get(&pos.block).and_then(|layout| layout.equation_at(position).or_else(|| layout.button_at(position)));
         if let Some(offset) = atom { pos.offset = offset; }
+        #[cfg(target_os="ios")]
         self.dismiss_touch_menu();
         self.core.clear_block_sel();
         self.set_caret(pos, false);
@@ -333,15 +316,17 @@ impl Editor {
     }
 
     pub(super) fn present_native_object(&mut self, cx: &mut Context<Self>) {
-        if (self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx)) && !matches!(self.menu,Some(Menu::NativeCode { .. })) { return; }
+        if (self.read_only || !self.touch_edit_allowed(cx)) && !matches!(self.menu,Some(Menu::NativeCode { .. })) { return; }
         let stamp = SelectionStamp::capture(self,"object-form");
         let serial = stamp.serial;
         self.table_menu = None;
         self.format_menu = Some(stamp);
+        #[cfg(target_os="ios")]
         self.dismiss_touch_menu();
         self.publish_native_object(serial,cx);
     }
 
+    #[cfg(target_os = "ios")]
     pub(super) fn refresh_native_media_form(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.menu,Some(Menu::NativeImage { .. } | Menu::NativeFilePreview { .. })) { return; }
         if let Some(serial) = self.format_menu.as_ref().filter(|stamp|stamp.matches(self,stamp.serial,"object-form")).map(|stamp|stamp.serial) { self.publish_native_object(serial,cx); }
@@ -366,7 +351,10 @@ impl Editor {
         let mut stamp = SelectionStamp::capture(self,"object-form");
         stamp.serial = serial;
         self.format_menu = Some(stamp);
-        if let Ok(json) = std::ffi::CString::new(request.to_string()) { unsafe { fei_ios_present_object_form(json.as_ptr()); } }
+        if !self.receive_touch_panel(&request, "object") {
+            #[cfg(target_os="ios")]
+            if let Ok(json) = std::ffi::CString::new(request.to_string()) { unsafe { fei_ios_present_object_form(json.as_ptr()); } }
+        }
     }
 
     pub(crate) fn mobile_object_command(&mut self, serial: u64, action: &str, value: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
@@ -380,7 +368,7 @@ impl Editor {
             "object-action"=>edit.as_ref().is_some_and(|e|e.key == "copy" && e.value.is_empty()),
             _=>false,
         };
-        if !stamp.matches(self,serial,"object-form") || (!reading_action && (self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx))) {
+        if !stamp.matches(self,serial,"object-form") || (!reading_action && (self.read_only || !self.touch_edit_allowed(cx))) {
             if matches!(self.menu,Some(Menu::NativeImage { .. })) { self.cancel_crop(cx); self.cancel_image_resize(); }
             if matches!(self.menu,Some(Menu::NativeFilePreview { .. })) { self.cancel_file_resize(); }
             self.menu = None;
@@ -407,6 +395,7 @@ impl Editor {
     }
 }
 
+#[cfg(target_os = "ios")]
 unsafe extern "C" {
     fn fei_ios_present_format_controls(json: *const std::ffi::c_char);
     fn fei_ios_present_object_form(json: *const std::ffi::c_char);

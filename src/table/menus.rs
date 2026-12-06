@@ -84,7 +84,7 @@ pub(crate) fn bar(v: &TableView, t: &Table, view: &View, compact: bool, cx: &Con
                     })));
             }
         }
-        return tabs.when(cfg!(target_os = "ios") && crate::FEI_NOTES, |d| d.justify_between().child(more)).when(show_close, |d| d.child(icon_button("tb-collapse", "x", false)
+        return tabs.when(crate::ui::touch_editor_controls() && crate::FEI_NOTES, |d| d.justify_between().child(more)).when(show_close, |d| d.child(icon_button("tb-collapse", "x", false)
             .tip_above(crate::settings::text("退出全屏"), None)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::Close))))).into_any_element();
     }
@@ -110,7 +110,7 @@ pub(crate) fn bar(v: &TableView, t: &Table, view: &View, compact: bool, cx: &Con
     div().id("tb-bar").flex_none().h(px(bar_height)).flex().items_center().gap(px(4. * scale)).px(px(if touch { 0. } else { 12. }))
         .when(!touch, |d| d.border_b_1()).border_color(line())
         .child(div().id("tb-bar-actions").flex_1().min_w_0().flex().items_center().justify_between().gap(px(4.))
-            .when(cfg!(target_os = "ios"), |d| d.overflow_x_scroll()).child(left).child(right))
+            .when(crate::ui::touch_editor_controls(), |d| d.overflow_x_scroll()).child(left).child(right))
         .child(more)
         .when(show_close, |d| d.child(icon_button("tb-collapse", "x", false).tip_above(crate::settings::text("退出全屏"), None)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::Close)))))
@@ -121,7 +121,7 @@ pub(crate) fn bar(v: &TableView, t: &Table, view: &View, compact: bool, cx: &Con
 /// table's for one made inside the page, which can be renamed here); right, while the pointer is over the
 /// block (or a panel of theirs is open), the tools as icons and 全屏.
 pub(crate) fn inline_header(v: &TableView, t: &Table, view: &View, cx: &Context<TableView>) -> AnyElement {
-    if v.state.read(cx).read_only || cfg!(target_os = "ios") && crate::FEI_NOTES {
+    if v.state.read(cx).read_only || crate::ui::touch_editor_controls() && crate::FEI_NOTES {
         return div().flex_none().h(px(INLINE_HEAD_H)).px(px(6.)).flex().items_center().justify_between()
             .child(ui_text(format!("{} · {}", t.name, view.name)))
             .child(icon_button("tb-in-full", "maximize", false).tip_above(crate::settings::text("全屏"), None)
@@ -361,7 +361,7 @@ fn cell_menu(v: &TableView, t: &Table, view: &View, rec: RecId, cx: &Context<Tab
 
 fn more_menu(v: &TableView, cx: &Context<TableView>) -> AnyElement {
     let mut menu = shell("tb-more-menu", 220., v.popup_room(), cx);
-    if cfg!(target_os = "ios") && crate::FEI_NOTES {
+    if crate::ui::touch_editor_controls() && crate::FEI_NOTES {
         menu = menu.child(crate::design::MenuLabel::new(crate::settings::tr("表格布局", "Table layout")));
         for (key, title, touch) in [("tb-touch", crate::settings::tr("触控布局", "Touch layout"), true),
                                     ("tb-keyboard", crate::settings::tr("键鼠布局", "Keyboard and mouse"), false)] {

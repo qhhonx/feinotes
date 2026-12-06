@@ -254,7 +254,7 @@ impl R<'_> {
             let gap = div().id(("grid-gap-static",gid.0.wrapping_mul(16).wrapping_add(i as u64))).w(px(GAP)).flex_none();
             return if last { gap.absolute().left(relative(1.)) } else { gap };
         }
-        let touch_handles = cfg!(target_os = "ios") && focused;
+        let touch_handles = crate::ui::touch_editor_controls() && focused;
         let drag = ed.col_drag.as_ref().filter(|d| d.grid == gid);
         let this_drag = drag.is_some_and(|d| d.gap == i);
         let hover = ed.gap_hover.filter(|h| h.0 == gid && h.1 == i);
@@ -311,7 +311,7 @@ impl R<'_> {
                     }),
                 )
             });
-        let circle = (!cfg!(target_os = "ios") && n < MAX_COLUMNS && drag.is_none()).then(|| {
+        let circle = (!crate::ui::touch_editor_controls() && n < MAX_COLUMNS && drag.is_none()).then(|| {
             div()
                 .id(("gap-add", key))
                 .absolute()
@@ -353,6 +353,30 @@ impl R<'_> {
             .w(px(if touch_handles { GAP } else { 12. }))
             .cursor_default()
             .opacity(if shown { 1. } else { 0. })
+            .when(touch_handles && !last && crate::ui::document_touch_layout(), |d| {
+                let editor = cx.weak_entity();
+                d.child(canvas(|bounds,_,_|bounds,move |_,bounds,w,_| {
+                    let ed=editor.clone();
+                    w.on_mouse_event(move |ev:&TouchDragEvent,phase,w,cx| {
+                        if !phase.bubble() {return;}
+                        let _=ed.update(cx,|ed,cx| {
+                            if ev.phase==TouchPhase::Started {
+                                if w.default_prevented() || !bounds.contains(&ev.start_position)
+                                    || ed.touch_controls.contains(ev.start_position) || !ed.touch_edit_allowed(cx) {return;}
+                                ed.start_col_drag(gid,i,ev.start_position.x);
+                            }
+                            if !ed.col_drag.as_ref().is_some_and(|d|d.grid==gid && d.gap==i) {return;}
+                            if ev.phase==TouchPhase::Cancelled || !ed.touch_edit_allowed(cx) {
+                                ed.col_drag=None; cx.notify();
+                            } else {
+                                ed.col_drag_to(ev.position.x,cx);
+                                if ev.phase==TouchPhase::Ended {ed.end_col_drag(w,cx);}
+                            }
+                            w.prevent_default(); cx.stop_propagation();
+                        });
+                    });
+                }).absolute().size_full())
+            })
             .on_hover(cx.listener(set_hover(false)))
             .child(
                 div()

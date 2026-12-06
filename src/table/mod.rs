@@ -402,9 +402,9 @@ impl TableView {
         TableView {
             #[cfg(target_os = "ios")]
             compact_width: 0.,
-            content_size: if cfg!(target_os = "ios") && crate::FEI_NOTES { crate::settings::prefs().table_content_size.min(2) } else { 0 },
+            content_size: if crate::ui::touch_editor_controls() && crate::FEI_NOTES { crate::settings::prefs().table_content_size.min(2) } else { 0 },
             cell_dock: None, cell_tools: false, touch_mode: TouchMode::Browse, dock: Default::default(),
-            touch_layout: cfg!(target_os = "ios") && crate::FEI_NOTES && !crate::settings::prefs().table_keyboard_layout,
+            touch_layout: crate::ui::touch_editor_controls() && crate::FEI_NOTES && !crate::settings::prefs().table_keyboard_layout,
             state, focus: cx.focus_handle(), table, view, full, standalone, height: shown.height,
             result: Default::default(), tops: Default::default(), order: Default::default(), row_of: Default::default(), result_key: (u64::MAX, 0, 0, 0, 0, 0),
             sel: None, rows_sel: HashSet::new(), col_sel: vec![], editing: None, input, aux, scroll: point(0., 0.),
@@ -746,7 +746,7 @@ impl Render for TableView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.anchors.borrow_mut().clear();
         crate::design::menu::set_viewport(window);
-        let compact = cfg!(target_os = "ios") && self.full && window.viewport_size().width < px(650.);
+        let compact = crate::ui::touch_editor_controls() && self.full && window.viewport_size().width < px(650.);
         #[cfg(target_os = "ios")]
         { let width = if compact { window.viewport_size().width.into() } else { 0. };
           if self.compact_width != width { self.compact_width = width; self.result_key.0 = u64::MAX; } }

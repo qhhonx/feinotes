@@ -19,7 +19,7 @@ use std::time::Duration;
 
 /// 官方图库: (title, file prefix, count) — `covers/<prefix>-<n>.jpg`, with
 /// 236×128 thumbnails under `covers/thumb/`.
-const SERIES: [(&str, &str, usize); 4] = [("渐变", "gradient", 8), ("极光", "aurora", 6), ("山峦", "landscape", 6), ("几何", "geometry", 6)];
+pub(super) const SERIES: [(&str, &str, usize); 4] = [("渐变", "gradient", 8), ("极光", "aurora", 6), ("山峦", "landscape", 6), ("几何", "geometry", 6)];
 
 const PANEL_W: f32 = 540.;
 
@@ -158,7 +158,7 @@ impl Editor {
 
     // ---- cover
 
-    fn set_cover(&mut self, cover: Option<Cover>, cx: &mut Context<Self>) {
+    pub(super) fn set_cover(&mut self, cover: Option<Cover>, cx: &mut Context<Self>) {
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]
         {
             self.cover_ui.preset_request += 1;
@@ -175,14 +175,14 @@ impl Editor {
     }
 
     #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
-    fn apply_preset(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub(super) fn apply_preset(&mut self, name: &str, cx: &mut Context<Self>) {
         if let Some(bytes) = preset_bytes(name) {
             self.store_preset(bytes, cx);
         }
     }
 
     #[cfg(all(target_family = "wasm", feature = "web-sync"))]
-    fn apply_preset(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub(super) fn apply_preset(&mut self, name: &str, cx: &mut Context<Self>) {
         self.cover_ui.preset_request += 1;
         let request = self.cover_ui.preset_request;
         let document = self.web_document_id.clone();
@@ -212,7 +212,7 @@ impl Editor {
     }
 
     /// 随机: a random series, then a random cover in it.
-    fn random_cover(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn random_cover(&mut self, cx: &mut Context<Self>) {
         let (_, prefix, n) = SERIES[super::menus::random_index(SERIES.len())];
         self.apply_preset(&format!("{prefix}-{}", super::menus::random_index(n) + 1), cx);
     }
@@ -221,7 +221,7 @@ impl Editor {
         self.open_cover_menu(Some(Menu::CoverPick { upload: false }), cx);
     }
 
-    fn upload_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn upload_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(crate::settings::text("上传图片").into()), #[cfg(not(target_os = "ios"))] extensions: None });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -246,7 +246,7 @@ impl Editor {
         cx.notify();
     }
 
-    fn start_cover_drag(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_cover_drag(&mut self, cx: &mut Context<Self>) {
         let Some(c) = &self.core.doc.cover else { return };
         self.menu = None;
         self.cover_ui.drag = Some(CoverDrag { orig: (c.x, c.y), x: c.x, y: c.y, moved: false, grab: None });

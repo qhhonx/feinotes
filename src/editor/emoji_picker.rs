@@ -133,8 +133,7 @@ impl Editor {
         if matches!(self.menu, Some(Menu::Emoji { target: t, .. }) if t == target) {
             return self.close_menu_focus(window, cx);
         }
-        #[cfg(target_os = "ios")]
-        if let EmojiTarget::Callout(block) = target {
+        if crate::ui::touch_editor_controls() && let EmojiTarget::Callout(block) = target {
             let key = format!("callout:{}:0", block.0);
             if self.mobile_enclosing_container().as_deref() != Some(key.as_str())
                 && let Some(child) = self.core.block(block).and_then(|b|b.children.first()).map(|b|b.id)
@@ -142,8 +141,13 @@ impl Editor {
                 self.core.clear_block_sel();
                 self.set_caret(super::core::Pos::new(child,0), false);
             }
-            self.present_layout_controls(block, true, cx);
-            return;
+            #[cfg(target_os = "ios")]
+            {
+                self.present_layout_controls(block, true, cx);
+                return;
+            }
+            #[cfg(not(target_os = "ios"))]
+            self.touch_controls.begin_editing();
         }
         // A 13pt search field (it is made at 16pt).
         self.emoji_field.update(cx, |f, cx| {
@@ -158,6 +162,10 @@ impl Editor {
         // only looks focused once clicked or typed into.
         let fh = self.emoji_field.read(cx).focus_handle(cx);
         crate::gpui_compat::focus(window, &fh, cx);
+        #[cfg(target_os = "ios")]
+        if crate::ui::document_touch_layout() && matches!(target, EmojiTarget::Callout(_)) {
+            gpui_mobile::hide_keyboard();
+        }
         cx.notify();
     }
 
@@ -236,12 +244,12 @@ impl Editor {
     pub(super) fn emoji_picker(&self, target: EmojiTarget, selected: usize, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let a = match self.emoji_anchor(target) {
             Some(anchor) => anchor,
-            None if cfg!(target_os = "ios") => Bounds::new(Point::default(),size(px(1.),px(1.))),
+            None if crate::ui::touch_editor_controls() => Bounds::new(Point::default(),size(px(1.),px(1.))),
             None => return None,
         };
         let tabs = target == EmojiTarget::DocIcon;
         let viewport = window.viewport_size();
-        let docked = matches!(target, EmojiTarget::Callout(_)) && cfg!(target_os = "ios");
+        let docked = matches!(target, EmojiTarget::Callout(_)) && crate::ui::touch_editor_controls();
         let mobile = cfg!(target_os = "ios") || docked;
         // Native navigation and the single editing toolbar can overlay the GPUI frame.
         // Keep the picker in the visible editor and keep the triggering glyph in sight.
@@ -310,6 +318,8 @@ impl Editor {
                             }
                         }, |_, _, _, _| {}).absolute().inset_0())
                     });
+                    #[cfg(feature = "mobile-qa")]
+                    let cell = cell.when(docked && searching && i == 0, |d| d.relative().child(self.touch_hit_probe(format!("emoji-option/{}",e.char))));
                     r = r.child(
                         cell
                             .size(px(CELL))
@@ -397,18 +407,35 @@ impl Editor {
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|ed, _, _, cx| {
+                cx.listener(move |ed, _, _window, cx| {
+                    #[cfg(target_os = "ios")]
+                    if docked && crate::ui::document_touch_layout() {
+                        let handle = ed.emoji_field.read(cx).focus_handle(cx);
+                        crate::gpui_compat::focus(_window, &handle, cx);
+                        gpui_mobile::show_keyboard();
+                    }
                     ed.set_emoji_search_active(true, cx);
                     cx.notify();
                 }),
             );
+        #[cfg(feature = "mobile-qa")]
+        let search = search.child(self.touch_hit_probe("emoji-query".into()));
         // 随机: an outline icon button.
         let random = Button::outline("emoji-random")
             .tip_above(crate::settings::text("随机"), None)
             .child(icon("shuffle", 16., color::muted_foreground()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |ed, _, window, cx| ed.pick_emoji(target, emoji::random_pick(), false, window, cx)));
+            .on_click(cx.listener(move |ed, _, window, cx| {
+                let mut picked = emoji::random_pick();
+                if let EmojiTarget::Callout(block) = target
+                    && let Some(BlockKind::Callout { emoji, .. }) = ed.core.kind_of(block) {
+                    while picked.char == emoji { picked = super::emoji::random_pick(); }
+                }
+                ed.pick_emoji(target, picked, false, window, cx)
+            }));
 
+        #[cfg(feature = "mobile-qa")]
+        let random = random.relative().child(self.touch_hit_probe("emoji-random".into()));
         let nav_size = ((width-2.*inset)/NAV.len() as f32).clamp(1.,30.);
         let mut nav = div().relative().flex_1().when(mobile,|d|d.min_h(px(36.))).px(px(inset)).flex().items_center().justify_between().child(
             div()

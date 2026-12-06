@@ -1,7 +1,6 @@
 mod author_rail;
 mod bidi;
 mod board;
-#[cfg(target_os = "ios")]
 pub(crate) mod block_mobile;
 mod datatable;
 mod button;
@@ -42,14 +41,14 @@ mod subpages;
 pub(crate) mod touch;
 pub mod table;
 mod table_actions;
-#[cfg(target_os = "ios")]
 mod table_mobile;
-#[cfg(target_os = "ios")]
 mod format_mobile;
-#[cfg(target_os = "ios")]
+mod touch_controls;
 mod media_mobile;
-#[cfg(target_os = "ios")]
 mod object_mobile;
 pub use fdl_core::editor::table_ops;
 pub mod text;
 pub mod view;
+
+#[cfg(any(target_os = "ios", target_family = "wasm"))]
+mod selection_handles;

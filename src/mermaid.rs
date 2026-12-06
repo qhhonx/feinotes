@@ -6,7 +6,7 @@
 //! (`htmlLabels: false`), which `img()` shows through GPUI's resvg. Nothing
 //! goes over the network. Results are kept by source and theme, in memory and
 //! under the app's local data folder (`quiet.md/mermaid`, never the library).
-//! iOS rasterizes in its local web view so labels use system fonts. Linux and Web show the code.
+//! iOS and Web rasterize with local fonts to preserve diagram labels. Linux shows the code.
 
 use gpui::*;
 use rustc_hash::FxHashMap;
@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows", target_os = "ios"));
+pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows", target_os = "ios", target_arch = "wasm32"));
 /// The code block language (`lang::LANGS`) drawn as a diagram.
 pub const LANG: &str = "Mermaid";
 /// The bundled mermaid.js: part of the cache key, so an upgrade draws anew.
@@ -253,7 +253,7 @@ fn page() -> Result<String, String> {
     let z = crate::assets::get("mermaid/mermaid.min.js.zlib").ok_or("mermaid.js is not bundled")?;
     let js = miniz_oxide::inflate::decompress_to_vec_zlib(z).map_err(|e| format!("mermaid.js: {e:?}"))?;
     let js = String::from_utf8(js).map_err(|e| e.to_string())?;
-    let raster = cfg!(target_os = "ios");
+    let raster = cfg!(any(target_os = "ios", target_arch = "wasm32"));
     Ok(format!("<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:\"></head><body><script>{js}</script><script>const rasterizeDiagram = {raster};{DRIVER}</script></body></html>"))
 }
 
@@ -267,6 +267,7 @@ const FONT = '"Helvetica Neue", Helvetica, Arial, "PingFang SC", "Microsoft YaHe
 function send(s) {
   if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.qmd) window.webkit.messageHandlers.qmd.postMessage(s);
   else if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(s);
+  else if (window.parent !== window) window.parent.postMessage(s, "*");
 }
 async function qmdRender(n, src, dark) {
   let out;
@@ -307,6 +308,13 @@ async function qmdRender(n, src, dark) {
   for (const id of ['dqmd' + n, 'qmd' + n]) document.getElementById(id)?.remove();
   send(out);
 }
+if (window.parent !== window) {
+  addEventListener('message', event => {
+    if (event.source !== window.parent || !Array.isArray(event.data)) return;
+    const [id, source, dark] = event.data;
+    if (Number.isSafeInteger(id) && typeof source === 'string' && typeof dark === 'boolean') qmdRender(id, source, dark);
+  });
+}
 send('ready');
 "#;
 
@@ -343,6 +351,9 @@ fn answer(message: &str, n: u64) -> Option<Result<String, String>> {
 /// Sends request `n` and waits for its answer.
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 async fn ask(view: &backend::View, n: u64, source: &str, dark: bool, cx: &mut AsyncApp) -> Result<String, String> {
+    #[cfg(target_arch = "wasm32")]
+    view.render(n,source,dark);
+    #[cfg(not(target_arch = "wasm32"))]
     view.run(&format!("qmdRender({n}, {}, {dark})", serde_json::to_string(source).unwrap_or_default()));
     receive(std::time::Duration::from_secs(15), cx, |m| answer(m, n)).await
         .unwrap_or_else(|| Err(crate::settings::tr("绘制图表超时", "Drawing the diagram timed out").into()))
@@ -561,7 +572,56 @@ mod backend {
     impl Drop for View { fn drop(&mut self) {unsafe {fei_diagram_close(self.0)};} }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "ios")))]
+#[cfg(target_arch = "wasm32")]
+mod backend {
+    use gpui::AsyncApp;
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen(inline_js = r#"
+export function createDiagramFrame(html, receive) {
+    const frame = document.createElement('iframe');
+    frame.setAttribute('sandbox','allow-scripts');
+    frame.setAttribute('aria-hidden','true');
+    frame.tabIndex = -1;
+    frame.style.cssText = 'position:fixed;left:-10000px;width:1200px;height:800px;pointer-events:none;border:0';
+    const reader = event => {
+        if (event.source === frame.contentWindow && typeof event.data === 'string') receive(event.data);
+    };
+    window.addEventListener('message',reader);
+    frame.srcdoc = html;
+    document.body.appendChild(frame);
+    return {frame, reader};
+}
+export function renderDiagram(handle,id,source,dark) {
+    handle.frame.contentWindow.postMessage([id,source,dark], '*');
+}
+export function removeDiagramFrame(handle) {
+    window.removeEventListener('message',handle.reader);
+    handle.frame.remove();
+}
+"#)]
+    extern "C" {
+        fn createDiagramFrame(html: &str, receive: &Closure<dyn Fn(String)>) -> JsValue;
+        fn renderDiagram(handle: &JsValue, id: f64, source: &str, dark: bool);
+        fn removeDiagramFrame(handle: &JsValue);
+    }
+    pub struct View { frame: JsValue, _receiver: Closure<dyn Fn(String)> }
+    impl View {
+        pub async fn open(cx: &mut AsyncApp) -> Result<Self,String> {
+            let html = super::page()?;
+            super::INBOX.with(|i| i.borrow_mut().clear());
+            let receiver = Closure::new(super::post);
+            let frame = createDiagramFrame(&html,&receiver);
+            let view = Self { frame, _receiver: receiver };
+            super::receive(std::time::Duration::from_secs(20),cx,|m|(m=="ready").then_some(())).await.ok_or("Mermaid did not load")?;
+            Ok(view)
+        }
+        pub fn render(&self,id:u64,source:&str,dark:bool) {renderDiagram(&self.frame,id as f64,source,dark);}
+    }
+    impl Drop for View {fn drop(&mut self) {removeDiagramFrame(&self.frame);}}
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "ios", target_arch = "wasm32")))]
 mod backend {
     use gpui::AsyncApp;
 

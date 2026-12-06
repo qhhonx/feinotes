@@ -96,7 +96,7 @@ impl R<'_> {
             .child(thumb)
             .when(empty, |d| d.child(div().absolute().size_full().flex().items_center().justify_center()
                 .text_size(px(13.)).text_color(Theme::text_placeholder()).child(crate::settings::label("空画板"))))
-            .when(!cfg!(target_os = "ios") || self.ed.read_only, |d| d.child(open_btn))
+            .when(!crate::ui::touch_editor_controls() || self.ed.read_only, |d| d.child(open_btn))
             .when(!mobile, |d| d.tip_above("双击打开画板", None).on_click(cx.listener(move |e, ev: &ClickEvent, window, cx| {
                 if ev.click_count() >= 2 { e.open_board(id, window, cx); }
             })))

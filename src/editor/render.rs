@@ -493,7 +493,7 @@ impl R<'_> {
                 // `.selected`: `--text-link-hover` border. Both drop the fill
                 // so the block tint shows.
                 let menu_on = matches!(&self.ed.menu, Some(Menu::Block { block, .. }) | Some(Menu::Add { block, .. }) if *block == id);
-                let selected = !menu_on && self.selected.contains(&id);
+                let selected = !menu_on && self.selected.contains(&id) && !self.ed.touch_controls.editing_container_style();
                 // Block decoration: a tinted field, radius 3; the rim
                 // is the chosen border colour, faint.
                 let st = theme::style();
@@ -620,7 +620,8 @@ impl R<'_> {
             && self.ed.core.sel.is_collapsed()
             && self.ed.core.sel.head.block == b.id
             && !self.ed.core.in_block_mode();
-        let selected = self.selected.contains(&b.id) || atomic_sel;
+        let previewing_callout = matches!(b.kind, BlockKind::Callout { .. }) && self.ed.touch_controls.editing_container_style();
+        let selected = (self.selected.contains(&b.id) || atomic_sel) && !previewing_callout;
         let handle = (!env.cell && !env.in_callout && !self.ghost && self.ed.shows_block_handle(b.id))
             .then(|| {
                 let first_line = match &b.kind {
@@ -978,7 +979,7 @@ impl R<'_> {
         let show_code = matches!(b.kind, BlockKind::Code { show_code: true, .. });
         let mermaid = !folded && lang == crate::mermaid::LANG && crate::mermaid::SUPPORTED;
         // A Mermaid block shows its diagram, under the code while the caret is in it.
-        let touch_edit = cfg!(target_os = "ios") && !self.ed.read_only;
+        let touch_edit = crate::ui::touch_editor_controls() && !self.ed.read_only;
         let reveal = editing && !self.ed.read_only && !touch_edit;
         let diagram = if mermaid && !show_code { self.diagram(b, reveal, 36., 16., cx) } else { None };
         // Handle hovered / its menu open (`.hovered`): light blue ring
@@ -1148,8 +1149,8 @@ impl R<'_> {
                             .items_center()
                             .gap(px(17.))
                             .when(!editing, |d| d.opacity(0.).group_hover(g.clone(), |s| s.opacity(1.)))
-                            .child(lang_btn)
-                            .when(!folded, |d| {
+                            .when(!self.ed.read_only, |d| d.child(lang_btn))
+                            .when(!folded && !self.ed.read_only, |d| {
                                 d.child(
                                     header_btn("code-wrap")
                                         .child(icon("wrap-text", 14., Theme::icon()))
@@ -1164,7 +1165,7 @@ impl R<'_> {
                                         ),
                                 )
                             })
-                            .when(mermaid, |d| {
+                            .when(mermaid && !self.ed.read_only, |d| {
                                 d.child(
                                     header_btn("code-view")
                                         .child(icon(if show_code { "view-preview" } else { "code" }, 14., Theme::icon()))
@@ -1302,6 +1303,7 @@ impl R<'_> {
                             e.core.clear_block_sel();
                             e.menu = None;
                             e.core.caret_to_end_of(id);
+                            if crate::ui::document_touch_layout() { e.touch_controls.begin_editing(); }
                             window.focus(&e.focus, cx);
                             cx.notify();
                         }),
@@ -1693,7 +1695,8 @@ impl Editor {
     pub(super) fn usable_viewport(&self) -> Bounds<Pixels> {
         let raw = self.list.viewport_bounds();
         let (top, bottom) = editor_chrome_insets();
-        Bounds::new(point(raw.left(), raw.top() + px(top)), size(raw.size.width, (raw.size.height - px(top + bottom)).max(px(1.))))
+        let tools=if crate::ui::document_touch_layout(){self.touch_controls.inset()}else{px(0.)};
+        Bounds::new(point(raw.left(), raw.top() + px(top)), size(raw.size.width, (raw.size.height - px(top + bottom)-tools).max(px(1.))))
     }
 
     fn caret_rect(&self, p: Pos) -> Option<Bounds<Pixels>> {
@@ -1796,6 +1799,7 @@ impl Editor {
                 let bounds = [rect.left(),rect.top(),rect.size.width,rect.size.height].map(f32::from);
                 serde_json::json!({"glyph":glyph,"rect":bounds})
             }),
+            "touchControls": &*self.touch_controls.hits.borrow(),
             "reading":reading,"selection":selection,"caret":caret,"board":board,"blocks":visible_blocks,"blockOrder":block_order,"databaseOpen":self.table_open(),
             "body":self.core.doc.plain_text().chars().take(12000).collect::<String>(),"marked":self.marked.is_some(),"editing":!self.read_only,
             "viewport":[f32::from(view.top()),f32::from(view.size.width),f32::from(view.size.height)]
@@ -2000,15 +2004,81 @@ impl Editor {
                 if !read_only {
                     window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
                 }
+                #[cfg(target_family = "wasm")]
+                if !read_only && crate::ui::document_touch_layout() {
+                    super::selection_handles::paint(&entity, window, cx);
+                    let editor = entity.clone();
+                    window.on_mouse_event(move |event: &TouchDragEvent, phase, w, cx| {
+                        if !phase.bubble() { return; }
+                        editor.update(cx, |ed, cx| {
+                            match event.phase {
+                                TouchPhase::Started if !w.default_prevented() && ed.menu.is_none() => {
+                                    let Some((fixed, offset)) = ed.hit_selection_handle(event.start_position) else { return };
+                                    ed.core.break_coalescing(); ed.handle_drag = Some((fixed, offset, ed.core.sel));
+                                }
+                                TouchPhase::Moved => {
+                                    let Some((fixed, offset, _)) = ed.handle_drag else { return };
+                                    if let Some((pos, _)) = ed.pos_at_row(event.position - offset)
+                                        && ed.core.cell_of(pos.block) == ed.core.cell_of(fixed.block) {
+                                        ed.core.sel = super::core::Selection { anchor: fixed, head: pos };
+                                        ed.core.pending_marks = None;
+                                    }
+                                }
+                                TouchPhase::Cancelled if ed.handle_drag.is_some() => {
+                                    if let Some((_, _, before)) = ed.handle_drag.take() { ed.core.sel = before; }
+                                }
+                                TouchPhase::Ended if ed.handle_drag.take().is_some() => {}
+                                _ => return,
+                            }
+                            w.prevent_default(); cx.stop_propagation(); cx.notify();
+                        });
+                    });
+                    let editor = entity.clone();
+                    window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
+                        if !phase.bubble() || window.default_prevented() { return; }
+                        editor.update(cx, |ed,cx| {
+                            match event.phase {
+                                TouchPhase::Started if ed.menu.is_none() && !ed.composing() && bounds.contains(&event.start_position) && !ed.touch_controls.contains(event.start_position) => {
+                                    if let Some(at) = ed.button_under(event.start_position)
+                                        && ed.core.button_at(at).is_some() {
+                                        ed.btn_press_reset();
+                                        ed.open_button_panel(at, window, cx);
+                                        window.capture_long_press(&editor);
+                                        window.prevent_default(); cx.stop_propagation(); return;
+                                    }
+                                    let Some((pos, _)) = ed.pos_at_row(event.start_position) else { return };
+                                    let Some(text) = ed.core.text_of(pos.block) else { return };
+                                    let word = super::core::word_at(&text.text, pos.offset);
+                                    if word.is_empty() { return; }
+                                    ed.touch_panel_open = false;
+                                    crate::gpui_compat::focus(window, &ed.focus, cx);
+                                    ed.core.clear_block_sel();
+                                    ed.set_caret(super::core::Pos::new(pos.block, word.start), false);
+                                    ed.core.sel.head = super::core::Pos::new(pos.block, word.end);
+                                    ed.dragging = false; ed.toolbar_hidden = false;
+                                    window.capture_long_press(&editor);
+                                }
+                                TouchPhase::Moved if window.has_long_press_capture(&editor) => {
+                                    if let Some((pos, _)) = ed.pos_at_row(event.position) { ed.set_caret(pos, true); }
+                                }
+                                TouchPhase::Ended if window.has_long_press_capture(&editor) => {}
+                                _ => return,
+                            }
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            cx.notify();
+                        });
+                    });
+                }
                 #[cfg(target_os = "ios")]
+                super::touch::paint(&entity,bounds,window,cx);
                 {
-                    super::touch::paint(&entity,bounds,window,cx);
-                    if entity.read(cx).mobile_block_picking && !read_only {
+                    if (cfg!(target_os="ios") || crate::ui::document_touch_layout()) && entity.read(cx).mobile_block_picking && !read_only {
                         let editor = entity.clone();
                         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                             if phase != DispatchPhase::Capture || event.button != MouseButton::Left || !bounds.contains(&event.position) { return; }
                             editor.update(cx, |ed,cx| {
-                                if ed.mobile_block_picking && ed.list.viewport_bounds().contains(&event.position) {
+                                if ed.mobile_block_picking && !ed.touch_controls.contains(event.position) && ed.list.viewport_bounds().contains(&event.position) {
                                     window.prevent_default();
                                     cx.stop_propagation();
                                     ed.pick_mobile_block(event.position,window,cx);
@@ -2432,7 +2502,7 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
                 // `.selected`: `--text-link-hover` border. Both drop the fill
                 // so the block tint shows.
                 let menu_on = matches!(&self.ed.menu, Some(Menu::Block { block, .. }) | Some(Menu::Add { block, .. }) if *block == id);
-                let selected = !menu_on && self.selected.contains(&id);
+                let selected = !menu_on && self.selected.contains(&id) && !self.ed.touch_controls.editing_container_style();
                 div()
                     .relative()
                     .flex()
@@ -2517,7 +2587,8 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
             && self.ed.core.sel.is_collapsed()
             && self.ed.core.sel.head.block == b.id
             && !self.ed.core.in_block_mode();
-        let selected = self.selected.contains(&b.id) || atomic_sel;
+        let previewing_callout = matches!(b.kind, BlockKind::Callout { .. }) && self.ed.touch_controls.editing_container_style();
+        let selected = (self.selected.contains(&b.id) || atomic_sel) && !previewing_callout;
         let handle = (!env.cell && !env.in_callout && !self.ghost && self.ed.shows_block_handle(b.id))
             .then(|| {
                 let first_line = match &b.kind {
@@ -2777,7 +2848,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
         let show_code = matches!(b.kind, BlockKind::Code { show_code: true, .. });
         let mermaid = !folded && lang == crate::mermaid::LANG && crate::mermaid::SUPPORTED;
         // A Mermaid block shows its diagram, under the code while the caret is in it.
-        let touch_edit = cfg!(target_os = "ios") && !self.ed.read_only;
+        let touch_edit = crate::ui::touch_editor_controls() && !self.ed.read_only;
         let reveal = editing && !self.ed.read_only && !touch_edit;
         let diagram = if mermaid && !show_code { self.diagram(b, reveal, 40., 20., cx) } else { None };
         // Handle hovered / its menu open (`.hovered`): light blue ring
@@ -2926,8 +2997,8 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                             .items_center()
                             .gap(px(17.))
                             .when(!editing, |d| d.opacity(0.).group_hover(g.clone(), |s| s.opacity(1.)))
-                            .child(lang_btn)
-                            .when(!folded, |d| {
+                            .when(!self.ed.read_only, |d| d.child(lang_btn))
+                            .when(!folded && !self.ed.read_only, |d| {
                                 d.child(
                                     header_btn("code-wrap")
                                         .child(icon("wrap-text", 16., Theme::icon()))
@@ -2942,7 +3013,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                                         ),
                                 )
                             })
-                            .when(mermaid, |d| {
+                            .when(mermaid && !self.ed.read_only, |d| {
                                 d.child(
                                     header_btn("code-view")
                                         .child(icon(if show_code { "view-preview" } else { "code" }, 16., Theme::icon()))

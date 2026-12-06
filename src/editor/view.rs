@@ -156,12 +156,9 @@ pub enum Menu {
     /// Toolbar 更多.
     TbMore,
     Lang { block: BlockId, selected: usize },
-    #[cfg(target_os = "ios")]
-    NativeCode { block: BlockId, language: bool },
-    #[cfg(target_os = "ios")]
-    NativeImage { block: BlockId },
-    #[cfg(target_os = "ios")]
-    NativeFilePreview { block: BlockId, offset: usize },
+        NativeCode { block: BlockId, language: bool },
+        NativeImage { block: BlockId },
+        NativeFilePreview { block: BlockId, offset: usize },
     CodeTools { block: BlockId },
     CalloutColor { block: BlockId, section: usize },
     /// Emoji picker; `selected` is the highlighted search result.
@@ -246,13 +243,9 @@ pub struct Editor {
     pub dragging: bool,
     #[cfg(target_os = "ios")]
     pub(super) touch: super::touch::TouchState,
-    #[cfg(target_os = "ios")]
     pub(super) table_menu: Option<super::table_mobile::MenuStamp>,
-    #[cfg(target_os = "ios")]
     pub(super) format_menu: Option<super::format_mobile::SelectionStamp>,
-    #[cfg(target_os = "ios")]
     pub(super) mobile_block_picking: bool,
-    #[cfg(target_os = "ios")]
     pub(super) copied_mobile_block: Option<(i64, Block)>,
     /// Text drag: the pointer's last position and when the page last scrolled
     /// under it (`text_autoscroll`).
@@ -282,6 +275,10 @@ pub struct Editor {
     pub menu_hovered: bool,
     /// Toolbar suppressed after typing / Esc until the selection changes.
     pub toolbar_hidden: bool,
+    pub(super) touch_controls: super::touch_controls::Controls,
+    pub(super) touch_panel_open: bool,
+    #[cfg(target_family = "wasm")]
+    pub(super) handle_drag: Option<(Pos, Point<Pixels>, Selection)>,
     pub(super) mobile_format: bool,
     /// Typing hides the mouse pointer until it moves, as browsers do, so the
     /// I-beam left where the user clicked doesn't sit on top of the new text.
@@ -498,6 +495,13 @@ impl Editor {
             }),
             cx.subscribe_in(&emoji_field, window, |this, _, ev: &TextFieldEvent, window, cx| this.on_emoji_field(ev, window, cx)),
             cx.subscribe_in(&lang_field, window, |this, _, ev: &TextFieldEvent, window, cx| {
+                if crate::ui::document_touch_layout() && matches!(this.menu,Some(Menu::NativeCode {..})) {
+                    if matches!(ev, TextFieldEvent::Changed) {
+                        if let Some(serial) = this.touch_serial() { this.publish_native_object(serial,cx); }
+                        cx.notify();
+                    }
+                    return;
+                }
                 let Some(Menu::Lang { block, selected }) = this.menu.clone() else { return };
                 let n = menus::filter_languages(&this.lang_field.read(cx).text).len();
                 match ev {
@@ -574,13 +578,9 @@ impl Editor {
             dragging: false,
             #[cfg(target_os = "ios")]
             touch: Default::default(),
-            #[cfg(target_os = "ios")]
             table_menu: None,
-            #[cfg(target_os = "ios")]
             format_menu: None,
-            #[cfg(target_os = "ios")]
             mobile_block_picking: false,
-            #[cfg(target_os = "ios")]
             copied_mobile_block: None,
             drag_at: None,
             drag_scrolled: None,
@@ -599,6 +599,10 @@ impl Editor {
             menu: None,
             menu_hovered: false,
             toolbar_hidden: false,
+            touch_controls: Default::default(),
+            touch_panel_open: false,
+            #[cfg(target_family = "wasm")]
+            handle_drag: None,
             mobile_format: false,
             pointer_hidden: false,
             autoscroll: false,
@@ -1002,11 +1006,9 @@ impl Editor {
 
     pub(crate) fn receive_document_state(&mut self, core: &Core, sel: Selection, _own_history: bool, cx: &mut Context<Self>) {
         let generation = self.core.generation;
-        #[cfg(target_os = "ios")]
         let picked = _own_history.then_some(self.mobile_block_picking).filter(|active| *active).and(self.core.block_sel);
-        #[cfg(target_os = "ios")]
         let panel_cells = _own_history.then_some(()).and(self.table_menu.as_ref()).and(self.core.cell_sel);
-        #[cfg(target_os = "ios")]
+        #[cfg(target_os="ios")]
         if _own_history && self.table_menu.is_some() { self.reset_touch_gestures(); } else { self.reset_touch_selection(); }
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]
         if !self.retain_board_preview(core, cx) { self.discard_open_board(); }
@@ -1019,19 +1021,16 @@ impl Editor {
         if self.core.doc.theme != core.doc.theme { self.handoff_theme = None; }
         self.cancel_image_resize();
         self.cancel_crop(cx);
-        #[cfg(target_os = "ios")]
-        { self.mobile_block_picking = false; }
+        self.mobile_block_picking = false;
         self.core = core.clone();
         self.core.sel = sel;
         self.core.block_sel = None;
         self.core.cell_sel = None;
-        #[cfg(target_os = "ios")]
         if let Some(range) = picked
             && self.core.block(range.anchor).is_some() && self.core.block(range.head).is_some() {
             self.core.block_sel = Some(range);
             self.mobile_block_picking = !self.core.block_sel_ids().is_empty();
         }
-        #[cfg(target_os = "ios")]
         if let Some(cells) = panel_cells
             && let Some(table) = self.core.table(cells.table)
             && [cells.head,cells.anchor].iter().all(|&(r,c)| table.rows.get(r).is_some_and(|row| c < row.len()))
@@ -1058,7 +1057,6 @@ impl Editor {
         cx.notify();
     }
 
-    #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
     pub fn composing(&self) -> bool { self.marked.is_some() }
 
     pub(super) fn take_marked_text(&mut self) -> Option<(BlockId, Range<usize>)> {
@@ -1198,7 +1196,8 @@ impl Editor {
         let Some(s) = self.slash.clone() else { return };
         let sel = self.core.sel;
         let text = self.core.text_of(s.block).map(|t| t.text.clone()).unwrap_or_default();
-        let close = !sel.is_collapsed()
+        let composition = self.slash_marked_range(&s);
+        let close = (!sel.is_collapsed() && composition.is_none())
             || self.core.in_block_mode()
             || sel.head.block != s.block
             || sel.head.offset < s.start
@@ -1215,10 +1214,17 @@ impl Editor {
         }
     }
 
+    pub(super) fn slash_marked_range(&self, slash: &Slash) -> Option<Range<usize>> {
+        let (block, range) = self.marked.as_ref()?;
+        (crate::ui::document_touch_layout() && *block == slash.block && range.start >= slash.start)
+            .then(|| range.clone())
+    }
+
     pub fn slash_query(&self) -> String {
         let Some(s) = &self.slash else { return String::new() };
         let text = self.core.text_of(s.block).map(|t| t.text.as_str()).unwrap_or("");
-        text.get(s.start..self.core.sel.head.offset).unwrap_or("").to_string()
+        let end = self.slash_marked_range(s).map_or(self.core.sel.head.offset, |r| r.end);
+        text.get(s.start..end).unwrap_or("").to_string()
     }
 
     pub(super) fn can_insert_database(&self) -> bool {
@@ -1234,8 +1240,19 @@ impl Editor {
     /// Matching items in display order: grouped under their group title,
     /// groups ordered by their best hit (design-spec §4).
     pub fn slash_results(&self) -> Vec<usize> {
-        let ranked = if self.slash.is_some() {
-            menus::filter_slash(&self.slash_query())
+        let ranked = if let Some(slash) = &self.slash {
+            let mut query = self.slash_query();
+            // UIKit commits the displayed syllables on finger-down, before GPUI
+            // dispatches the button. Keep the committed and marked query equivalent.
+            let separator = |c: char| c.is_whitespace() || matches!(c, '\'' | '’' | '\u{200b}');
+            let touch_pinyin = cfg!(target_os = "ios")
+                && crate::ui::document_touch_layout()
+                && query.contains(separator)
+                && menus::filter_slash(&query).is_empty();
+            if self.slash_marked_range(slash).is_some() || touch_pinyin {
+                query.retain(|c| !separator(c));
+            }
+            menus::filter_slash(&query)
         } else {
             (0..menus::SLASH_ITEMS.len()).collect()
         };
@@ -1767,8 +1784,7 @@ impl Editor {
         self.core.sel = Selection { anchor: p, head: Pos::new(p.block, p.offset + core::EQUATION.len()) };
         self.dragging = false;
         self.menu = Some(Menu::Equation { block: p.block, offset: p.offset });
-        #[cfg(target_os = "ios")]
-        self.present_native_object(cx);
+        if cfg!(target_os="ios") || crate::ui::document_touch_layout() {self.present_native_object(cx);cx.notify();return;}
         #[cfg(not(target_os = "ios"))]
         {
         let fh = self.eq_field.read(cx).focus_handle(cx);
@@ -1815,6 +1831,7 @@ impl Editor {
     }
 
     pub fn set_lang(&mut self, block: BlockId, lang: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only { return; }
         self.core.checkpoint(core::EditKind::Other);
         if let Some(b) = self.core.block_mut(block)
             && let BlockKind::Code { lang: l, .. } = &mut b.kind
@@ -1827,6 +1844,7 @@ impl Editor {
     }
 
     pub fn open_lang_menu(&mut self, block: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only { return; }
         #[cfg(target_os = "ios")]
         { let _ = window; self.open_native_code(block,true,cx); }
         #[cfg(not(target_os = "ios"))]
@@ -1974,7 +1992,6 @@ impl Editor {
         any.then_some(true)
     }
 
-    #[cfg(target_os = "ios")]
     pub(super) fn mobile_mark_state(&self, get: fn(&Marks) -> bool) -> (bool,bool) {
         if self.core.sel.is_collapsed() && self.core.cell_sel.is_none() && !self.core.in_block_mode() {
             let caret = self.core.sel.head;
@@ -2594,8 +2611,7 @@ impl Editor {
         if self.cropping() {
             return self.cancel_crop(cx);
         }
-        #[cfg(target_os = "ios")]
-        if self.mobile_block_picking {
+                if self.mobile_block_picking {
             self.core.clear_block_sel();
             self.finish_mobile_block_picking(cx);
             return;
@@ -2650,7 +2666,11 @@ impl Editor {
         Some((text, xml))
     }
 
-    #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
+    #[cfg(all(target_family="wasm",feature="web-sync"))]
+    pub(super) fn copy_mobile_block_to_browser(&self,window:&mut Window,cx:&mut Context<Self>) {
+        if let Some((text,xml))=self.clipboard_selection(){self.write_web_clipboard(text,xml,false,false,window,cx);}
+    }
+
     pub(super) fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
         let Some((text, xml)) = self.clipboard_selection() else { return false; };
         cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(text, xml));
@@ -2949,10 +2969,8 @@ impl Editor {
     fn apply_local_history(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "ios")]
         let before = self.media_history_size();
-        #[cfg(target_os = "ios")]
         let picked = self.mobile_block_picking.then_some(self.core.block_sel).flatten();
         if redo { self.core.redo(); } else { self.core.undo(); }
-        #[cfg(target_os = "ios")]
         if let Some(range) = picked.filter(|range| self.core.block(range.anchor).is_some() && self.core.block(range.head).is_some()) {
             self.core.block_sel = Some(range);
         }
@@ -2968,7 +2986,7 @@ impl Editor {
         self.changed(window, cx);
     }
 
-    fn on_undo(&mut self, _: &k::Undo, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_undo(&mut self, _: &k::Undo, window: &mut Window, cx: &mut Context<Self>) {
         if !self.guard(window, cx) {
             return;
         }
@@ -3315,6 +3333,16 @@ impl Editor {
     }
 
     pub fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::ui::document_touch_layout() {
+            if self.touch_serial().is_some() && ev.button == MouseButton::Left {
+                self.touch_close(false,window,cx);
+                self.retarget_native_panel(ev.position,window,cx);
+                cx.stop_propagation();
+                return;
+            }
+            self.touch_controls.begin_editing();
+        }
+        self.touch_panel_open = false;
         if self.author_rail.close_detail() { cx.notify(); }
         #[cfg(target_os = "ios")]
         self.dismiss_touch_menu();
@@ -3362,8 +3390,7 @@ impl Editor {
             // Keep the root's focus tracking from taking focus back.
             window.prevent_default();
             let at = Pos::new(pos.block,ix);
-            #[cfg(target_os = "ios")]
-            if self.select_mobile_inline_object(at,cx) { return; }
+            if (cfg!(target_os="ios") || crate::ui::document_touch_layout()) && self.select_mobile_inline_object(at,cx) { return; }
             return self.open_equation_editor(at, window, cx);
         }
         // A plain click opens a link (the caret still lands).
@@ -3612,6 +3639,11 @@ impl Editor {
     /// Handle (⋮⋮) click: select the block and open its menu; "+" opens the add panel.
     pub fn open_block_menu(&mut self, block: BlockId, add: bool, window: &mut Window, cx: &mut Context<Self>) {
         crate::gpui_compat::focus(window, &self.focus, cx);
+        if crate::ui::document_touch_layout(){
+            if add {self.core.select_block(block);self.present_insert_controls_below(cx);}
+            else {self.present_block_controls(block,cx);}
+            cx.notify();return;
+        }
         self.slash = None;
         self.menu_hovered = false;
         if add {
@@ -3943,7 +3975,8 @@ impl EntityInputHandler for Editor {
             let selection = range8(&t2, base.saturating_add(ns.start)..base.saturating_add(ns.end));
             self.core.sel = Selection { anchor: Pos::new(head, selection.start), head: Pos::new(head, selection.end) };
         }
-        self.slash = None;
+        // A touch IME updates the marked query on each key before committing it.
+        if !crate::ui::document_touch_layout() { self.slash = None; }
         self.toolbar_hidden = true;
         self.changed(window, cx);
     }

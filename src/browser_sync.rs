@@ -46,6 +46,8 @@ extern "C" {
     fn copy_board_png(bytes: &[u8], denied_message: &str);
     #[wasm_bindgen(js_name = writeDocumentClipboard)]
     pub(crate) fn write_document_clipboard(text: &str, xml: &str, cut: bool) -> js_sys::Promise;
+    #[wasm_bindgen(js_name = writeCodeClipboard)]
+    pub(crate) fn write_code_clipboard(text: &str) -> js_sys::Promise;
 
 }
 thread_local! {
@@ -848,6 +850,12 @@ pub(crate) fn save(id: &str, core: &crate::editor::core::Core, saved: &mut Optio
         if before != j.state.outbox.len() { notify("changed", ""); }
         Ok((j.meta(id)?, false))
     })
+}
+
+#[wasm_bindgen]
+pub fn set_document_touch_layout(touch: bool) {
+    crate::ui::DOCUMENT_TOUCH_LAYOUT.set(touch);
+    let _ = with_workspace(|_, _, cx| cx.notify());
 }
 
 #[wasm_bindgen]

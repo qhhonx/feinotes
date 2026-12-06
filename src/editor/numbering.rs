@@ -57,7 +57,7 @@ impl Editor {
 }
 
 // The sequence input uses the same depth cycle as its marker.
-fn parse_number(text: &str, depth: usize) -> Option<u32> {
+pub(super) fn parse_number(text: &str, depth: usize) -> Option<u32> {
     let text = text.trim().to_ascii_lowercase();
     if text.is_empty() { return None }
     let n = match depth % 3 {

@@ -39,7 +39,7 @@ impl Editor {
             }).collect::<Vec<_>>();
             serde_json::json!({"row":row,"col":col,"range":range,"widths":self.core.table(id).map(|t|&t.col_widths),"shape":shape,"text":text,"marks":marks})
         });
-        serde_json::json!({"page":[top.item_ix as f32,f32::from(top.offset_in_item)],"tables":tables,"blocks":blocks,"cell":cell,"databaseOpen":self.table_open(),"outlineMode":format!("{:?}",self.layout.cat),"outlineRect":super::touch::catalogue_bounds(),"outlineCount":self.cat_entries.len(),"outlineActive":self.cat_active.map(|id|id.0),"tableControls":super::touch::table_controls_probe(),"files":self.mobile_file_rects(),"images":self.mobile_image_probe(),"catalog":matches!(self.menu,Some(super::view::Menu::Add { .. })) || self.slash.is_some(),"catalog_items":self.slash_results().len(),"catalog_labels":self.slash_results().iter().map(|i|crate::settings::text(super::menus::SLASH_ITEMS[*i].label)).collect::<Vec<_>>(),"body_size":crate::editor_theme::body_size(),"code_size":crate::editor_theme::code_size(),"code_line":crate::editor_theme::code_line()}).to_string()
+        serde_json::json!({"touch_controls": &*self.touch_controls.hits.borrow(),"page":[top.item_ix as f32,f32::from(top.offset_in_item)],"tables":tables,"blocks":blocks,"cell":cell,"databaseOpen":self.table_open(),"outlineMode":format!("{:?}",self.layout.cat),"outlineRect":super::touch::catalogue_bounds(),"outlineCount":self.cat_entries.len(),"outlineActive":self.cat_active.map(|id|id.0),"tableControls":super::touch::table_controls_probe(),"files":self.mobile_file_rects(),"images":self.mobile_image_probe(),"catalog":matches!(self.menu,Some(super::view::Menu::Add { .. })) || self.slash.is_some(),"catalog_items":self.slash_results().len(),"catalog_labels":self.slash_results().iter().map(|i|crate::settings::text(super::menus::SLASH_ITEMS[*i].label)).collect::<Vec<_>>(),"body_size":crate::editor_theme::body_size(),"code_size":crate::editor_theme::code_size(),"code_line":crate::editor_theme::code_line()}).to_string()
     }
 
     pub(crate) fn mobile_table_target(&self) -> Option<(BlockId,usize,usize)> {
@@ -59,17 +59,20 @@ impl Editor {
     pub(super) fn invalidate_table_controls(&mut self) {
         self.table_menu = None;
         self.format_menu = None;
+        #[cfg(target_os="ios")]
         unsafe { fei_ios_dismiss_table_controls(); }
         super::media_mobile::dismiss_link_form();
         super::object_mobile::dismiss_form();
     }
 
+    #[cfg(target_os = "ios")]
     pub(super) fn mobile_width_preview(&self) -> Option<(BlockId,usize,f32)> {
         let menu = self.table_menu.as_ref()?;
         let (col,width) = menu.preview?;
         Some((menu.table,col,width))
     }
 
+    #[cfg(target_os = "ios")]
     pub(super) fn refresh_table_panel_after_history(&mut self,cx:&mut Context<Self>) {
         let Some(menu) = self.table_menu.as_ref() else { return };
         if menu.stamp.matches(self,menu.stamp.serial,"table") { return; }
@@ -93,7 +96,7 @@ impl Editor {
             sections.push(serde_json::json!({"title": title,"actions": actions.into_iter().map(|(key,title,enabled,checked)|
                 serde_json::json!({"key": key,"title": title,"enabled": enabled,"checked": checked,"destructive": key.starts_with("delete-"),"dismiss": key == "comment-cells"})).collect::<Vec<_>>() }));
         };
-        let editable = !self.read_only && crate::cloud_sync::shared::can_edit_in(&self.library_root,cx);
+        let editable = !self.read_only && self.touch_edit_allowed(cx);
         let scope = self.core.cell_sel.map(|s| s.kind);
         section(tr("定位和选择","Cell and selection"),vec![
             ("select-cell",tr("选择单元格","Select cell"),true,self.core.cell_sel.is_some_and(|s| s.kind == CellSelKind::Range && s.anchor == s.head)),
@@ -182,8 +185,12 @@ impl Editor {
             "row_count": table.rows.len(), "column_count": table.ncols(),
             "column_width": table.col_widths.get(col).filter(|_|editable),
             "context": format!("{} × {} · {} · {} {}, {} {}",table.rows.len(),table.ncols(),label,tr("行","row"),row+1,tr("列","column"),col+1),"sections":sections});
+        #[cfg(target_os="ios")]
         self.dismiss_touch_menu();
-        if let Ok(json) = std::ffi::CString::new(request.to_string()) { unsafe { fei_ios_present_table_controls(json.as_ptr()); } }
+        if !self.receive_touch_panel(&request, "table") {
+            #[cfg(target_os="ios")]
+            if let Ok(json) = std::ffi::CString::new(request.to_string()) { unsafe { fei_ios_present_table_controls(json.as_ptr()); } }
+        }
     }
 
     pub(crate) fn mobile_table_action(&mut self, serial: u64, action: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -198,7 +205,7 @@ impl Editor {
         let known = width_request.is_some() || selection_only || matches!(action,"comment-cells"|"edit-cell"|"row-before"|"row-after"|"column-before"|"column-after"|"merge"|"split"|"delete-row"|"delete-column"|"delete-table"
             |"vertical-top"|"vertical-middle"|"vertical-bottom"|"width-narrow"|"width-wide"|"row-up"|"row-down"|"column-left"|"column-right"|"header-row"|"header-column"|"distribute")
             || action.starts_with("format:") || action.strip_prefix("background-color:").is_some_and(|v|crate::theme::CELL_BG_COLORS.contains(&if v == "none" { None } else { Some(v) }));
-        if !valid || !known || (!selection_only && (self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx))) { self.invalidate_table_controls(); return; }
+        if !valid || !known || (!selection_only && (self.read_only || !self.touch_edit_allowed(cx))) { self.invalidate_table_controls(); return; }
         let Some((table,row,col)) = self.mobile_table_target().filter(|t| t.0 == table_id) else { self.invalidate_table_controls(); return };
         if let Some((kind,width)) = width_request {
             if kind == "width-live" {
@@ -226,6 +233,8 @@ impl Editor {
             }
             crate::gpui_compat::focus(window,&self.focus,cx);
             self.changed(window,cx);
+            window.request_virtual_keyboard();
+            #[cfg(target_os="ios")]
             gpui_mobile::show_keyboard();
             cx.notify();
             return;
@@ -296,6 +305,7 @@ impl Editor {
     }
 }
 
+#[cfg(target_os = "ios")]
 unsafe extern "C" {
     fn fei_ios_present_table_controls(json: *const std::ffi::c_char);
     fn fei_ios_dismiss_table_controls();

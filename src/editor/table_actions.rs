@@ -10,9 +10,7 @@ pub(super) enum TableAction {
     DeleteSelected,
     Background(Option<ColorName>),
     Vertical(Option<&'static str>),
-    #[cfg(target_os = "ios")]
     Width { table: BlockId, col: usize, width: f32 },
-    #[cfg(target_os = "ios")]
     Move(usize),
 }
 
@@ -34,9 +32,7 @@ impl Editor {
             TableAction::DeleteSelected => self.core.table_delete_selected(),
             TableAction::Background(value) => self.core.table_set_bg(value),
             TableAction::Vertical(value) => self.core.table_set_valign(value),
-            #[cfg(target_os = "ios")]
             TableAction::Width { table,col,width } => { self.core.table_set_width(table,col,width); }
-            #[cfg(target_os = "ios")]
             TableAction::Move(to) => { self.core.table_move_selected(to); }
         }
         crate::gpui_compat::focus(window,&self.focus,cx);

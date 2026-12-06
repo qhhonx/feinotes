@@ -153,9 +153,10 @@ impl Editor {
         }
         self.refresh_find(true, cx);
         let field = self.find_field.clone();
-        #[cfg(not(target_os = "ios"))]
-        crate::gpui_compat::focus(window, &field.focus_handle(cx), cx);
+        if !cfg!(target_os="ios") || crate::ui::document_touch_layout(){ crate::gpui_compat::focus(window,&field.focus_handle(cx),cx); }
         field.update(cx, |f, cx| f.select_all_text(cx));
+        #[cfg(target_os="ios")]
+        if crate::ui::document_touch_layout() {gpui_mobile::show_keyboard();window.request_virtual_keyboard();}
         self.scroll_to_current(window);
         #[cfg(target_os = "ios")]
         self.present_native_find(cx);
@@ -384,7 +385,7 @@ impl Editor {
     }
 
     pub(super) fn find_box(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if cfg!(target_os = "ios") { return None; }
+        if cfg!(target_os = "ios") || crate::ui::document_touch_layout() { return None; }
         let f = self.find.as_ref()?;
         let n = f.matches.len();
         let more = if f.capped { "+" } else { "" };

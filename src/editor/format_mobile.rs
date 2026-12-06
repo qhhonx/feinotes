@@ -73,6 +73,7 @@ impl Editor {
         Some(json!({"mode":mode,"active":active,"mixed":mixed}))
     }
 
+    #[cfg(target_os = "ios")]
     pub(crate) fn apply_inline_format(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.composing() { return; }
         match self.inline_format_mode() {
@@ -144,7 +145,9 @@ impl Editor {
     }
 
     pub(crate) fn apply_native_format(&mut self, name: &str, toggle: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return false; }
+        if self.read_only { return false; }
+        #[cfg(all(any(target_os="ios",target_os="macos"),feature="cloudkit-sync"))]
+        if !self.touch_edit_allowed(cx) {return false;}
         let mark = match name { "bold"=>Some(Mark::Bold),"italic"=>Some(Mark::Italic),"underline"=>Some(Mark::Underline),"strike"=>Some(Mark::Strike),"inline-code"=>Some(Mark::Code),_=>None };
         self.menu = None;
         if name == "indent" || name == "outdent" {
@@ -173,10 +176,11 @@ impl Editor {
         false
     }
 
+    #[cfg(target_os = "ios")]
     pub(crate) fn dismiss_mobile_format(&mut self, cx: &mut Context<Self>) { self.mobile_format = false; self.menu = None; cx.notify(); }
 
     pub(crate) fn present_format_controls(&mut self, initial: Option<&str>, cx: &mut Context<Self>) {
-        if self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+        if self.read_only || !self.touch_edit_allowed(cx) { return; }
         self.table_menu = None;
         let stamp = SelectionStamp::capture(self,"format");
         let target = if self.core.sel.anchor == self.core.sel.head {
@@ -185,13 +189,16 @@ impl Editor {
         let request = json!({"serial":stamp.serial,"namespace":"format","command":"format-action","title":tr("文字与段落","Text and paragraph"),
             "done":tr("完成","Done"),"context":target,"resume":tr("继续输入","Continue typing"),"initial":initial.filter(|s|matches!(*s,"blocks"|"writing") || !self.markdown && matches!(*s,"text-colors"|"text-highlights")),"sections":self.native_format_sections("",false)});
         self.format_menu = Some(stamp);
+        #[cfg(target_os="ios")]
         self.dismiss_touch_menu();
+        if self.receive_touch_panel(&request, "format") { cx.notify(); return; }
         show_format_request(&request);
     }
 
+    #[cfg(target_os = "ios")]
     pub(crate) fn mobile_format_action(&mut self, serial: u64, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(stamp) = self.format_menu.take() else { return };
-        if !stamp.matches(self,serial,"format") || self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { self.invalidate_table_controls(); return; }
+        if !stamp.matches(self,serial,"format") || self.read_only || !self.touch_edit_allowed(cx) { self.invalidate_table_controls(); return; }
         if name == "link" { self.link_from_selection(window,cx); return; }
         match name {
             "last-color" if !self.markdown => {
@@ -205,8 +212,10 @@ impl Editor {
     }
 }
 
-pub(super) fn show_format_request(request: &Value) {
-    if let Ok(json) = std::ffi::CString::new(request.to_string()) { unsafe { fei_ios_present_format_controls(json.as_ptr()); } }
+pub(super) fn show_format_request(_request: &Value) {
+    #[cfg(target_os="ios")]
+    if let Ok(json) = std::ffi::CString::new(_request.to_string()) { unsafe { fei_ios_present_format_controls(json.as_ptr()); } }
 }
 
+#[cfg(target_os = "ios")]
 unsafe extern "C" { fn fei_ios_present_format_controls(json: *const std::ffi::c_char); }

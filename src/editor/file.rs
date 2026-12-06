@@ -869,7 +869,7 @@ impl Editor {
     pub(super) fn set_file_preview_layout(&mut self, id: BlockId, layout: FilePreviewLayout, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only || self.file_preview_frame(id).is_none() { return; }
         #[cfg(target_os = "ios")]
-        if !crate::cloud_sync::shared::can_edit_in(&self.library_root, cx) { return; }
+        if !self.touch_edit_allowed(cx) { return; }
         if self.core.set_file_preview_layout(id, layout) { self.changed_preserving_viewport(window, cx); }
     }
 
@@ -1093,7 +1093,7 @@ impl Editor {
         let mut widths = vec![];
         if crate::WEB_LIBRARY || preview.is_some_and(|k| k != Kind::Audio) {
             let f = f.clone();
-            bar = bar.child(
+            bar = bar.quick(
                 tool_btn("ftb-full").editor_icon(if crate::WEB_LIBRARY { "eye-open" } else { "maximize" })
                     .tip_above(crate::settings::text(if crate::WEB_LIBRARY { "预览" } else { "全屏" }), None).on_mouse_down(
                     MouseButton::Left,
@@ -1107,7 +1107,7 @@ impl Editor {
             widths.push(tw::BUTTON);
         }
         bar = bar
-            .child(tool_btn("ftb-download").editor_icon("download").tip_above(crate::settings::text("下载"), None).on_mouse_down(
+            .quick(tool_btn("ftb-download").editor_icon("download").tip_above(crate::settings::text("下载"), None).on_mouse_down(
                 MouseButton::Left,
                 act(|e, id, _, cx| {
                     if let Some(BlockKind::File(f)) = e.core.kind_of(id).cloned() {
@@ -1178,6 +1178,7 @@ impl Editor {
                 widths.extend([tw::SEPARATOR, tw::BUTTON]);
             }
         }
+        if crate::ui::document_touch_layout() { return Some(self.bottom_toolbar(bar, false, window, cx)); }
         let (_, w) = toolbar_layout(&widths);
         let x = (f32::from(rect.center().x) - w / 2.).clamp(f32::from(viewport.left()) + 8., (f32::from(viewport.right()) - w - 8.).max(f32::from(viewport.left()) + 8.));
         let above = f32::from(rect.top()) - 8. - TOOLBAR_H;
@@ -1326,7 +1327,6 @@ impl Editor {
     }
 }
 
-#[cfg(target_os = "ios")]
 impl Editor {
     #[cfg(feature = "mobile-qa")]
     pub(super) fn mobile_file_rects(&self) -> Vec<serde_json::Value> {
@@ -1338,8 +1338,9 @@ impl Editor {
         }).collect()
     }
 
+    #[cfg(target_os = "ios")]
     pub(super) fn start_touch_file_resize(&mut self, id: BlockId, axes: (i8, i8), from: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root, cx) { return; }
+        if self.read_only || !self.touch_edit_allowed(cx) { return; }
         let Some(frame) = self.file_preview_frame(id) else { return };
         let Some(block) = self.core.block(id) else { return };
         let BlockKind::File(f) = &block.kind else { return };
@@ -1356,7 +1357,7 @@ impl Editor {
     }
 
     pub(super) fn open_native_file_preview(&mut self, pos: Pos, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root, cx) || self.mobile_file_at(pos).is_none() { return; }
+        if self.read_only || !self.touch_edit_allowed(cx) || self.mobile_file_at(pos).is_none() { return; }
         self.core.clear_block_sel();
         self.core.cell_sel = None;
         self.core.sel = Selection::caret(pos);

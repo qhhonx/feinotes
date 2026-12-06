@@ -188,8 +188,7 @@ impl Editor {
         self.link_text_field.update(cx, |f, cx| f.set_text(&text, cx));
         self.link_field.update(cx, |f, cx| f.set_text(&link, cx));
         self.menu = Some(Menu::Link { block, range, only_link });
-        #[cfg(target_os = "ios")]
-        { let _ = window; self.present_native_link(only_link,cx); }
+        if cfg!(target_os="ios") || crate::ui::document_touch_layout() { self.present_native_link(only_link,cx);cx.notify();return; }
         #[cfg(not(target_os = "ios"))]
         {
         let field = if !only_link && text.is_empty() {
@@ -322,6 +321,7 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(rows)
             .child(button);
+        if crate::ui::document_touch_layout() { return Some(self.bottom_panel(el, window)); }
         Some(at(self.rel(point(x, bottom)), Anchor::TopLeft, el))
     }
 

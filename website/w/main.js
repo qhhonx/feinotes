@@ -2716,6 +2716,16 @@ try{
   reloadDestination=pendingObject||browserWorkspace?null:sharedReloadTarget();
   applyAppearance(preferences);
   wasm.set_shared_only(key.startsWith(sharedOnlyKey));
+  const touchPointer = matchMedia('(pointer: coarse)');
+  const updateTouchLayout = () => wasm.set_document_touch_layout(touchPointer.matches);
+  document.addEventListener('touchstart', event => {
+    if (!touchPointer.matches || event.touches.length !== 1 || !(event.target instanceof HTMLCanvasElement)) return;
+    const x = event.touches[0].clientX;
+    if ((x < 24 || x > document.documentElement.clientWidth - 24)
+        && (wasm.active_personal_document() || wasm.active_shared_route())) event.preventDefault();
+  }, { passive: false });
+  updateTouchLayout();
+  touchPointer.addEventListener('change', updateTouchLayout);
   wasm.start(state,canEdit(),preferences,invitationPreview&&!recovery,demoShares,sharedEditPreview&&!recovery,recovery?.title,!!reloadDestination);
   if(account){
     lastSuccessfulSync=await readSyncTime(key);

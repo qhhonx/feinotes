@@ -43,7 +43,7 @@ pub(crate) fn main_menu(me: &BoardView, window: &mut Window, cx: &mut Context<Bo
         let run = |a: BoardAction| cx.listener(move |me: &mut BoardView, _: &ClickEvent, window, cx| { set_pop(None, cx); me.run(a.clone(), window, cx) });
         let menu = dropdown("board-main-menu-list").min_w(px(232.)).max_w(px(320.))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| if pop(cx) == Some(Pop::MainMenu) { set_pop(None, cx) }))
-            .when(cfg!(target_os = "ios"), |d| {
+            .when(crate::ui::touch_editor_controls(), |d| {
                 let desktop = !me.touch_layout;
                 let mut menu = d.fit(dock.map(|(_, room)| room).unwrap_or_else(|| (f32::from(me.bounds.get().size.height) - 80.).max(80.))).child(div().px(px(8.)).text_size(px(12.)).child(tr("画板布局", "Board layout")));
                 for (id, label, choice) in [("board-layout-touch", tr("触控布局", "Touch"), false), ("board-layout-desktop", tr("键鼠布局", "Keyboard and mouse"), true)] {

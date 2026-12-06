@@ -5,8 +5,10 @@ use crate::{model::{Align, BlockId, BlockKind, ColorName}, settings::tr, theme};
 use gpui::*;
 use serde_json::json;
 
+#[cfg(target_os = "ios")]
 unsafe extern "C" { fn fei_ios_pasteboard_revision() -> i64; }
 
+#[cfg(target_os = "ios")]
 #[derive(serde::Serialize)]
 pub(crate) struct MobileBlockRange {
     count: usize,
@@ -15,6 +17,7 @@ pub(crate) struct MobileBlockRange {
 }
 
 impl Editor {
+    #[cfg(target_os = "ios")]
     pub(crate) fn mobile_block_range(&self) -> Option<MobileBlockRange> {
         if !self.mobile_block_picking || self.read_only { return None; }
         let ids = self.core.block_sel_ids();
@@ -26,7 +29,7 @@ impl Editor {
     }
 
     pub(crate) fn begin_mobile_block_picking(&mut self, anchor: Option<BlockId>, cx: &mut Context<Self>) {
-        if self.read_only || self.marked.is_some() || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+        if self.read_only || self.marked.is_some() || !self.touch_edit_allowed(cx) { return; }
         self.mobile_block_picking = true;
         self.core.clear_block_sel();
         self.core.cell_sel = None;
@@ -35,12 +38,13 @@ impl Editor {
         self.slash = None;
         self.table_menu = None;
         self.format_menu = None;
+        #[cfg(target_os="ios")]
         self.dismiss_touch_menu();
         cx.notify();
     }
 
     pub(super) fn pick_mobile_block(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only || self.marked.is_some() || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+        if self.read_only || self.marked.is_some() || !self.touch_edit_allowed(cx) { return; }
         let Some((pos,_)) = self.pos_at_row(position) else { return };
         if !self.block_bounds.borrow().get(&pos.block).is_some_and(|bounds| bounds.contains(&position)) { return; }
         if self.mobile_block_kind(pos.block).is_none() { return; }
@@ -103,7 +107,7 @@ impl Editor {
     }
 
     pub(crate) fn present_block_controls(&mut self, id: BlockId, cx: &mut Context<Self>) {
-        if self.read_only || self.marked.is_some() || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+        if self.read_only || self.marked.is_some() || !self.touch_edit_allowed(cx) { return; }
         if matches!(self.core.kind_of(id),Some(BlockKind::Grid|BlockKind::Callout {..})) {
             self.core.select_block(id);
             self.present_layout_controls(id,false,cx);
@@ -133,6 +137,7 @@ impl Editor {
         self.menu = None;
         self.slash = None;
         self.table_menu = None;
+        #[cfg(target_os="ios")]
         self.dismiss_touch_menu();
         let action = |key: &str,title: &str,enabled: bool| {
             let mut row = control(key,title,false);
@@ -184,10 +189,11 @@ impl Editor {
                     action("outdent",tr("减少缩进","Outdent"),self.core.can_outdent(id))]),
                 group("clipboard","",false,vec![
                     action("cut",if table { tr("剪切整张表格","Cut entire table") } else { tr("剪切块","Cut block") },true),
-                    action("copy",if table { tr("复制整张表格","Copy entire table") } else { tr("复制块","Copy block") },true),action("paste-after",tr("粘贴","Paste"),self.copied_mobile_block.as_ref().is_some_and(|(revision,_)| *revision == unsafe { fei_ios_pasteboard_revision() })),delete]),
+                    action("copy",if table { tr("复制整张表格","Copy entire table") } else { tr("复制块","Copy block") },true),action("paste-after",tr("粘贴","Paste"),self.copied_mobile_block.as_ref().is_some_and(|(revision,_)| *revision == pasteboard_revision(cx))),delete]),
                 group("types",turn_title,true,turn),group("alignment",tr("对齐","Alignment"),true,alignment),
                 group("colors",tr("块背景色","Block background color"),true,colors)]});
         self.format_menu = Some(stamp);
+        if self.receive_touch_panel(&request, "block") { return; }
         super::format_mobile::show_format_request(&request);
         cx.notify();
     }
@@ -223,10 +229,12 @@ impl Editor {
         let stamp=SelectionStamp::capture(self,if emoji_shortcut {"emoji-shortcut"} else {"container"});
         let request=json!({"serial":stamp.serial,"namespace":"layout","initial":emoji_shortcut.then_some("emoji"),"command":"block-action","title":title,"done":tr("完成","Done"),"context":"","sections":sections});
         self.format_menu=Some(stamp);
+        if self.receive_touch_panel(&request, "block") { return; }
         super::format_mobile::show_format_request(&request);
         cx.notify();
     }
 
+    #[cfg(target_os = "ios")]
     pub(super) fn previewing_callout_colors(&self, selection: &core::BlockSel) -> bool {
         unsafe extern "C" { fn fei_ios_edit_panel_kind() -> u8; }
         selection.anchor == selection.head && matches!(self.core.kind_of(selection.head), Some(BlockKind::Callout { .. }))
@@ -308,6 +316,7 @@ impl Editor {
                 clear,
             ])]});
         self.format_menu = Some(stamp);
+        if self.receive_touch_panel(&request, "block") { return; }
         super::format_mobile::show_format_request(&request);
         cx.notify();
     }
@@ -325,7 +334,7 @@ impl Editor {
         let shortcut = stamp.matches(self, serial, "emoji-shortcut");
         if let Some(choice) = name.strip_prefix("emoji:") {
             if !(shortcut || stamp.matches(self, serial, "container"))
-                || self.read_only || self.composing() || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+                || self.read_only || self.composing() || !self.touch_edit_allowed(cx) { return; }
             let Some(block) = self.enclosing_callout_id() else { return };
             let emoji = if choice == "@random" { super::emoji::random_pick() }
                 else if let Some(emoji) = super::emoji::by_id(choice) { emoji } else { return };
@@ -333,7 +342,7 @@ impl Editor {
             if !shortcut { self.present_layout_controls(block, false, cx); }
             return;
         }
-        if stamp.matches(self,serial,"container") && !self.read_only && self.marked.is_none() && crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) {
+        if stamp.matches(self,serial,"container") && !self.read_only && self.marked.is_none() && self.touch_edit_allowed(cx) {
             if let Some(range)=self.core.block_sel.filter(|r|r.head==r.anchor) {self.apply_layout_control(range.head,name,window,cx);}
             return
         }
@@ -341,7 +350,7 @@ impl Editor {
         let from_caret = stamp.matches(self,serial,"block-from-caret");
         let single = stamp.matches(self,serial,"block") || from_caret;
         if self.read_only || self.marked.is_some() || !(range || single)
-            || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx)
+            || !self.touch_edit_allowed(cx)
         {
             self.invalidate_table_controls();
             return;
@@ -378,8 +387,10 @@ impl Editor {
             let saved = self.core.block_sel;
             let cells = self.core.cell_sel;
             self.core.select_block(id);
+            #[cfg(all(target_family="wasm",feature="web-sync"))]
+            self.copy_mobile_block_to_browser(window,cx);
             if self.copy_selection(cx) {
-                self.copied_mobile_block = Some((unsafe { fei_ios_pasteboard_revision() },block));
+                self.copied_mobile_block = Some((pasteboard_revision(cx),block));
             }
             self.core.block_sel = saved;
             self.core.cell_sel = cells;
@@ -388,7 +399,7 @@ impl Editor {
         }
         if name == "paste-after" {
             let Some((revision,block)) = self.copied_mobile_block.as_ref() else { return };
-            if *revision == unsafe { fei_ios_pasteboard_revision() } {
+            if *revision == pasteboard_revision(cx) {
                 let copy = block.fresh_ids();
                 self.core.insert_blocks_at(vec![copy],id,core::DropPlace::After);
                 self.changed(window,cx);
@@ -448,5 +459,17 @@ impl Editor {
             if selected { self.core.select_block(id); }
             self.present_single_block_controls(id,matches!(self.core.kind_of(id),Some(BlockKind::Table(_))),from_caret,cx);
         }
+    }
+}
+
+fn pasteboard_revision(_cx:&mut App)->i64 {
+    #[cfg(target_os="ios")]
+    { unsafe { fei_ios_pasteboard_revision() } }
+    #[cfg(not(target_os="ios"))]
+    {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h=DefaultHasher::new();
+        _cx.read_from_clipboard().and_then(|item|item.text()).hash(&mut h);
+        h.finish() as i64
     }
 }

@@ -200,7 +200,7 @@ fn text_error(t: &str) -> Option<&'static str> {
 
 impl Editor {
     /// The button at window point `p`.
-    fn button_under(&self, p: Point<Pixels>) -> Option<Pos> {
+    pub(super) fn button_under(&self, p: Point<Pixels>) -> Option<Pos> {
         self.cache.borrow().iter().find_map(|(id, l)| l.button_at(p).map(|ix| Pos::new(*id, ix)))
     }
 
@@ -240,8 +240,7 @@ impl Editor {
         if self.button_under(p) != Some(at) {
             return;
         }
-        #[cfg(target_os = "ios")]
-        if (self.core.file_at(at).is_some() || self.core.button_at(at).is_some() || self.core.reminder_at(at).is_some())
+        if (cfg!(target_os="ios") || crate::ui::document_touch_layout()) && (self.core.file_at(at).is_some() || self.core.button_at(at).is_some() || self.core.reminder_at(at).is_some())
             && self.select_mobile_inline_object(at,cx) { return; }
         if let Some(f) = self.core.file_at(at) {
             return self.open_attachment(&f, cx);
@@ -384,7 +383,6 @@ impl Editor {
         self.begin_button_panel(p,b,None,_window,cx);
     }
 
-    #[cfg(target_os = "ios")]
     pub(super) fn draft_new_button(&mut self, target: super::core::ObjectInsertTarget, action: ButtonAction, window: &mut Window, cx: &mut Context<Self>) {
         let mut button = InlineButton::new(action);
         button.text = crate::settings::label(action.label());
@@ -404,8 +402,7 @@ impl Editor {
         self.slash = None;
         self.dragging = false;
         self.menu = Some(Menu::Button { block: p.block, offset: p.offset });
-        #[cfg(target_os = "ios")]
-        self.present_native_object(cx);
+        if cfg!(target_os="ios") || crate::ui::document_touch_layout() {self.present_native_object(cx);cx.notify();return;}
         #[cfg(not(target_os = "ios"))]
         {
         let fh = self.btn.text.read(cx).focus_handle(cx);
@@ -629,6 +626,7 @@ impl Editor {
             }))
             .child(content)
             .child(footer);
+        if crate::ui::document_touch_layout() { return Some(self.bottom_panel(el, window)); }
         let (pos, corner) = if up { (point(r.left(), r.top() - px(4.)), Anchor::BottomLeft) } else { (point(r.left(), r.bottom() + px(4.)), Anchor::TopLeft) };
         Some(at(self.rel(pos), corner, el))
     }
@@ -694,7 +692,6 @@ impl Editor {
     }
 }
 
-#[cfg(target_os = "ios")]
 impl Editor {
     pub(super) fn native_button_request(&self, cx: &App) -> Option<serde_json::Value> {
         use super::object_mobile::field;

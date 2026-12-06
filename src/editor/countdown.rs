@@ -107,12 +107,9 @@ pub(super) struct Dialog {
     /// The calendar's page.
     month: (i64, u32),
     drop: Option<Drop>,
-    #[cfg(target_os = "ios")]
-    native_error: Option<&'static str>,
-    #[cfg(target_os = "ios")]
-    native_color: Option<String>,
-    #[cfg(target_os = "ios")]
-    native_time_edited: bool,
+        native_error: Option<&'static str>,
+        native_color: Option<String>,
+        native_time_edited: bool,
 }
 
 pub(super) struct CdUi {
@@ -293,8 +290,9 @@ impl R<'_> {
                 .child(div().absolute().left_0().right_0().top(px(top)).bottom_0().bg(theme::rgbaf(255, 255, 255, 0.15))),
         );
 
-        let tools = !self.ghost && !ed.read_only && !cfg!(target_os = "ios") && (ed.cd.hover == Some(id) || ed.cd.palette == Some(id));
-        let tool = |key: &'static str, name: &'static str| Button::ghost((key, id.0)).sized(ButtonSize::Xs).icon(name);
+        let touch = crate::ui::document_touch_layout();
+        let tools = !self.ghost && !ed.read_only && !crate::ui::touch_editor_controls() && (ed.cd.hover == Some(id) || ed.cd.palette == Some(id));
+        let tool = |key: &'static str, name: &'static str| Button::ghost((key, id.0)).sized(ButtonSize::Xs).icon(name).when(touch, |d| d.w(px(44.)).h(px(44.)));
         let toolbar = tools.then(|| {
             div()
                 .absolute()
@@ -312,8 +310,11 @@ impl R<'_> {
                 .child(
                     tool("cd-color", "palette")
                         .ml(px(8.))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_hover(cx.listener(move |e, h: &bool, _, cx| e.cd_palette_hover(id, 0, *h, cx))),
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, _, cx| {
+                            cx.stop_propagation();
+                            if touch { e.cd.palette = (e.cd.palette != Some(id)).then_some(id); cx.notify(); }
+                        }))
+                        .when(!touch, |d| d.on_hover(cx.listener(move |e, h: &bool, _, cx| e.cd_palette_hover(id, 0, *h, cx)))),
                 )
         });
         let picker = (tools && ed.cd.palette == Some(id)).then(|| {
@@ -467,7 +468,7 @@ impl Editor {
 
     // ---- 倒计时设置
 
-    #[cfg(any(target_os = "ios", all(target_os = "macos",feature = "cloudkit-sync")))]
+    #[cfg(any(target_os = "ios", all(target_os = "macos", feature = "cloudkit-sync")))]
     pub(super) fn inspected_countdown(&self) -> Option<BlockId> {
         self.cd.dialog.as_ref().filter(|d| d.insertion.is_none()).map(|d| d.block)
     }
@@ -477,7 +478,6 @@ impl Editor {
         self.begin_countdown(id,c,None,window,cx);
     }
 
-    #[cfg(target_os = "ios")]
     pub(super) fn draft_new_countdown(&mut self,target: super::core::ObjectInsertTarget,window: &mut Window,cx: &mut Context<Self>) {
         self.begin_countdown(self.core.sel.head.block,Countdown::default(),Some(target),window,cx);
     }
@@ -494,10 +494,9 @@ impl Editor {
         self.cd.palette = None;
         self.cd.palette_in = [false; 2];
         self.cd.dialog = Some(Dialog { block: id, insertion, by_date: c.by_date, notify: c.notify, date, time, month: (date.0, date.1), drop: None,
-            #[cfg(target_os = "ios")] native_error: None, #[cfg(target_os = "ios")] native_color: None, #[cfg(target_os = "ios")] native_time_edited: false });
+            native_error: None, native_color: None, native_time_edited: false });
         self.cd_set_mode(c.by_date, cx);
-        #[cfg(target_os = "ios")]
-        self.present_native_object(cx);
+        if cfg!(target_os="ios") || crate::ui::document_touch_layout() {self.present_native_object(cx);cx.notify();return;}
         #[cfg(not(target_os = "ios"))]
         crate::gpui_compat::focus(window, &self.cd.focus, cx);
         let _ = window;
@@ -563,8 +562,7 @@ impl Editor {
         let duration = if d.by_date {
             let end = crate::time::local_to_unix(y, m, dd, h, mi) * 1000;
             if end < now as i64 {
-                #[cfg(target_os = "ios")]
-                if let Some(d) = &mut self.cd.dialog { d.native_error = Some(INVALID_END); }
+                                if let Some(d) = &mut self.cd.dialog { d.native_error = Some(INVALID_END); }
                 self.toast_kind(ToastKind::Error, crate::settings::text(INVALID_END), cx);
                 return;
             }
@@ -584,8 +582,7 @@ impl Editor {
         timer.dhms = dhms;
         timer.date = format!("{y:04}-{m:02}-{dd:02}");
         timer.time = format!("{h:02}:{mi:02}");
-        #[cfg(target_os = "ios")]
-        if let Some(color) = &d.native_color { timer.color = color.clone(); }
+                if let Some(color) = &d.native_color { timer.color = color.clone(); }
         let id = if let Some(target) = d.insertion {
             self.core.commit_countdown_insert(target,timer)
         } else {
@@ -647,6 +644,7 @@ impl Editor {
 
     fn cd_dialog(&self, d: &Dialog, vp: Size<Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let by_date = d.by_date;
+        let touch = crate::ui::document_touch_layout();
         let bounds = &self.cd.bounds;
         // The two choices as option cards: hairline, the accent rim when chosen.
         let option = |key: &'static str, active: bool| {
@@ -664,7 +662,7 @@ impl Editor {
         let open = d.drop;
 
         // 输入倒计时时长
-        let mut items = div().mt(px(12.)).flex();
+        let mut items = div().mt(px(12.)).flex().when(touch, |d| d.flex_wrap().gap(px(6.)));
         for i in 0..4 {
             let active = open == Some(Drop::Dur(i));
             let key: &'static str = ["cd-d", "cd-h", "cd-m", "cd-s"][i];
@@ -692,7 +690,7 @@ impl Editor {
                 div()
                     .flex()
                     .items_center()
-                    .when(i > 0, |d| d.ml(px(16.)))
+                    .when(!touch && i > 0, |d| d.ml(px(16.)))
                     .child(picker)
                     .child(div().ml(px(8.)).line_height(px(22.)).child(crate::settings::text(UNITS[i]))),
             );
@@ -763,7 +761,7 @@ impl Editor {
         let notify = d.notify;
         let check = Checkbox::new(notify);
         let footer = div()
-            .flex()
+            .flex().when(touch, |d| d.flex_wrap().gap(px(8.)))
             .items_center()
             .justify_between()
             .child(
@@ -794,7 +792,7 @@ impl Editor {
         // The dialog: its title, the two options, the footer.
         let dialog = design::Dialog::new("cd-dialog")
             .relative()
-            .w(px(600.))
+            .w(if touch { (vp.width - px(16.)).min(px(600.)) } else { px(600.) })
             .title(crate::settings::text("倒计时设置"))
             // A click anywhere in the dialog first closes the open list and
             // settles typed values; the clicked control may reopen one.
@@ -1005,7 +1003,6 @@ pub(super) fn list_box(id: impl Into<ElementId>) -> Popover {
     Popover::new(id)
 }
 
-#[cfg(target_os = "ios")]
 impl Editor {
     pub(super) fn native_countdown_request(&self, cx: &App) -> Option<serde_json::Value> {
         use super::object_mobile::{date_field,field};
@@ -1041,7 +1038,7 @@ impl Editor {
 
 
     pub(crate) fn mobile_timer_preset(&mut self, target: &str, minutes: u32, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mobile_context_object().as_deref() != Some(target) || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+        if self.mobile_context_object().as_deref() != Some(target) || !self.touch_edit_allowed(cx) { return; }
         let Some(id) = target.strip_prefix("countdown:").and_then(|s|s.strip_suffix(":0")).and_then(|s|s.parse::<u64>().ok()).map(BlockId) else { return };
         if !matches!(self.core.kind_of(id),Some(BlockKind::Countdown(_))) { return; }
         self.core.checkpoint(super::core::EditKind::Other);
@@ -1055,7 +1052,6 @@ impl Editor {
         self.changed_preserving_viewport(window,cx);
     }
 
-    #[cfg(target_os = "ios")]
     pub(super) fn mobile_countdown_event(&mut self, action: &str, edit: Option<(&str,&str)>, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             "object-close"=>self.close_countdown(window,cx),

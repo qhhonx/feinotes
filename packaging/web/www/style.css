@@ -7,6 +7,10 @@
 html, body { width: 100%; height: 100%; overflow: hidden; }
 body { margin: 0; }
 canvas { outline: none; }
+@media (pointer: coarse) {
+  html, body { overscroll-behavior-x: none; }
+  canvas { touch-action: none; }
+}
 #loading {
   position: fixed; inset: 0; z-index: 1; display: flex;
   flex-direction: column; align-items: center; justify-content: center;

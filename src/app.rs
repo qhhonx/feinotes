@@ -2877,7 +2877,7 @@ impl Workspace {
     fn web_compact_tools(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         use crate::editor::keymap::*;
         use crate::settings::tr;
-        if !self.focused_web_editor(window, cx) || self.preview.is_some() { return None; }
+        if crate::ui::document_touch_layout() || !self.focused_web_editor(window, cx) || self.preview.is_some() { return None; }
         let editor = self.editor.as_ref()?;
         let active = editor.read(cx);
         if active.board_open() || active.table_open() { return None; }

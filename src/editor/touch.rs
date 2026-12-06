@@ -1,6 +1,6 @@
 //! Touch selection around the shared Core and the system edit menu.
 use super::{core::{Pos, Selection}, view::Editor};
-use crate::{editor_theme::Theme, model::BlockId};
+use crate::model::BlockId;
 use super::table::{CellSel, CellSelKind};
 use gpui::*;
 use std::cell::{Cell, RefCell};
@@ -374,12 +374,6 @@ impl Editor {
         }
     }
 
-    fn touch_handles(&self) -> Vec<(bool,Point<Pixels>,Pixels)> {
-        if self.core.sel.is_collapsed() || self.core.in_block_mode() || self.core.cell_sel.is_some() { return vec![]; }
-        let (start,end) = self.core.ordered();
-        [(true,start),(false,end)].into_iter().filter_map(|(first,pos)| self.point_of(pos).map(|(p,h)| (first,p,h))).collect()
-    }
-
     pub(super) fn can_touch_table(&self, id: BlockId, cx: &App) -> bool {
         !self.read_only && self.menu.is_none() && self.slash.is_none() && !self.mobile_block_picking
             && self.mobile_table_target().is_some_and(|t| t.0 == id)
@@ -488,17 +482,11 @@ impl Editor {
         }
         match event.phase {
             TouchPhase::Started if !window.default_prevented() => {
-                let candidate = self.touch_handles().into_iter().map(|(first,p,h)| {
-                    let knob = point(p.x,p.y+if first { -px(5.) } else { h+px(5.) });
-                    (first,p,h,(knob-event.start_position).magnitude())
-                }).filter(|(_,_,_,distance)| *distance <= 22.).min_by(|a,b| a.3.total_cmp(&b.3));
-                if let Some((first,p,h,_)) = candidate {
+                if let Some((fixed, offset)) = self.hit_selection_handle(event.start_position) {
                     self.link_ui.click = None;
-                    let (start,end) = self.core.ordered();
-                    let caret = point(p.x,p.y+h/2.);
                     self.dismiss_touch_menu();
                     self.core.break_coalescing();
-                    self.touch.drag = Some(Drag::Handle { before: self.core.sel,fixed: if first { end } else { start },offset: event.start_position-caret });
+                    self.touch.drag = Some(Drag::Handle { before: self.core.sel,fixed,offset });
                     window.prevent_default();
                     cx.stop_propagation();
                 }
@@ -534,23 +522,14 @@ pub(super) fn paint(entity: &Entity<Editor>, bounds: Bounds<Pixels>, window: &mu
         MEDIA_GRIPS.set(ed.touch_media_grips(window, cx).map(|(_, grips)| grips));
     }
     if entity.read(cx).mobile_block_picking { return; }
-    if window.last_input_was_touch() && entity.read(cx).focus.is_focused(window) {
-        let viewport = entity.read(cx).list.viewport_bounds();
-        for (first,p,h) in entity.read(cx).touch_handles() {
-            let knob = point(p.x,p.y+if first { -px(5.) } else { h+px(5.) });
-            if viewport.contains(&knob) {
-                window.paint_quad(fill(Bounds::new(point(p.x-px(1.),p.y),size(px(2.),h)),Theme::caret()));
-                window.paint_quad(fill(Bounds::new(knob-point(px(5.),px(5.)),size(px(10.),px(10.))),Theme::caret()).corner_radii(px(5.)));
-            }
-        }
-    }
+    super::selection_handles::paint(entity, window, cx);
     let e = entity.clone();
     window.on_mouse_event(move |event: &LongPressEvent,phase,window,cx| {
-        if phase.bubble() { e.update(cx,|ed,cx| ed.touch_long_press(event,bounds,window,cx)); }
+        if phase.bubble() { e.update(cx,|ed,cx| {if event.phase!=TouchPhase::Started || !ed.touch_controls.contains(event.start_position){ed.touch_long_press(event,bounds,window,cx);}}); }
     });
     let e = entity.clone();
     window.on_mouse_event(move |event: &TouchDragEvent,phase,window,cx| {
-        if phase.bubble() { e.update(cx,|ed,cx| ed.touch_handle_drag(event,window,cx)); }
+        if phase.bubble() { e.update(cx,|ed,cx| {if event.phase!=TouchPhase::Started || !ed.touch_controls.contains(event.position){ed.touch_handle_drag(event,window,cx);}}); }
     });
 }
 

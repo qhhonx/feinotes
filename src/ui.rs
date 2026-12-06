@@ -407,6 +407,19 @@ thread_local! {
     static WEB_COMPACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+thread_local! {
+    pub(crate) static DOCUMENT_TOUCH_LAYOUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn document_touch_layout() -> bool {
+    cfg!(all(target_family = "wasm", feature = "web-sync")) && DOCUMENT_TOUCH_LAYOUT.get()
+}
+
+/// Body controls are supplied by the native dock on iOS and the GPUI dock in touch layout.
+pub(crate) fn touch_editor_controls() -> bool {
+    cfg!(target_os = "ios") || document_touch_layout()
+}
+
 pub(crate) fn web_compact() -> bool {
     crate::WEB_LIBRARY && WEB_COMPACT.with(|compact| compact.get())
 }

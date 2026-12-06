@@ -131,7 +131,7 @@ fn turn_items() -> impl Iterator<Item = (usize, &'static TurnItem)> {
 
 impl Editor {
     /// The right-click menu at `pos` (page coordinates).
-    pub(super) fn ctx_menu(&self, pos: Point<Pixels>, kind: CtxKind, sub: Option<CtxSub>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn ctx_menu(&self, pos: Point<Pixels>, kind: CtxKind, sub: Option<CtxSub>, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mut p = Panel::new();
         // The caret menu's rows, top down: 粘贴 / 粘贴为纯文本 / 全选, a rule,
         // 插入, a rule, 转换为, 对齐, 上移块, 下移块. Each submenu hangs at its
@@ -308,6 +308,7 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(p.div)
             .children(sub_el);
+        if crate::ui::document_touch_layout() && matches!(kind, CtxKind::Cell { .. }) { return Some(self.bottom_panel(el, window)); }
         Some(at(pos, Anchor::TopLeft, el))
     }
 }

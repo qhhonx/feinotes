@@ -182,7 +182,23 @@ fn add_below_row(open: bool, cx: &Context<Editor>) -> MenuItem {
                 cx.notify();
             }
         }))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, cx.listener(|ed, _, w, cx| {
+            cx.stop_propagation();
+            if crate::ui::document_touch_layout() && let Some(Menu::Block { block, .. }) = ed.menu {
+                ed.open_block_menu(block, true, w, cx);
+            }
+        }))
+}
+
+fn tap_block_sub(sub: BlockSub, cx: &Context<Editor>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |ed, _, window, cx| {
+        if !crate::ui::document_touch_layout() { return; }
+        window.prevent_default(); cx.stop_propagation();
+        if let Some(Menu::Block { sub: current, .. }) = &mut ed.menu {
+            *current = (*current != Some(sub)).then_some(sub);
+            cx.notify();
+        }
+    })
 }
 
 /// Split the basic grid into rows of 6, a plain 6-column grid, so items
@@ -313,22 +329,27 @@ impl Editor {
         self.probes.borrow_mut().clear();
         self.callout_zone.borrow_mut().clear();
         let mut out = vec![];
+        if crate::ui::document_touch_layout() && !self.board_open() && !self.table_open() {
+            let controls = self.render_touch_controls(window, cx);
+            out.extend(controls);
+            return out;
+        }
         if self.read_only {
             // Only the right-click menu's 复制 / 全选.
             if let Some(Menu::Ctx { pos, kind: kind @ CtxKind::ReadOnly { .. }, sub }) = self.menu.clone() {
-                out.extend(self.ctx_menu(pos, kind, sub, cx));
+                out.extend(self.ctx_menu(pos, kind, sub, window, cx));
             }
             return out;
         }
         #[cfg(target_os = "ios")]
         out.extend(self.touch_block_handle(window,cx));
         let menu_el = match self.menu.clone() {
-            Some(Menu::Ctx { pos, kind, sub }) => self.ctx_menu(pos, kind, sub, cx),
+            Some(Menu::Ctx { pos, kind, sub }) => self.ctx_menu(pos, kind, sub, window, cx),
             Some(Menu::OrderedNumber { block, pos, edit, depth }) => self.ordered_number_menu(block, pos, edit, depth, cx),
-            Some(Menu::Block { block, sub }) => self.block_menu(block, sub, cx),
+            Some(Menu::Block { block, sub }) => self.block_menu(block, sub, window, cx),
             Some(Menu::Link { block, range, only_link }) => self.link_panel(block, range, only_link, window, cx),
             Some(Menu::Equation { block, offset }) => self.equation_editor(block, offset, window, cx),
-            Some(Menu::CodeTools { block }) => self.code_tools_menu(block, cx),
+            Some(Menu::CodeTools { block }) => self.code_tools_menu(block, window, cx),
             Some(Menu::Lang { block, selected }) => self.lang_menu(block, selected, window, cx),
             Some(Menu::Emoji { target, selected }) => self.emoji_picker(target, selected, window, cx),
             Some(Menu::CoverEdit) => self.cover_menu(cx),
@@ -346,13 +367,26 @@ impl Editor {
         }
         out.extend(self.mention_panel(window, cx));
         out.extend(self.callout_bar(cx));
-        if let Some(t) = self.toolbar(window, cx) {
-            out.push(t);
+        if crate::ui::document_touch_layout() {
+            let object = self.image_toolbar(window, cx);
+            #[cfg(not(target_os = "ios"))]
+            let object = object.or_else(|| self.file_toolbar(window, cx));
+            out.extend(object.or_else(|| self.table_toolbar(window, cx)).or_else(|| self.toolbar(window, cx)).or_else(|| {
+                if self.menu.is_some() || self.slash.is_some() || self.dragging || !self.focus.is_focused(window) { return None; }
+                let id = self.core.block_sel.map(|s| s.head).or_else(|| {
+                    let id = self.core.sel.head.block;
+                    let kind = self.core.kind_of(id)?;
+                    (self.core.sel.is_collapsed() && !kind.has_text() && !kind.is_container()).then_some(id)
+                })?;
+                Some(self.bottom_toolbar(Toolbar::new("touch-block-toolbar").quick(self.touch_block_button(id, cx)), false, window, cx))
+            }));
+        } else {
+            out.extend(self.toolbar(window, cx));
+            out.extend(self.table_toolbar(window, cx));
+            out.extend(self.image_toolbar(window, cx));
+            #[cfg(not(target_os = "ios"))]
+            out.extend(self.file_toolbar(window, cx));
         }
-        out.extend(self.table_toolbar(window, cx));
-        out.extend(self.image_toolbar(window, cx));
-        #[cfg(not(target_os = "ios"))]
-        out.extend(self.file_toolbar(window, cx));
         out.extend(self.link_card(window, cx));
         out.extend(self.button_layers(window, cx));
         out.extend(self.reminder_layers(window, cx));
@@ -505,7 +539,7 @@ impl Editor {
     }
 
     fn slash_menu_into(&self, window: &Window, cx: &mut Context<Self>, out: &mut Vec<AnyElement>) -> Option<()> {
-        let native=cfg!(target_os="ios");
+        let native=cfg!(target_os="ios") || crate::ui::document_touch_layout();
         let viewport=self.list.viewport_bounds();
         let slash_w=if native { SLASH_W.min(f32::from(viewport.size.width)-16.).max(120.) } else { SLASH_W };
         let max_h=if native { (f32::from(viewport.size.height)-16.).clamp(44.,SLASH_MAX_H) } else { SLASH_MAX_H };
@@ -516,7 +550,7 @@ impl Editor {
                 let (p, lh) = self.point_of(Pos::new(s.block, s.trigger))?;
                 (p, point(p.x, p.y + lh), s.selected, None)
             }
-            (None, Some(Menu::Add { block, selected })) if cfg!(target_os="ios") => {
+            (None, Some(Menu::Add { block, selected })) if native => {
                 let offset=if self.core.sel.head.block==*block { self.core.sel.head.offset } else { 0 };
                 let (p,lh)=self.point_of(Pos::new(*block,offset))?;
                 (p,point(p.x,p.y+lh),*selected,None)
@@ -767,12 +801,12 @@ impl Editor {
 
     // ---- block menu
 
-    fn block_menu(&self, block: BlockId, sub: Option<BlockSub>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn block_menu(&self, block: BlockId, sub: Option<BlockSub>, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let r = self.handle_rect(block, false)?;
         let b = self.core.block(block)?;
         let kind = b.kind.clone();
         if let BlockKind::Table(t) = &kind {
-            return self.table_block_menu(block, (t.header_rows > 0, t.header_col), sub, r, cx);
+            return self.table_block_menu(block, (t.header_rows > 0, t.header_col), sub, r, window, cx);
         }
         let shape = menus::MenuShape::of(&kind);
         let act = |a: BlockAct| {
@@ -822,11 +856,11 @@ impl Editor {
         let (indent_icon, indent_label) = if shape == menus::MenuShape::Text && !self.markdown { ("indent-align", crate::settings::text("缩进和对齐")) } else { ("indent-increase", crate::settings::text("缩进")) };
         m = m.child(
             row("bm-indent", indent_icon, indent_label, true, sub == Some(BlockSub::Indent))
-                .on_mouse_move(set_sub(Some(BlockSub::Indent))),
+                .on_mouse_move(set_sub(Some(BlockSub::Indent))).on_mouse_down(MouseButton::Left, tap_block_sub(BlockSub::Indent, cx)),
         );
         let colorable = shape == menus::MenuShape::Text && !self.markdown;
         if colorable {
-            m = m.child(row("bm-color", "palette", crate::settings::text("颜色"), true, sub == Some(BlockSub::Color)).on_mouse_move(set_sub(Some(BlockSub::Color))));
+            m = m.child(row("bm-color", "palette", crate::settings::text("颜色"), true, sub == Some(BlockSub::Color)).on_mouse_move(set_sub(Some(BlockSub::Color))).on_mouse_down(MouseButton::Left, tap_block_sub(BlockSub::Color, cx)));
         }
         let adding = matches!(sub, Some(BlockSub::Add(_)));
         m = m
@@ -870,9 +904,7 @@ impl Editor {
                 Some(
                     Popover::new("bm-indent-sub")
                         .menu()
-                        .absolute()
-                        .left(px(MENU_W + 4.))
-                        .top(px(indent_y - PAD))
+                        .when(!crate::ui::document_touch_layout(), |d| d.absolute().left(px(MENU_W + 4.)).top(px(indent_y - PAD)))
                         .w(px(MENU_W))
                         .when(shape == menus::MenuShape::Text && !self.markdown, |d| {
                             d.child(align_row("al-l", "align-left", crate::settings::text("左对齐"), crate::shortcuts::hint("editor::AlignLeft", "⌘ + Shift + L"), Align::Left))
@@ -891,10 +923,13 @@ impl Editor {
                 } else {
                     self.color_panel(Some(block), cx).into_any_element()
                 };
-                Some(div().absolute().left(px(MENU_W + 4.)).top(px(color_y - PAD)).child(p).into_any_element())
+                Some(div().when(!crate::ui::document_touch_layout(), |d| d.absolute().left(px(MENU_W + 4.)).top(px(color_y - PAD))).child(p).into_any_element())
             }
             _ => None,
         };
+        if crate::ui::document_touch_layout() {
+            return Some(self.bottom_panel(sub_el.unwrap_or_else(|| m.into_any_element()), window));
+        }
         let el = div()
             .relative()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -935,6 +970,7 @@ impl Editor {
             fonts = fonts.child(swatch(("fc", i), sel, true, font_swatch(*name, *hex)).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |e, _, window, cx| {
+                    if crate::ui::document_touch_layout() { window.prevent_default(); e.menu = None; }
                     cx.stop_propagation();
                     e.apply_color(Some(toggled.clone()), None, window, cx);
                 }),
@@ -954,6 +990,7 @@ impl Editor {
             bgs = bgs.child(swatch(("bc", i), sel, name.is_none(), inner).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |e, _, window, cx| {
+                    if crate::ui::document_touch_layout() { window.prevent_default(); e.menu = None; }
                     cx.stop_propagation();
                     match block {
                         Some(id) => e.set_block_bg(id, toggled.clone(), window, cx),
@@ -982,6 +1019,7 @@ impl Editor {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |e, _, window, cx| {
+                            if crate::ui::document_touch_layout() { window.prevent_default(); e.menu = None; }
                             cx.stop_propagation();
                             match block {
                                 Some(id) => {
@@ -1168,7 +1206,7 @@ impl Editor {
         };
         let focused = self.eq_field.read(cx).is_focused(window);
         let el = Popover::new("equation-editor")
-            .w(px(400.))
+            .w(px(400.).min(if crate::ui::document_touch_layout() { window.fully_visible_bounds().size.width - px(16.) } else { px(400.) }))
             .pt(px(16.))
             .px(px(16.))
             .pb(px(8.))
@@ -1194,12 +1232,13 @@ impl Editor {
                     .text_color(color::muted_foreground())
                     .child(crate::settings::text("按 ESC 完成输入")),
             );
+        if crate::ui::document_touch_layout() { return Some(self.bottom_panel(el, window)); }
         Some(at(self.rel(point(b.left(), b.bottom() + px(4.))), Anchor::TopLeft, el))
     }
 
     // ---- code language picker
 
-    fn code_tools_menu(&self, block: BlockId, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn code_tools_menu(&self, block: BlockId, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let b = self.block_rect(block)?;
         let Some(BlockKind::Code { lang, wrap, .. }) = self.core.kind_of(block) else { return None };
         let (lang, wrap) = (lang.clone(), *wrap);
@@ -1218,6 +1257,7 @@ impl Editor {
             .child(row("code-action-copy", "copy", crate::settings::tr("复制", "Copy").into()).on_mouse_down(MouseButton::Left, cx.listener(move |e, _, _, cx| {
                 cx.stop_propagation(); cx.write_to_clipboard(ClipboardItem::new_string(text.clone())); e.menu = None; cx.notify();
             })));
+        if crate::ui::document_touch_layout() { return Some(self.bottom_panel(el, window)); }
         Some(at(self.rel(point(b.right() - px(4.), b.top() + px(30.))), Anchor::TopRight, el))
     }
 
@@ -1274,20 +1314,63 @@ impl Editor {
         } else {
             (point(x, below), Anchor::TopLeft)
         };
+        if crate::ui::document_touch_layout() { return Some(self.bottom_panel(el, window)); }
         Some(at(self.rel(pos), corner, el))
+    }
+
+    fn touch_block_button(&self, block: BlockId, cx: &Context<Self>) -> Button {
+        Button::ghost("touch-block-menu").editor_icon("grip-vertical").w(px(44.)).h(px(44.))
+            .tip(crate::settings::tr("块操作", "Block actions"), None)
+            .on_mouse_down(MouseButton::Left, cx.listener(move |ed, _, w, cx| {
+                w.prevent_default(); cx.stop_propagation(); ed.touch_panel_open = false; ed.open_block_menu(block, false, w, cx);
+            }))
+    }
+
+    pub(super) fn bottom_panel(&self, panel: impl IntoElement, window: &Window) -> AnyElement {
+        let visible = self.list.viewport_bounds().intersect(&window.fully_visible_bounds());
+        at(self.rel(point(visible.left() + px(8.), visible.bottom() - px(8.))), Anchor::BottomLeft,
+            div().id("touch-operation-panel").max_h((visible.size.height - px(16.)).max(px(44.))).overflow_y_scroll().child(panel))
+    }
+
+    pub(super) fn bottom_toolbar(&self, bar: Toolbar, text: bool, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let visible = self.list.viewport_bounds().intersect(&window.fully_visible_bounds());
+        let width = px(crate::design::toolbar::dock_width(visible.size.width));
+        let button = |id, glyph, label| Button::ghost(id).icon(glyph).w(px(44.)).h(px(44.)).tip(label, None);
+        let more = bar.has_secondary();
+        let bar = bar.touch(width, self.touch_panel_open && self.menu.is_none())
+            .capture_any_mouse_down(|_, w, _| w.prevent_default())
+            .when(more, |bar| bar.quick(button("touch-expand", "ellipsis", crate::settings::tr("更多操作", "More actions"))
+                .selected(self.touch_panel_open).on_mouse_down(MouseButton::Left, cx.listener(|e, _, w, cx| {
+                    w.prevent_default(); cx.stop_propagation(); e.menu = None;
+                    e.touch_panel_open = !e.touch_panel_open; cx.notify();
+                }))))
+            .when(text, |bar| bar.quick(button("touch-input", "keyboard", crate::settings::tr("继续输入", "Continue typing"))
+                .on_mouse_down(MouseButton::Left, cx.listener(|e, _, w, cx| {
+                    w.prevent_default(); cx.stop_propagation(); e.menu = None; e.touch_panel_open = false;
+                    let (_, end) = e.core.ordered(); e.set_caret(end, false);
+                    crate::gpui_compat::focus(w, &e.focus, cx); w.request_virtual_keyboard(); cx.notify();
+                }))))
+            .quick(button("touch-undo", "undo", crate::settings::tr("撤销", "Undo")).disabled(!self.core.can_undo())
+                .on_mouse_down(MouseButton::Left, cx.listener(|e, _, w, cx| {
+                    w.prevent_default(); cx.stop_propagation(); e.menu = None;
+                    e.on_undo(&super::keymap::Undo, w, cx);
+                })));
+        at(self.rel(point(visible.center().x - width / 2., visible.bottom() - px(8.))), Anchor::BottomLeft, bar)
     }
 
     // ---- floating text toolbar
 
     fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if cfg!(target_os = "ios") && (!self.mobile_format || self.read_only) { return None; }
+        let touch = crate::ui::document_touch_layout();
+        if cfg!(target_os = "ios") && ((!self.mobile_format && !touch) || self.read_only) { return None; }
+        if touch && self.read_only { return None; }
         let dropdown = match &self.menu {
             None => None,
             Some(m @ (Menu::TurnInto | Menu::Align | Menu::Color | Menu::TbMore)) => Some(m.clone()),
             _ => return None,
         };
         let sel = self.core.sel;
-        if self.core.cell_sel.is_some() || self.toolbar_hidden || matches!(self.menu, Some(Menu::Equation { .. })) || self.dragging || sel.is_collapsed() && !self.mobile_format || self.core.in_block_mode() || self.slash.is_some() {
+        if self.core.cell_sel.is_some() || (self.toolbar_hidden && !touch) || matches!(self.menu, Some(Menu::Equation { .. })) || self.dragging || sel.is_collapsed() && !self.mobile_format && !touch || self.core.in_block_mode() || self.slash.is_some() {
             return None;
         }
         if !self.focus.is_focused(window) {
@@ -1316,9 +1399,19 @@ impl Editor {
 
         let head_kind = self.core.kind_of(s.block).cloned().unwrap_or(BlockKind::Text);
         let align = self.current_align();
+        if touch && matches!(head_kind, BlockKind::Code { .. }) {
+            let id = s.block;
+            let bar = Toolbar::new("code-toolbar").quick(Button::ghost("touch-code-menu").editor_icon("braces")
+                .w(px(44.)).h(px(44.)).tip(crate::settings::tr("代码操作", "Code actions"), None)
+                .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, w, cx| {
+                    cx.stop_propagation(); w.prevent_default(); e.menu = Some(Menu::CodeTools { block: id }); cx.notify();
+                })));
+            return Some(self.bottom_toolbar(bar, true, window, cx));
+        }
         let mark_btn = |id: &'static str, ic: &'static str, tip: &'static str, keys: &'static str, md: Option<&'static str>, mark: Mark, get: fn(&Marks) -> bool| {
             let active = self.mark_active(get);
             Toggle::new(id).editor_icon(ic).pressed(active)
+                .when(touch, |d| d.w(px(44.)).h(px(44.)))
                 .tip_md(tip, Some(keys), md)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1341,7 +1434,7 @@ impl Editor {
         let turn_below = (window.viewport_size().height - pos.y - px(TOOLBAR_H + 12.)).max(px(0.));
         let turn_above = (pos.y - px(8.)).max(px(0.));
         let turn_up = turn_below < px(338.) && turn_above > turn_below;
-        let turn_height = if turn_up { turn_above } else { turn_below }.min(px(338.));
+        let turn_height = if touch { (window.fully_visible_bounds().size.height - px(112.)).max(px(44.)) } else if turn_up { turn_above } else { turn_below }.min(px(338.));
         let more_height = px(2. * PAD + 2. * row_height());
         let more_above = (pos.y - px(10.)).max(px(0.));
         let more_below = (window.viewport_size().height - pos.y - px(TOOLBAR_H + 12.)).max(px(0.));
@@ -1351,9 +1444,10 @@ impl Editor {
             div()
                 .id("tb-drop")
                 .absolute()
-                .when(matches!(m, Menu::TurnInto) && turn_up, |d| d.bottom(px(TOOLBAR_H + 4.)))
-                .when(!matches!(m, Menu::TurnInto) || !turn_up, |d| d.top(px(TOOLBAR_H + 4.)))
-                .left(px(x))
+                .when(touch, |d| d.bottom(relative(1.)).mb(px(4.)).left_0())
+                .when(!touch && matches!(m, Menu::TurnInto) && turn_up, |d| d.bottom(px(TOOLBAR_H + 4.)))
+                .when(!touch && (!matches!(m, Menu::TurnInto) || !turn_up), |d| d.top(px(TOOLBAR_H + 4.)))
+                .when(!touch, |d| d.left(px(x)))
                 .on_hover(cx.listener(move |e: &mut Editor, h: &bool, _, cx| e.tb_drop_over(m.clone(), 1, *h, cx)))
         };
         // A menu's trigger: its glyph and a chevron, `muted` while the menu is open.
@@ -1376,12 +1470,12 @@ impl Editor {
         let sep = ButtonGroupSeparator::new;
         let bar = Toolbar::new("toolbar")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(trigger("tb-turn", kind_icon(&head_kind), Menu::TurnInto).on_hover(hover(Menu::TurnInto)).on_mouse_down(MouseButton::Left, open(Menu::TurnInto)))
+            .item(sel.is_collapsed(), trigger("tb-turn", kind_icon(&head_kind), Menu::TurnInto).on_hover(hover(Menu::TurnInto)).on_mouse_down(MouseButton::Left, open(Menu::TurnInto)))
             .child(sep())
             .when(!self.markdown, |d| d
                 .child(trigger("tb-align", align_icon, Menu::Align).on_hover(hover(Menu::Align)).on_mouse_down(MouseButton::Left, open(Menu::Align)))
                 .child(sep()))
-            .child(mark_btn("tb-b", "bold", crate::settings::text("粗体"), crate::shortcuts::hint("editor::Bold", "⌘ + B"), Some(crate::settings::text("**文本** 空格")), Mark::Bold, |m| m.bold))
+            .item(!sel.is_collapsed(), mark_btn("tb-b", "bold", crate::settings::text("粗体"), crate::shortcuts::hint("editor::Bold", "⌘ + B"), Some(crate::settings::text("**文本** 空格")), Mark::Bold, |m| m.bold))
             .child(mark_btn("tb-s", "strikethrough", crate::settings::text("删除线"), crate::shortcuts::hint("editor::Strike", "⌘ + Shift + X"), Some(crate::settings::text("~~文本~~ 空格")), Mark::Strike, |m| m.strike))
             .child(mark_btn("tb-i", "italic", crate::settings::text("斜体"), crate::shortcuts::hint("editor::Italic", "⌘ + I"), Some(crate::settings::text("*文本* 空格")), Mark::Italic, |m| m.italic))
             .child(mark_btn("tb-u", "underline", crate::settings::text("下划线"), crate::shortcuts::hint("editor::Underline", "⌘ + U"), Some(crate::settings::text("~文本~ 空格")), Mark::Underline, |m| m.underline))
@@ -1413,7 +1507,7 @@ impl Editor {
                         }),
                     ),
             )
-            .when(!self.markdown, |d| d.child(self.color_split("tb-color", matches!(dropdown, Some(Menu::Color)), cx)))
+            .when(!self.markdown, |d| d.item(!sel.is_collapsed(), self.color_split("tb-color", matches!(dropdown, Some(Menu::Color)), touch, cx)))
             .child(sep())
             .when(can_comment, |d| d.child(Button::ghost("tb-comment").sized(ButtonSize::Sm)
                 .icon("message-square").tip(crate::settings::tr("添加批注", "Add comment"), None)
@@ -1441,6 +1535,23 @@ impl Editor {
                     ),
             );
 
+        let block_target = self.core.parent_of(sel.head.block)
+            .filter(|p| matches!(p.kind, BlockKind::Quote | BlockKind::Callout { .. } | BlockKind::Column { .. }))
+            .map_or(sel.head.block, |p| p.id);
+        let bar = bar.when(touch, |bar| bar.child(self.touch_block_button(block_target, cx)));
+        let bar = bar.when(touch && sel.is_collapsed(), |bar| bar.quick(Button::ghost("touch-insert").icon("plus")
+            .w(px(44.)).h(px(44.)).tip(crate::settings::tr("在下方添加", "Insert below"), None)
+            .on_mouse_down(MouseButton::Left, cx.listener(move |ed, _, w, cx| {
+                w.prevent_default(); cx.stop_propagation(); ed.touch_panel_open = false; ed.open_block_menu(sel.head.block, true, w, cx);
+            }))));
+        let bar = if touch && let Some((block, row, col)) = self.core.cell_of(sel.head.block) {
+            bar.quick(Button::ghost("touch-table-actions").editor_icon("table").w(px(44.)).h(px(44.))
+                .tip(crate::settings::tr("单元格操作", "Cell actions"), None)
+                .on_mouse_down(MouseButton::Left, cx.listener(move |ed, _, w, cx| {
+                    w.prevent_default(); cx.stop_propagation();
+                    ed.menu = Some(Menu::Ctx { pos: Point::default(), kind: CtxKind::Cell { block, row, col }, sub: None }); cx.notify();
+                })))
+        } else { bar };
         let drop_el: Option<AnyElement> = match dropdown {
             Some(Menu::TurnInto) => {
                 let mut list = Popover::new("tb-turn-menu").menu().min_w(px(200.)).fit(f32::from(turn_height)).on_scroll(|_, _, cx| cx.stop_propagation());
@@ -1485,9 +1596,10 @@ impl Editor {
                 Some(drop(Menu::Align, x_align).child(list).into_any_element())
             }
             Some(Menu::Color) => Some(drop(Menu::Color, x_color).child(self.color_panel(None, cx)).into_any_element()),
-            Some(Menu::TbMore) => Some(div().absolute().when(more_up, |d| d.bottom(px(TOOLBAR_H + 4.))).when(!more_up, |d| d.top(px(TOOLBAR_H + 4.))).right_0().child(self.tb_more_menu(cx)).into_any_element()),
+            Some(Menu::TbMore) => Some(div().absolute().when(touch, |d| d.bottom(relative(1.))).when(!touch && more_up, |d| d.bottom(px(TOOLBAR_H + 4.))).when(!touch && !more_up, |d| d.top(px(TOOLBAR_H + 4.))).right_0().child(self.tb_more_menu(cx)).into_any_element()),
             _ => None,
         };
+        if touch { return Some(self.bottom_toolbar(bar.overlays(drop_el), true, window, cx)); }
         Some(at(self.rel(pos), Anchor::TopLeft, bar.overlays(drop_el)))
     }
 }
@@ -1510,12 +1622,12 @@ impl Editor {
     /// `icon-sm` buttons). The A applies the last used colors at once (by
     /// default the yellow highlight); the chevron opens the panel on hover.
     /// The A's colours are content and stay.
-    fn color_split(&self, id: &'static str, open: bool, cx: &Context<Self>) -> ButtonGroup {
+    fn color_split(&self, id: &'static str, open: bool, touch: bool, cx: &Context<Self>) -> ButtonGroup {
         let (lt, lb) = self.last_color.clone();
         ButtonGroup::new()
             .child(
                 Button::ghost((id, 0usize))
-                    .sized(ButtonSize::Sm)
+                    .sized(ButtonSize::Sm).when(touch, |d| d.w(px(44.)).h(px(44.)))
                     .child(
                         div()
                             .size(px(20.))
@@ -1543,7 +1655,7 @@ impl Editor {
             )
             .child(
                 Button::ghost((id, 1usize))
-                    .sized(ButtonSize::Sm)
+                    .sized(ButtonSize::Sm).when(touch, |d| d.w(px(44.)).h(px(44.)))
                     .icon("chevron-down")
                     .selected(open)
                     .on_hover(cx.listener(|e, h: &bool, _, cx| e.tb_drop_over(Menu::Color, 0, *h, cx)))
@@ -1572,8 +1684,10 @@ impl Editor {
     /// The toolbar over selected table cells: no text toolbar and no
     /// context menu, so this bar carries the cell operations.
     fn table_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let touch = crate::ui::document_touch_layout();
+        if touch && self.read_only { return None; }
         let mobile = cfg!(target_os = "ios");
-        if mobile && (!self.mobile_format || self.read_only) { return None; }
+        if mobile && ((!self.mobile_format && !touch) || self.read_only) { return None; }
         let s = self.core.cell_sel?;
         let dropdown = match &self.menu {
             None => None,
@@ -1637,14 +1751,15 @@ impl Editor {
         let turn_below = (window.viewport_size().height - y - px(TOOLBAR_H + 12.)).max(px(0.));
         let turn_above = (y - px(8.)).max(px(0.));
         let turn_up = turn_below < px(338.) && turn_above > turn_below;
-        let turn_height = if turn_up { turn_above } else { turn_below }.min(px(338.));
+        let turn_height = if touch { (window.fully_visible_bounds().size.height - px(112.)).max(px(44.)) } else if turn_up { turn_above } else { turn_below }.min(px(338.));
         let drop = |m: Menu, x: f32| {
             div()
                 .id("ttb-drop")
                 .absolute()
-                .when(matches!(m, Menu::TurnInto) && turn_up, |d| d.bottom(px(TOOLBAR_H + 4.)))
-                .when(!matches!(m, Menu::TurnInto) || !turn_up, |d| d.top(px(TOOLBAR_H + 4.)))
-                .left(px(x))
+                .when(touch, |d| d.bottom(relative(1.)).mb(px(4.)).left_0())
+                .when(!touch && matches!(m, Menu::TurnInto) && turn_up, |d| d.bottom(px(TOOLBAR_H + 4.)))
+                .when(!touch && (!matches!(m, Menu::TurnInto) || !turn_up), |d| d.top(px(TOOLBAR_H + 4.)))
+                .when(!touch, |d| d.left(px(x)))
                 .on_hover(cx.listener(move |e: &mut Editor, h: &bool, _, cx| e.tb_drop_over(m.clone(), 1, *h, cx)))
         };
         // A menu's trigger: its glyph and a chevron, `muted` while the menu is open.
@@ -1654,6 +1769,7 @@ impl Editor {
         let mark_btn = |id: &'static str, ic: &'static str, tip: &'static str, keys: &'static str, md: Option<&'static str>, mark: Mark, get: fn(&Marks) -> bool| {
             let active = self.mark_active(get);
             Toggle::new(id).editor_icon(ic).pressed(active)
+                .when(touch, |d| d.w(px(44.)).h(px(44.)))
                 .tip_md(tip, Some(keys), md)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1697,8 +1813,8 @@ impl Editor {
         };
         let mut bar = Toolbar::new("table-toolbar")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(merge_btn)
-            .when(!md, |d| d.child(sep()).child(
+            .quick(merge_btn)
+            .when(!md, |d| d.child(sep()).quick(
                 Button::ghost("ttb-bg").sized(ButtonSize::Sm).editor_icon("palette").selected(matches!(dropdown, Some(Menu::CellBg)))
                     .when(!matches!(dropdown, Some(Menu::CellBg)), |d| d.tip_above(crate::settings::text("单元格背景颜色"), None))
                     .on_mouse_down(MouseButton::Left, toggle(Menu::CellBg)),
@@ -1721,7 +1837,7 @@ impl Editor {
             .child(mark_btn("ttb-i", "italic", crate::settings::text("斜体"), crate::shortcuts::hint("editor::Italic", "⌘ + I"), Some(crate::settings::text("*文本* 空格")), Mark::Italic, |m| m.italic))
             .child(mark_btn("ttb-u", "underline", crate::settings::text("下划线"), crate::shortcuts::hint("editor::Underline", "⌘ + U"), Some(crate::settings::text("~文本~ 空格")), Mark::Underline, |m| m.underline))
             .child(mark_btn("ttb-code", "code", crate::settings::text("代码"), crate::shortcuts::hint("editor::InlineCode", "⌘ + Control + C"), Some(crate::settings::text("`代码`")), Mark::Code, |m| m.code))
-            .when(!md, |d| d.child(self.color_split("ttb-color", matches!(dropdown, Some(Menu::Color)), cx)));
+            .when(!md, |d| d.child(self.color_split("ttb-color", matches!(dropdown, Some(Menu::Color)), touch, cx)));
         if whole {
             let label = match s.kind {
                 CellSelKind::Cols => crate::settings::text("删除列"),
@@ -1831,9 +1947,10 @@ impl Editor {
                 Some(drop(Menu::Align, x_align).child(list).into_any_element())
             }
             Some(Menu::Color) => Some(drop(Menu::Color, x_color).child(self.color_panel(None, cx)).into_any_element()),
-            Some(Menu::CellBg) => Some(div().absolute().top(px(TOOLBAR_H + 4.)).left(px(x_bg)).child(self.cell_bg_panel(cur_bg, cx)).into_any_element()),
+            Some(Menu::CellBg) => Some(div().absolute().when(touch, |d| d.bottom(relative(1.)).left_0()).when(!touch, |d| d.top(px(TOOLBAR_H + 4.)).left(px(x_bg))).child(self.cell_bg_panel(cur_bg, cx)).into_any_element()),
             _ => None,
         };
+        if touch { return Some(self.bottom_toolbar(bar.overlays(drop_el), false, window, cx)); }
         Some(at(self.rel(point(x, y)), Anchor::TopLeft, bar.overlays(drop_el)))
     }
 
@@ -1877,7 +1994,7 @@ impl Editor {
 
     /// The handle menu of a table: 缩进›, 剪切 / 复制 / 删除, the 标题行 /
     /// 标题列 switches, 均分列宽 and 在下方添加.
-    fn table_block_menu(&self, block: BlockId, (hrow, hcol): (bool, bool), sub: Option<BlockSub>, r: Bounds<Pixels>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn table_block_menu(&self, block: BlockId, (hrow, hcol): (bool, bool), sub: Option<BlockSub>, r: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let act = |a: BlockAct| {
             cx.listener(move |e: &mut Editor, _: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
@@ -1902,7 +2019,7 @@ impl Editor {
         let m = Popover::new("block-menu")
             .menu()
             .w(px(MENU_W))
-            .child(row("bm-indent", "indent-align", crate::settings::text("缩进"), true, sub == Some(BlockSub::Indent)).on_mouse_move(set_sub(Some(BlockSub::Indent))))
+            .child(row("bm-indent", "indent-align", crate::settings::text("缩进"), true, sub == Some(BlockSub::Indent)).on_mouse_move(set_sub(Some(BlockSub::Indent))).on_mouse_down(MouseButton::Left, tap_block_sub(BlockSub::Indent, cx)))
             .child(separator_h().on_mouse_move(set_sub(None)))
             .child(plain("bm-cut", "scissors", crate::settings::text("剪切"), BlockAct::Cut))
             .child(plain("bm-copy", "copy", crate::settings::text("复制"), BlockAct::Copy))
@@ -1932,14 +2049,13 @@ impl Editor {
             };
             Popover::new("bm-indent-sub")
                 .menu()
-                .absolute()
-                .left(px(MENU_W + 4.))
-                .top_0()
+                .when(!crate::ui::document_touch_layout(), |d| d.absolute().left(px(MENU_W + 4.)).top_0())
                 .w(px(MENU_W))
                 .child(indent_row("in-inc", "indent-increase", crate::settings::text("增加缩进"), None, self.core.can_indent(block), BlockAct::Indent))
                 .child(indent_row("in-dec", "indent-decrease", crate::settings::text("减少缩进"), Some("Shift + Tab"), self.core.can_outdent(block), BlockAct::Outdent))
                 .into_any_element()
         });
+        if crate::ui::document_touch_layout() { return Some(self.bottom_panel(sub_el.unwrap_or_else(|| m.into_any_element()), window)); }
         let el = div()
             .relative()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

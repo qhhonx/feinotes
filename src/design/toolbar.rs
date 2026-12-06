@@ -22,6 +22,11 @@ use gpui::*;
 /// spacing={1}`, shadcn's text-formatting example).
 pub const TOOLBAR_PAD: f32 = 4.;
 pub const TOOLBAR_GAP: f32 = 4.;
+pub(crate) const TOUCH_EDGE: f32 = 8.;
+pub(crate) fn dock_width(board_width: Pixels) -> f32 {
+    (f32::from(board_width) - 2. * TOUCH_EDGE).clamp(44., 408.)
+}
+
 /// Its items are `sm` (h-8), so the bar is 40 tall.
 pub const TOOLBAR_H: f32 = 32. + 2. * TOOLBAR_PAD;
 /// Widths of what goes in a toolbar, for callers that place a dropdown under an item.
@@ -174,22 +179,35 @@ impl RenderOnce for ButtonGroupSeparator {
 /// A floating toolbar: the popover's face and edge (`shadow::popover()`), p-1, its items 4 apart
 /// in one row. `overlay` hangs dropdowns off it (absolutely placed, from its top-left corner).
 #[derive(IntoElement)]
-pub struct Toolbar { pop: super::Popover, items: Vec<AnyElement>, over: Vec<AnyElement> }
+pub struct Toolbar { pop: super::Popover, items: Vec<(bool, AnyElement)>, over: Vec<AnyElement>, touch: Option<(Pixels, bool)> }
 
 impl Toolbar {
-    pub fn new(id: impl Into<ElementId>) -> Self { Toolbar { pop: super::Popover::new(id), items: vec![], over: vec![] } }
+    pub fn new(id: impl Into<ElementId>) -> Self { Toolbar { pop: super::Popover::new(id), items: vec![], over: vec![], touch: None } }
+    pub fn has_secondary(&self) -> bool { self.items.iter().any(|(primary, _)| !primary) }
+    /// A primary item stays in the quick row on touch screens. Desktop retains insertion order.
+    pub fn quick(self, e: impl IntoElement) -> Self { self.item(true, e) }
+    pub fn item(mut self, primary: bool, e: impl IntoElement) -> Self { self.items.push((primary, e.into_any_element())); self }
+    pub fn touch(mut self, width: Pixels, expanded: bool) -> Self { self.touch = Some((width, expanded)); self }
     pub fn overlay(mut self, e: impl IntoElement) -> Self { self.over.push(e.into_any_element()); self }
     pub fn overlays(mut self, e: impl IntoIterator<Item = impl IntoElement>) -> Self { self.over.extend(e.into_iter().map(|e| e.into_any_element())); self }
 }
-impl ParentElement for Toolbar { fn extend(&mut self, e: impl IntoIterator<Item = AnyElement>) { self.items.extend(e) } }
+impl ParentElement for Toolbar { fn extend(&mut self, e: impl IntoIterator<Item = AnyElement>) { self.items.extend(e.into_iter().map(|el| (false, el))) } }
 impl Styled for Toolbar { fn style(&mut self) -> &mut StyleRefinement { self.pop.style() } }
 impl InteractiveElement for Toolbar { fn interactivity(&mut self) -> &mut Interactivity { self.pop.interactivity() } }
 impl StatefulInteractiveElement for Toolbar {}
 
 impl RenderOnce for Toolbar {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        if let Some((width, expanded)) = self.touch {
+            let (primary, secondary): (Vec<_>, Vec<_>) = self.items.into_iter().partition(|(quick, _)| *quick);
+            let row = || div().flex().items_center().gap(px(4.));
+            return self.pop.relative().w(width).p(px(TOOLBAR_PAD))
+                .when(expanded, |d| d.child(row().flex_wrap().pb(px(4.)).children(secondary.into_iter().map(|(_, el)| el))))
+                .child(row().justify_center().children(primary.into_iter().map(|(_, el)| el)))
+                .children(self.over);
+        }
         self.pop.relative().p(px(TOOLBAR_PAD))
-            .child(div().h(px(TOOLBAR_H - 2. * TOOLBAR_PAD)).flex().items_center().gap(px(TOOLBAR_GAP)).children(self.items))
+            .child(div().h(px(TOOLBAR_H - 2. * TOOLBAR_PAD)).flex().items_center().gap(px(TOOLBAR_GAP)).children(self.items.into_iter().map(|(_, el)| el)))
             .children(self.over)
     }
 }

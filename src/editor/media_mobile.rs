@@ -6,6 +6,10 @@ use serde_json::{Value,json};
 use crate::model::{BlockKind,BlockId};
 
 impl Editor {
+    fn pick_touch_photo(&mut self,window:&mut Window,cx:&mut Context<Self>){
+        #[cfg(target_os="ios")] self.pick_photo(window,cx);
+        #[cfg(not(target_os="ios"))] self.run_slash(SlashKind::Image,window,cx);
+    }
     fn mobile_attachments(&self) -> Vec<(BlockId,String,Option<std::path::PathBuf>)> {
         let mut items = Vec::new();
         self.core.doc.for_each_block(|block| {
@@ -21,6 +25,7 @@ impl Editor {
         items
     }
 
+    #[cfg(target_os = "ios")]
     pub(crate) fn present_attachment_controls(&mut self, _cx: &mut Context<Self>) {
         let stamp = SelectionStamp::capture(self,"attachments");
         let mut actions: Vec<_> = self.mobile_attachments().into_iter().map(|(id,title,path)| {
@@ -45,16 +50,35 @@ impl Editor {
             "context":"","sections":[group("attachments",tr("当前文档","Current document"),false,actions)]});
         self.format_menu = Some(stamp);
         self.table_menu = None;
+        #[cfg(target_os="ios")]
         self.dismiss_touch_menu();
-        if let Ok(json) = std::ffi::CString::new(request.to_string()) { unsafe { fei_ios_present_format_controls(json.as_ptr()); } }
+        if !self.receive_touch_panel(&request, "sections") {
+            #[cfg(target_os="ios")]
+            if let Ok(json) = std::ffi::CString::new(request.to_string()) { unsafe { fei_ios_present_format_controls(json.as_ptr()); } }
+        }
     }
 
     pub(crate) fn mobile_attachment_action(&mut self, serial: u64, name: &str, cx: &mut Context<Self>) {
         let Some(stamp) = self.format_menu.take() else { return };
         if !stamp.matches(self,serial,"attachments") { self.invalidate_table_controls(); return; }
         let target = name.parse::<u64>().ok().and_then(|id|self.mobile_attachments().into_iter().find(|(block,_,_)|block.0==id));
-        let Some((_,title,Some(path))) = target.filter(|(_,_,p)|p.as_ref().is_some_and(|p|p.is_file())) else { self.toast(tr("文件不存在","File not found"),cx); return };
-        if let (Ok(path),Ok(title)) = (std::ffi::CString::new(path.to_string_lossy().as_bytes()),std::ffi::CString::new(title)) {
+        #[cfg(all(target_family="wasm", feature="web-sync"))]
+        {
+            if let Some((id,title,_))=&target{
+                match self.core.kind_of(*id){
+                    Some(BlockKind::File(f))=>{let f=f.clone();self.open_attachment(&f,cx);}
+                    Some(BlockKind::Image{src,..})=>{crate::browser_sync::preview_attachment(src,title,self.web_shared_route.as_deref());}
+                    _=>{}
+                }
+            }
+            return;
+        }
+        #[cfg(not(target_family="wasm"))]
+        let Some((_,_title,Some(path))) = target.filter(|(_,_,p)|p.as_ref().is_some_and(|p|p.is_file())) else { self.toast(tr("文件不存在","File not found"),cx); return };
+        #[cfg(not(any(target_os="ios",target_family="wasm")))]
+        { cx.open_url(&path.to_string_lossy()); }
+        #[cfg(target_os="ios")]
+        if let (Ok(path),Ok(title)) = (std::ffi::CString::new(path.to_string_lossy().as_bytes()),std::ffi::CString::new(_title)) {
             unsafe { fei_ios_preview_named_file(path.as_ptr(),title.as_ptr()); }
         }
     }
@@ -75,7 +99,7 @@ impl Editor {
     }
 
     pub(crate) fn mobile_quick_insert(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only || self.composing() || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+        if self.read_only || self.composing() || !self.touch_edit_allowed(cx) { return; }
         if matches!(key,"insert-table-row" | "insert-table-column") {
             let Some((table,row,col)) = self.mobile_table_target() else { return };
             let Some(t) = self.core.table(table) else { return };
@@ -102,7 +126,7 @@ impl Editor {
             "insert-checklist" => SlashKind::Todo, "insert-code" => SlashKind::Code, _ => return };
         if self.markdown && !menus::markdown_ok(kind) { return; }
         if kind == SlashKind::Link { self.link_from_selection(window,cx); }
-        else if key == "insert-photo" { self.pick_photo(window,cx); }
+        else if key == "insert-photo" { self.pick_touch_photo(window,cx); }
         else { self.run_slash(kind,window,cx); }
     }
 
@@ -125,7 +149,7 @@ impl Editor {
     }
 
     fn present_insert_request(&mut self, below: bool, cx: &mut Context<Self>) {
-        if self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+        if self.read_only || !self.touch_edit_allowed(cx) { return; }
         self.table_menu = None;
         let stamp = SelectionStamp::capture(self,if below { "insert-below" } else { "insert" });
         let items = self.mobile_insert_items();
@@ -165,14 +189,18 @@ impl Editor {
         let request = json!({"serial":stamp.serial,"namespace":"insert","command":"insert-action","title":tr("插入内容","Insert content"),"done":tr("完成","Done"),
             "context":"","sections":sections});
         self.format_menu = Some(stamp);
+        #[cfg(target_os="ios")]
         self.dismiss_touch_menu();
-        if let Ok(json) = std::ffi::CString::new(request.to_string()) { unsafe { fei_ios_present_format_controls(json.as_ptr()); } }
+        if !self.receive_touch_panel(&request, "sections") {
+            #[cfg(target_os="ios")]
+            if let Ok(json) = std::ffi::CString::new(request.to_string()) { unsafe { fei_ios_present_format_controls(json.as_ptr()); } }
+        }
     }
 
     pub(crate) fn mobile_insert_action(&mut self, serial: u64, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(stamp) = self.format_menu.take() else { return };
         let below = stamp.matches(self,serial,"insert-below");
-        if !(below || stamp.matches(self,serial,"insert")) || self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { self.invalidate_table_controls(); return; }
+        if !(below || stamp.matches(self,serial,"insert")) || self.read_only || !self.touch_edit_allowed(cx) { self.invalidate_table_controls(); return; }
         let kind = self.mobile_insert_items().into_iter().find(|(index,item)|insert_key(*index,item.kind) == name).map(|(_,item)|item.kind);
         if kind.is_none() && name != "photos" { return; }
         crate::gpui_compat::focus(window,&self.focus,cx);
@@ -186,7 +214,7 @@ impl Editor {
             self.set_caret(super::core::Pos::new(paragraph,0),false);
             self.changed(window,cx);
         }
-        if name == "photos" { self.pick_photo(window,cx); return; }
+        if name == "photos" { self.pick_touch_photo(window,cx); return; }
         let Some(kind) = kind else { return };
         if kind == SlashKind::Link {
             if self.core.sel.head.block != super::core::TITLE && !self.core.is_code(self.core.sel.head.block) { self.link_from_selection(window,cx); }
@@ -194,6 +222,8 @@ impl Editor {
         }
         self.run_slash(kind,window,cx);
         if matches!(kind,SlashKind::Text | SlashKind::Heading(_) | SlashKind::Ordered | SlashKind::Bullet | SlashKind::Todo | SlashKind::Code | SlashKind::Quote | SlashKind::Callout | SlashKind::Grid | SlashKind::Table | SlashKind::Divider) {
+            window.request_virtual_keyboard();
+            #[cfg(target_os="ios")]
             gpui_mobile::show_keyboard();
         }
     }
@@ -206,13 +236,17 @@ impl Editor {
             "text_editable":!only_link,"remove":(!url.is_empty()).then(||tr("移除链接","Remove link"))});
         self.format_menu = Some(stamp);
         self.table_menu = None;
+        #[cfg(target_os="ios")]
         self.dismiss_touch_menu();
-        if let Ok(json) = std::ffi::CString::new(request.to_string()) { unsafe { fei_ios_present_link_form(json.as_ptr()); } }
+        if !self.receive_touch_panel(&request, "link") {
+            #[cfg(target_os="ios")]
+            if let Ok(json) = std::ffi::CString::new(request.to_string()) { unsafe { fei_ios_present_link_form(json.as_ptr()); } }
+        }
     }
 
     pub(crate) fn mobile_link_command(&mut self, serial: u64, action: &str, value: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let valid = self.format_menu.as_ref().is_some_and(|stamp| stamp.matches(self,serial,"link"));
-        if !valid || (action != "link-cancel" && (self.read_only || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx))) { self.invalidate_table_controls(); return; }
+        if !valid || (action != "link-cancel" && (self.read_only || !self.touch_edit_allowed(cx))) { self.invalidate_table_controls(); return; }
         let Some(Menu::Link { block,range,.. }) = self.menu.clone() else { self.invalidate_table_controls(); return };
         match action {
             "link-cancel" => self.close_link_panel(window,cx),
@@ -224,6 +258,7 @@ impl Editor {
                 #[derive(serde::Deserialize)] struct Fields { text: String, url: String }
                 let fields = value.and_then(|v|serde_json::from_str::<Fields>(v).ok());
                 let Some(fields) = fields.filter(|f|super::link::is_link_input(f.url.trim())) else {
+                    #[cfg(target_os="ios")]
                     if let Ok(message) = std::ffi::CString::new(tr("请输入有效的链接。","Enter a valid link.")) { unsafe { fei_ios_link_error(serial,message.as_ptr()); } }
                     return;
                 };
@@ -240,7 +275,8 @@ fn insert_key(index: usize, kind: SlashKind) -> String {
     match kind { SlashKind::Image=>"image".into(),SlashKind::File=>"file".into(),SlashKind::Link=>"link".into(),SlashKind::Table=>"table".into(),SlashKind::Divider=>"divider".into(),SlashKind::Board=>"board".into(),_=>format!("slash:{index}") }
 }
 
-pub(super) fn dismiss_link_form() { unsafe { fei_ios_dismiss_link_form(); } }
+pub(super) fn dismiss_link_form() { #[cfg(target_os="ios")] unsafe { fei_ios_dismiss_link_form(); } }
+#[cfg(target_os = "ios")]
 unsafe extern "C" {
     fn fei_ios_present_format_controls(json: *const std::ffi::c_char);
     fn fei_ios_present_link_form(json: *const std::ffi::c_char);
