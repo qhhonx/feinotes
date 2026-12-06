@@ -31,6 +31,8 @@ pub(crate) enum CloudSyncPhase {
 pub(crate) enum BrowserSavePhase {
     #[default]
     Saved,
+    Pending,
+    Synced,
     Saving,
     Syncing,
     Offline,
@@ -287,6 +289,8 @@ pub fn set_download_progress(status: String) {
 #[wasm_bindgen]
 pub fn set_save_status(status: String, phase: Option<String>) -> Result<(), JsValue> {
     let phase = match phase.as_deref() {
+        Some("pending") => BrowserSavePhase::Pending,
+        Some("synced") => BrowserSavePhase::Synced,
         Some("saving") => BrowserSavePhase::Saving,
         Some("syncing") => BrowserSavePhase::Syncing,
         Some("offline") => BrowserSavePhase::Offline,

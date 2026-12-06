@@ -521,8 +521,7 @@ pub struct Workspace {
     /// The keyboard's height last frame (iOS): when it grows, the caret is scrolled back into view.
     keyboard_inset: f32,
     pub(crate) web_directory_open: bool,
-    pub(crate) web_format_open: bool,
-    web_folder_scroll: std::collections::HashMap<String, Point<Pixels>>,
+    web_folder_scroll: std::collections::HashMap<(String, bool), Point<Pixels>>,
     /// Narrowing the window hid the sidebar (not the user): widening it until
     /// the sidebar fits shows it again.
     sidebar_auto_hidden: bool,
@@ -999,7 +998,6 @@ impl Workspace {
             widen_from: None,
             keyboard_inset: 0.,
             web_directory_open: false,
-            web_format_open: false,
             web_folder_scroll: std::collections::HashMap::new(),
             sidebar_auto_hidden: false,
             sidebar_drag: false,
@@ -1295,7 +1293,6 @@ impl Workspace {
         if crate::ui::web_compact() {
             self.remember_web_folder_scroll();
             self.web_directory_open = false;
-            self.web_format_open = false;
         }
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]
         {
@@ -2019,7 +2016,6 @@ impl Workspace {
         if crate::ui::web_compact() {
             self.remember_web_folder_scroll();
             self.web_directory_open = false;
-            self.web_format_open = false;
         }
         self.crumb_menu = None;
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]
@@ -2806,18 +2802,21 @@ impl Workspace {
     pub(crate) fn remember_web_folder_scroll(&mut self) {
         if crate::ui::web_compact() && self.view == View::Folder
             && let Some(id) = &self.folder_current {
-            self.web_folder_scroll.insert(id.clone(), self.home.folder_list_scroll.offset());
+            let scroll = if self.home.grid { self.home.folder_grid_scroll.0.borrow().base_handle.clone() } else { self.home.folder_list_scroll.clone() };
+            self.web_folder_scroll.insert((id.clone(), self.home.grid), scroll.offset());
         }
     }
 
     pub(crate) fn restore_web_folder_scroll(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::ui::web_compact() && let Some(offset) = self.web_folder_scroll.get(id).copied() {
+        if crate::ui::web_compact() && let Some(offset) = self.web_folder_scroll.get(&(id.to_owned(), self.home.grid)).copied() {
             let target = id.to_owned();
+            let grid = self.home.grid;
             let workspace = cx.weak_entity();
             window.on_next_frame(move |_, cx| {
                 let _ = workspace.update(cx, |w, cx| {
-                    if w.view == View::Folder && w.folder_current.as_deref() == Some(&target) {
-                        w.home.folder_list_scroll.set_offset(offset);
+                    if w.view == View::Folder && w.folder_current.as_deref() == Some(&target) && w.home.grid == grid {
+                        let scroll = if grid { w.home.folder_grid_scroll.0.borrow().base_handle.clone() } else { w.home.folder_list_scroll.clone() };
+                        scroll.set_offset(offset);
                         cx.notify();
                     }
                 });
@@ -2872,43 +2871,6 @@ impl Workspace {
     fn focused_web_editor(&self, window: &Window, cx: &App) -> bool {
         crate::ui::web_compact() && self.view == View::Doc && self.editor.as_ref()
             .is_some_and(|editor| editor.read(cx).focus.is_focused(window) && !editor.read(cx).read_only)
-    }
-
-    fn web_compact_tools(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use crate::editor::keymap::*;
-        use crate::settings::tr;
-        if crate::ui::document_touch_layout() || !self.focused_web_editor(window, cx) || self.preview.is_some() { return None; }
-        let editor = self.editor.as_ref()?;
-        let active = editor.read(cx);
-        if active.board_open() || active.table_open() { return None; }
-        let block = active.core.sel.head.block;
-        let can_use_block = block != crate::editor::core::TITLE;
-        let command = |id, icon, label, action: Box<dyn Action>| {
-            crate::design::Button::ghost(id).min_w(px(44.)).h(px(44.)).icon(icon).tip(label, None)
-                .on_mouse_down(MouseButton::Left, |_, window, cx| { window.prevent_default(); cx.stop_propagation(); })
-                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
-        };
-        let format = div().flex().flex_wrap().gap(px(2.)).px(px(9.)).border_t_1().border_color(crate::ui::list_line())
-            .child(command("compact-bold", "bold", tr("粗体", "Bold"), Box::new(Bold)))
-            .child(command("compact-italic", "italic", tr("斜体", "Italic"), Box::new(Italic)))
-            .child(command("compact-underline", "underline", tr("下划线", "Underline"), Box::new(Underline)))
-            .child(command("compact-heading", "heading-1", tr("标题", "Heading"), Box::new(TurnH1)))
-            .child(command("compact-todo", "list-todo", tr("清单", "Checklist"), Box::new(TurnTodo)));
-        let insert = editor.clone();
-        let edit_block = editor.clone();
-        let tool = |id, icon, label| crate::design::Button::ghost(id).min_w(px(44.)).h(px(44.)).icon(icon).tip(label, None)
-            .on_mouse_down(MouseButton::Left, |_, window, cx| { window.prevent_default(); cx.stop_propagation(); });
-        Some(div().id("compact-web-tools").flex_none().flex().flex_col().bg(Theme::bg_body()).border_t_1().border_color(crate::ui::list_line())
-            .when(self.web_format_open, |d| d.child(format))
-            .child(div().flex().items_center().justify_between().px(px(8.))
-                .child(tool("compact-format", "", tr("文字与段落", "Text and paragraph")).label("Aa")
-                    .selected(self.web_format_open).on_click(cx.listener(|w, _, _, cx| { w.web_format_open = !w.web_format_open; cx.notify(); })))
-                .child(tool("compact-insert", "plus", tr("插入", "Insert")).disabled(!can_use_block)
-                    .on_click(move |_, window, cx| insert.update(cx, |e, cx| e.open_block_menu(block, true, window, cx))))
-                .child(tool("compact-block", "ellipsis", tr("块操作", "Block actions")).disabled(!can_use_block)
-                    .on_click(move |_, window, cx| edit_block.update(cx, |e, cx| e.open_block_menu(block, false, window, cx))))
-                .child(command("compact-undo", "undo", tr("撤销", "Undo"), Box::new(Undo))))
-            .into_any_element())
     }
 
     fn top_bar(&self, pane_w: f32, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3135,7 +3097,7 @@ impl Workspace {
                         {
                             let unread = self.editor.as_ref().is_some_and(|ed| ed.read(cx).has_unread_replies(cx));
                             seg("document-comments", "").when(compact, |d| d.size(px(actions_h))).child(crate::ui::status_icon(
-                                "message-square", crate::ui::navigation_icon_size(16.), crate::design::color::foreground(), unread))
+                                "message-square", crate::ui::header_icon_size(), crate::design::color::foreground(), unread))
                                 .tip(if unread { crate::settings::tr("批注 · 有未读回复", "Comments · Unread replies") }
                                     else { crate::settings::tr("批注", "Comments") }, None)
                         }
@@ -3442,7 +3404,7 @@ impl Render for Workspace {
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]
         crate::browser_sync::publish_location(self);
         let compact = crate::ui::web_compact();
-        if !compact { self.web_directory_open = false; self.web_format_open = false; }
+        if !compact { self.web_directory_open = false; }
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         if window.is_window_active() || crate::devtools::scripted() { self.remember_library_location(); }
         crate::design::menu::set_viewport(window);
@@ -3631,7 +3593,6 @@ impl Render for Workspace {
                         )
                         .children(self.render_shortcuts(cx)),
                 )
-                .children(self.web_compact_tools(window, cx))
                 .into_any_element(),
             View::Home if self.is_shared() => self.render_shared_waiting(cx),
             View::Home => self.render_home(window, cx),

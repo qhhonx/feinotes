@@ -70,6 +70,8 @@ const englishCloudCopy=new Map([
   ['已退出 iCloud。','Signed out of iCloud.'],
   ['尚未配置 CloudKit Web 授权','CloudKit Web authorization is not configured.'],
   ['CloudKit Web 配置无效','The CloudKit Web configuration is invalid.'],
+  ['已保存到此浏览器 · 待同步','Saved in this browser · Pending sync'],
+  ['已同步','Synced'],
   ['同步中…','Syncing…'],
 ]);
 const cloudText=text=>document.documentElement.lang==='en'?(englishCloudCopy.get(text)??text):text;
@@ -77,7 +79,7 @@ const cloudLabels={
   'cloud-title':'iCloud 同步','apple-sign-in-button':'在 Apple 窗口登录',sync:'立即同步',
   'shared-check':'检查共享区',signout:'退出 iCloud','cloud-back':'返回',
 };
-let saveStatusText='正在打开文档库…',accountLabel='此浏览器',connectionText='';
+let saveStatusText='正在打开文档库…',saveStatusPhase='saving',accountLabel='此浏览器',connectionText='';
 let ready=false,db,config,transport,authorization,setupPromise,account=null,epoch=0,serial=Promise.resolve(),timer,syncing=false,dirty=false;
 let key='local',writer=false,releaseLock,authGeneration=0;
 let saveRevision=0;
@@ -194,10 +196,11 @@ function pollPresence(){
   }).finally(()=>{session.pending=false;});
 }
 
-function status(text){
+function status(text,phase='saved'){
   saveStatusText=text;
+  saveStatusPhase=phase;
   $('status').textContent=cloudText(text);
-  if(ready)queueMicrotask(()=>wasm.set_save_status($('status').textContent));
+  if(ready)queueMicrotask(()=>wasm.set_save_status($('status').textContent,saveStatusPhase));
 }
 function setAccountLabel(text){
   accountLabel=text;
@@ -231,7 +234,7 @@ function message(text,kind='info'){
   if(ready)drawMessage();
   if(text&&kind!=='info')messageTimer=setTimeout(()=>message(''),3000);
 }
-function fail(e){message(e?.userMessage||e?.message||(typeof e==='string'?e:'iCloud 操作未完成，请重试。'));status(e?.localSaveFailed?'本地保存失败 · 可导出恢复副本':'尚未同步 · 请重试');}
+function fail(e){message(e?.userMessage||e?.message||(typeof e==='string'?e:'iCloud 操作未完成，请重试。'));status(e?.localSaveFailed?'本地保存失败 · 可导出恢复副本':'尚未同步 · 请重试',e?.localSaveFailed?'failed':'attention');}
 function acquire(key){
   return new Promise((resolve,reject)=>{
     navigator.locks.request('feinotes:'+libraryScope+key,{ifAvailable:true},lock=>{
@@ -261,10 +264,10 @@ async function persist(){
   if(revision!==saveRevision||wasm.has_pending_document_save())return false;
   dirty=false;
   const pending=pendingUploadCount(JSON.parse(state));
-  status(account&&cloudReadOnly?'iCloud · 只读预览':account&&pending?'已保存到此浏览器 · 待同步':'已保存到此浏览器');
+  status(account&&cloudReadOnly?'iCloud · 只读预览':account&&pending?'已保存到此浏览器 · 待同步':'已保存到此浏览器',account&&cloudReadOnly?'read-only':account&&pending?'pending':'saved');
   return true;
 }
-function markUnsaved(){saveRevision++;dirty=true;status('正在保存…');}
+function markUnsaved(){saveRevision++;dirty=true;status('正在保存…','saving');}
 function scheduleSave(){markUnsaved();clearTimeout(timer);timer=setTimeout(()=>run(async()=>{if(await persist()&&account)void sync({afterCurrent:true});}),400);}
 function hasUnsavedChanges(){return ready&&writer&&(dirty||wasm.has_pending_document_save());}
 function updateConnectionState(){
@@ -575,6 +578,7 @@ async function readSharedBodyAssets(cloud,scope,owner,route,current,apply,
   }
 }
 function applyPersonalBody(edits,current){
+  if(!edits.length)return;
   return run(async()=>{
     if(!current())return;
     const {cursor}=JSON.parse(wasm.export_state());
@@ -670,8 +674,8 @@ async function loadDocumentBody(target,action){
       const stored=JSON.parse(wasm.export_state());
       const edits=await cloud.readDocumentScope(target.note,current,stored.received);
       await applyPersonalBody(edits,current);
-      if(open&&cloudReadOnly&&!finishOpen())return;
-      const readingAssets=()=>current()&&(!cloudReadOnly||exportBody||inView());
+      if(open&&!finishOpen())return;
+      const readingAssets=()=>current()&&(exportBody||inView());
       if(readingAssets()){
         const paths=new Set(JSON.parse(wasm.missing_body_asset_paths(target.id)));
         if(paths.size){
@@ -679,7 +683,6 @@ async function loadDocumentBody(target,action){
           await applyPersonalBody(assets,readingAssets);
         }
       }
-      if(open&&!opened)finishOpen();
     }
     if(exportBody&&current()){
       wasm.finish_body_export(target.id,target.location,printing);
@@ -749,6 +752,17 @@ async function syncSharedWrites(cloud,active){
   try{return await work;}
   finally{if(sharedTask===work)sharedTask=null;}
 }
+async function refreshPrivateBodyAssets(cloud,active){
+  const note=wasm.active_personal_document();
+  const sameDocument=()=>active()&&wasm.active_personal_document()===note;
+  const paths=cloudReadOnly&&note&&sameDocument()?new Set(JSON.parse(wasm.missing_body_asset_paths(note))):null;
+  if(paths?.size){
+    const {received}=JSON.parse(wasm.export_state());
+    const edits=await cloud.readDocumentScope(assetScope,sameDocument,received,paths)
+      .catch(error=>{if(sameDocument())throw error;return [];});
+    await applyPersonalBody(edits,sameDocument);
+  }
+}
 async function pullPrivateChanges(cloud,active){
   for(let pages=0;pages<200;pages++){
     if(!active())return false;
@@ -766,22 +780,7 @@ async function pullPrivateChanges(cloud,active){
       return !writer||persist();
     });
     if(!applied)return false;
-    if(!page.more){
-      const sameDocument=()=>active()&&wasm.active_personal_document()===note;
-      const paths=cloudReadOnly&&note&&sameDocument()?new Set(JSON.parse(wasm.missing_body_asset_paths(note))):null;
-      if(paths?.size){
-        const {received}=JSON.parse(wasm.export_state());
-        const edits=await cloud.readDocumentScope(assetScope,sameDocument,received,paths)
-          .catch(error=>{if(sameDocument())throw error;return [];});
-        if(edits.length)await run(async()=>{
-          if(!sameDocument())return;
-          const {cursor}=JSON.parse(wasm.export_state());
-          wasm.import_changes(JSON.stringify({edits,uploaded:[],cursor}));
-          if(writer)await persist();
-        });
-      }
-      return active();
-    }
+    if(!page.more)return active();
   }
   throw new Error('同步记录较多，请再次同步以继续');
 }
@@ -793,7 +792,7 @@ async function sync({afterCurrent=false}={}){
   const active=()=>startEpoch===epoch&&cloud===transport&&network===networkRevision&&navigator.onLine;
   try{
     if(!await run(()=>active()&&(!writer||persist()))||dirty||!active())return;
-    status('同步中…');
+    status('同步中…','syncing');
     if(!cloudReadOnly)await cloud.ensureZone(active);
     const previousOwners=wasm.owned_share_roots();
     // Pull before upload so a remote deletion cannot resurrect a note.
@@ -807,8 +806,9 @@ async function sync({afterCurrent=false}={}){
       if(active())void refreshShared({validateOnly:checkedAt!==0});
     }
     if(cloudReadOnly){
+      if(!cloud.sharedOnly&&active())await refreshPrivateBodyAssets(cloud,active);
       if(active()){
-        status('iCloud · 只读预览');
+        status('iCloud · 只读预览','read-only');
         await markSynced();
         if(active())setCloudSyncPhase('up-to-date');
       }
@@ -854,6 +854,7 @@ async function sync({afterCurrent=false}={}){
       if(!saved)return;
     }
     if(sharedFailure)throw sharedFailure;
+    if(!cloud.sharedOnly&&active())await refreshPrivateBodyAssets(cloud,active);
     if(active()){
       const snapshot=JSON.parse(wasm.export_state());
       const {held,pending,conflicts,shared_moves}=snapshot;
@@ -862,7 +863,7 @@ async function sync({afterCurrent=false}={}){
       const receiving=Object.keys(pending??{}).length>0;
       const conflicted=Object.keys(conflicts??{}).length>0;
       message('');
-      status(dirty?'正在保存…':pausedMove?'有移动需要处理':conflicted?'有文档需要处理':held?.length?'有待处理的恢复副本':uploading?'已保存到此浏览器 · 待同步':receiving?'等待应用同步记录':'已同步');
+      status(dirty?'正在保存…':pausedMove?'有移动需要处理':conflicted?'有文档需要处理':held?.length?'有待处理的恢复副本':uploading?'已保存到此浏览器 · 待同步':receiving?'等待应用同步记录':'已同步',dirty?'saving':pausedMove||conflicted||held?.length?'attention':uploading?'pending':receiving?'syncing':'synced');
       if(!dirty&&!pausedMove&&!conflicted&&!held?.length&&!uploading&&!receiving){
         await markSynced();
         if(active())setCloudSyncPhase('up-to-date');
@@ -871,13 +872,13 @@ async function sync({afterCurrent=false}={}){
   }catch(e){if(active()){
     if(isExpiredSession(e)){
       requireSignIn('Apple 会话已失效，请重新登录。');
-      if(!cloudReadOnly){status('待同步 · 请重新登录');message('已缓存文档和待同步修改都保留在此浏览器。');}
+      if(!cloudReadOnly){status('待同步 · 请重新登录','attention');message('已缓存文档和待同步修改都保留在此浏览器。');}
     }
     else{
       const quota=[e?.ckErrorCode,e?.serverErrorCode].includes('QUOTA_EXCEEDED');
       setCloudSyncPhase(e?.localSaveFailed?'local-save-failed':quota?'quota':'retry');
       fail(e);
-      if(!e?.localSaveFailed&&!dirty)status('同步未完成 · 已保存在此浏览器');
+      if(!e?.localSaveFailed&&!dirty)status('同步未完成 · 已保存在此浏览器','attention');
     }
   }}
   finally{
@@ -1884,7 +1885,7 @@ function applyLanguage(language){
     if(id!=='apple-sign-in-button'||!authorization)$(id).textContent=cloudText(label);
   }
   setAccountLabel(accountLabel);
-  status(saveStatusText);
+  status(saveStatusText,saveStatusPhase);
   $('cloud-status').textContent=cloudText(navigator.onLine?connectionText:'当前离线，请联网后重新连接 iCloud。');
   if(config)$('cloud-environment').textContent=cloudText(config.environment==='development'?'开发环境':'正式环境');
   updateConnectionState();
@@ -2083,7 +2084,7 @@ window.addEventListener('offline',()=>{
   cloudSyncPhase='';
   if(ready)wasm.set_cloud_trial('unavailable');
   if($('settings').open)openAccount();else updateConnectionState();
-  status(account?'离线待同步':'离线 · 已保存到此浏览器');resetShared(true);
+  status(account?'离线待同步':'离线 · 已保存到此浏览器','offline');resetShared(true);
 });
 function checkVisible(){
   if(document.hidden)return;

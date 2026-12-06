@@ -568,7 +568,7 @@ impl Workspace {
         let body = if children.is_empty() {
             let empty = if self.home.tab == crate::home::HomeTab::Starred { tr("这里还没有收藏的文档", "Nothing starred here yet") } else { tr("这个文件夹还是空的", "This folder is empty") };
             crate::trash::empty_state("illus/empty-list.svg", empty).into_any_element()
-        } else if self.home.grid && !mobile { self.render_home_grid(&children, true, window, cx) } else { self.render_home_list(&children, true, cx) };
+        } else if self.home.grid { self.render_home_grid(&children, true, window, cx) } else { self.render_home_list(&children, true, cx) };
         div().size_full().flex().flex_col().child(header).child(div().h(px(8.)).flex_none()).child(body).into_any_element()
     }
 

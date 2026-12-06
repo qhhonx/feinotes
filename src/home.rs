@@ -432,7 +432,7 @@ pub struct Home {
     grid_scroll: UniformListScrollHandle,
     list_scroll: ScrollHandle,
     /// A folder's page has its own scroll positions, so 主页 keeps its place.
-    folder_grid_scroll: UniformListScrollHandle,
+    pub(crate) folder_grid_scroll: UniformListScrollHandle,
     pub(crate) folder_list_scroll: ScrollHandle,
     grid_scrollbar: Rc<crate::design::ScrollBar>,
     list_scrollbar: Rc<crate::design::ScrollBar>,
@@ -1303,7 +1303,7 @@ impl Workspace {
         } else { shared_body };
         let body = if let Some(body) = shared_body { body } else if entries.is_empty() && (self.home.grid || self.home.tab == HomeTab::Recent) {
             empty_state("illus/empty-list.svg", crate::settings::text("当前列表暂无内容")).into_any_element()
-        } else if self.home.grid && !mobile {
+        } else if self.home.grid {
             self.render_home_grid(&entries, false, window, cx)
         } else {
             self.render_home_list(&entries, false, cx)
@@ -1462,7 +1462,7 @@ impl Workspace {
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]
         self.home.folders.web_drop_bounds.borrow_mut().clear();
         let grid_scroll = if in_folder { &self.home.folder_grid_scroll } else { &self.home.grid_scroll };
-        let main_w = f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. };
+        let main_w = f32::from(window.viewport_size().width) - if !crate::ui::web_compact() && self.sidebar_open { self.sidebar_w(window) } else { 0. };
         let avail = (main_w - 48.).max(1.);
         let entries = entries.clone();
         let mixed = entries.iter().any(|e| e.meta.folder.is_some() && e.note.is_none());

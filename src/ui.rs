@@ -980,6 +980,8 @@ pub(crate) fn compact_navigation_action_size() -> f32 { 44. + theme::navigation_
 
 pub(crate) fn navigation_icon_size(base: f32) -> f32 { base + theme::navigation_offset() }
 
+pub(crate) fn header_icon_size() -> f32 { navigation_icon_size(if web_compact() { 20. } else { 16. }) }
+
 pub(crate) fn navigation_segments_height() -> f32 { crate::design::geo().seg_h + theme::navigation_offset() }
 
 pub(crate) fn navigation_segment(id: impl Into<ElementId>, label: impl Into<SharedString>) -> crate::design::Segment {
@@ -991,7 +993,7 @@ pub(crate) fn navigation_segment(id: impl Into<ElementId>, label: impl Into<Shar
 
 pub(crate) fn navigation_button(id: &'static str, name: &'static str, base: f32) -> crate::design::Button {
     let offset = theme::navigation_offset();
-    crate::design::Button::ghost(id).icon(name).icon_size(navigation_icon_size(16.)).size(px(base + offset))
+    crate::design::Button::ghost(id).icon(name).icon_size(header_icon_size()).size(px(base + offset))
 }
 
 /// shadcn's Breadcrumb (the user's call, 2026-11-25): the crumbs before the page, their separators
@@ -1147,7 +1149,7 @@ impl crate::app::Workspace {
             button.rounded(px(6.)).bg(rgb(if open { ud::B700 } else { ud::B600 })).text_color(white())
                 .text_size(px(navigation_font_size())).font_weight(FontWeight::NORMAL).line_height(px(navigation_line_height()))
                 .hover(|s| s.bg(rgb(ud::B700))).active(|s| s.bg(rgb(ud::B800)))
-                .child(icon("shared-document", navigation_icon_size(16.), white()))
+                .child(icon("shared-document", header_icon_size(), white()))
                 .when(self.header_action_labels(window), |d| d.px(px(10.)).whitespace_nowrap().child(label))
         } else {
             grouped_toolbar_control(button, 8., Theme::fill_hover, Some(Theme::fill_pressed))

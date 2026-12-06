@@ -478,7 +478,9 @@ impl Workspace {
         let (phase, detail) = crate::browser_sync::save_status();
         if detail.is_empty() { return None; }
         let (glyph, label) = match phase {
-            BrowserSavePhase::Saved => ("check", tr("已保存", "Saved")),
+            BrowserSavePhase::Saved => ("check", tr("已存本机", "Saved locally")),
+            BrowserSavePhase::Pending => ("cloud", tr("待同步", "Pending sync")),
+            BrowserSavePhase::Synced => ("check", tr("已同步", "Synced")),
             BrowserSavePhase::Saving => ("storage", tr("保存中", "Saving")),
             BrowserSavePhase::Syncing => ("cloud", tr("同步中", "Syncing")),
             BrowserSavePhase::Offline => ("cloud", tr("离线", "Offline")),
