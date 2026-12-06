@@ -267,6 +267,7 @@ impl WebWindowInner {
             this.canvas.set_pointer_capture(event.pointer_id()).ok();
 
             if pointer_type == "touch" {
+                this.keyboard_requested_for_touch_end.set(false);
                 // Android can reopen a manually dismissed keyboard on the
                 // next touch even without another focus() call. Disarm the
                 // still-focused mirror before the browser handles that
@@ -353,6 +354,11 @@ impl WebWindowInner {
                     }
                     _ => false,
                 };
+                // On iOS, finish requests from this tap in the matching touchend
+                // so WebKit sees focus inside its native text-input gesture.
+                this.handling_ios_touch_release.set(completes_tap && event.is_trusted()
+                    && matches!(platform_info(&this.browser_window).os, gpui::OperatingSystem::Ios));
+
                 // A recognized tap is dispatched synchronously inside this
                 // call, so the text-input check below sees the state the tap
                 // produced.
@@ -380,6 +386,7 @@ impl WebWindowInner {
                 {
                     this.show_virtual_keyboard();
                 }
+                this.handling_ios_touch_release.set(false);
                 this.schedule_ime_mirror_sync();
                 return;
             }
@@ -485,8 +492,12 @@ impl WebWindowInner {
     /// transfer pointer-event cancellation to the corresponding touch event.
     /// During native scrolling, touchend may be non-cancelable.
     fn register_touch_end(self: &Rc<Self>) -> EventListenerHandle {
+        let this = Rc::clone(self);
         self.listen_non_passive("touchend", move |event: JsValue| {
             let event: web_sys::Event = event.unchecked_into();
+            if event.is_trusted() && this.keyboard_requested_for_touch_end.replace(false) {
+                this.show_virtual_keyboard();
+            }
             if event.cancelable() {
                 event.prevent_default();
             }
@@ -511,10 +522,9 @@ impl WebWindowInner {
     ///
     /// Mobile browsers show the keyboard only when an editable element is
     /// focused from within a user gesture, so this runs while the tap's
-    /// `pointerup` is still on the stack (by which point GPUI has usually
-    /// painted a frame since the `MouseDown`, so the input handler reflects
-    /// the tap's focus change). This also handles an editable tap after manual
-    /// dismissal, when editability stayed true and no focus transition fires.
+    /// release event is still on the stack. On iOS, requests during a touch
+    /// `pointerup` are coalesced into one focus at `touchend`. This also handles
+    /// an editable tap after manual dismissal, when no focus transition fires.
     ///
     /// We don't use `navigator.virtualKeyboard` here because it's
     /// Chromium-only.
@@ -522,8 +532,14 @@ impl WebWindowInner {
         if !self.touch_input {
             return;
         }
+        if self.handling_ios_touch_release.get() {
+            self.keyboard_requested_for_touch_end.set(true);
+            return;
+        }
         let was_enabled = self.ime_mirror.virtual_keyboard_enabled();
-        self.ime_mirror.set_virtual_keyboard_enabled(true);
+        if !was_enabled {
+            self.ime_mirror.set_virtual_keyboard_enabled(true);
+        }
         // Trigger a focus event only when the keyboard actually needs
         // summoning. Cycling focus on every tap would restart the IME
         // connection right as the keyboard reads the tapped caret's context,

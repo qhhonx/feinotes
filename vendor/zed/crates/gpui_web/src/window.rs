@@ -84,6 +84,8 @@ pub(crate) struct WebWindowInner {
     /// pans must leave them untouched, or scrolling over editable content
     /// flickers the keyboard and drags the caret around.
     pub(crate) touch_tap_candidate: Cell<Option<(i32, Point<Pixels>)>>,
+    pub(crate) handling_ios_touch_release: Cell<bool>,
+    pub(crate) keyboard_requested_for_touch_end: Cell<bool>,
     mql_handle: RefCell<Option<MqlHandle>>,
     pending_physical_size: Cell<Option<(u32, u32)>>,
     raf_id: Cell<Option<i32>>,
@@ -224,6 +226,8 @@ impl WebWindow {
             suppress_focus_status_events: Cell::new(false),
             gesture_start_visual_viewport_height: Cell::new(0.0),
             touch_tap_candidate: Cell::new(None),
+            handling_ios_touch_release: Cell::new(false),
+            keyboard_requested_for_touch_end: Cell::new(false),
             mql_handle: RefCell::new(None),
             pending_physical_size: Cell::new(None),
             raf_id: Cell::new(None),
@@ -804,6 +808,7 @@ impl PlatformWindow for WebWindow {
         if !self.inner.touch_input {
             return;
         }
+        self.inner.keyboard_requested_for_touch_end.set(false);
         self.inner.ime_mirror.set_virtual_keyboard_enabled(false);
         // Restart the browser input session without a software keyboard, but
         // keep receiving hardware keys that can move the caret back into an

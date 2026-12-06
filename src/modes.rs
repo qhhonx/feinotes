@@ -255,6 +255,8 @@ impl Workspace {
                 crate::gpui_compat::focus(window, &ed.read(cx).focus_handle(cx), cx);
                 #[cfg(target_os = "ios")]
                 if !reading { gpui_mobile::show_keyboard(); }
+                #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+                if !reading { window.request_virtual_keyboard(); }
             }
         }
         if show_confirmation {
@@ -293,6 +295,7 @@ impl Workspace {
                         w.set_mode(false, window, cx);
                     } else if let Some(editor) = &w.editor {
                         crate::gpui_compat::focus(window, &editor.read(cx).focus_handle(cx), cx);
+                        window.request_virtual_keyboard();
                     }
                     cx.notify();
                 })))
