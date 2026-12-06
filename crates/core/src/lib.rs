@@ -25,7 +25,7 @@ pub mod file_ids;
 pub mod fei_comments;
 pub mod feishu_pages;
 pub mod find;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 pub mod git_history;
 #[cfg(test)]
 mod format_fuzz_tests;

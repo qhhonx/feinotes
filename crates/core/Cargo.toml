@@ -49,6 +49,8 @@ rusqlite = { version = ">=0.40.2, <=0.41.1", features = ["bundled"] }
 # requests, which curl run once per request can't do. iOS uses NSURLSession (the app's `url_session`).
 [target.'cfg(not(any(target_family = "wasm", target_os = "ios")))'.dependencies]
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "socks-proxy"] }
+# Git history is for file libraries. iOS uses the native app's local document versions.
+gix = { version = "0.91", default-features = false, features = ["sha1", "revision"] }
 [target.'cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))'.dependencies]
 keyring = "=4.2.0"
 # Android: the app sets keyring-core's default store to the Android Keystore's (src/android.rs).
@@ -62,8 +64,6 @@ apple-native-keyring-store = { version = "=1.0.3", features = ["protected"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 # Cloud sync: the session in the system keychain, the live feed, the sign-in's PKCE.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-# A folder's history in Git (`git_history`): pure Rust, no `git` on the system, no network.
-gix = { version = "0.91", default-features = false, features = ["sha1", "revision"] }
 tungstenite = { version = "=0.29.0", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 sha2 = "0.10.9"
 

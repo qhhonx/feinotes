@@ -3877,7 +3877,7 @@ impl Store {
         #[cfg(feature = "sqlite-store")]
         if self.sqlite_manages(id) { return self.save_now(id, doc); }
         // an agent's save is remembered by file, so a page open in Quiet names who changed it (`outside_author`)
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
         if crate::provenance::actor().kind.is_agent() && let Some(rel) = self.index.get(id).map(|m| m.rel.clone()) {
             crate::git_history::note_writer(&self.library_id(), &rel, &crate::git_history::author_of(&crate::provenance::actor()));
         }
@@ -3923,13 +3923,13 @@ impl Store {
     /// Who changed `id` outside: the author of the folder's latest Git commit of it when that is
     /// not the user (an agent's round), else 「另一个程序」.
     fn outside_author(&self, id: &str) -> String {
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
         if let (Some(rel), lib) = (self.index.get(id).map(|m| m.rel.clone()), self.library_id())
             && !lib.is_empty()
             && let Ok(Some(h)) = crate::git_history::History::open(&self.top_dir, &lib)
             && let Ok(log) = h.log(1, Some(&rel))
             && let Some(c) = log.first().filter(|c| c.author != "你") { return c.author.clone() }
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
         if let Some(rel) = self.index.get(id).map(|m| m.rel.clone()) && let Some(who) = crate::git_history::last_writer(&self.library_id(), &rel) { return who }
         let _ = id;
         "另一个程序".into()

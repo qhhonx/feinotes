@@ -4,16 +4,16 @@
 //! files changed again since, and a save that merged a change made outside.
 //! The history itself is `fdl_core::git_history`; this file only asks, schedules and shows.
 
-#![cfg_attr(target_family = "wasm", allow(dead_code))]
+#![cfg_attr(any(target_family = "wasm", target_os = "ios"), allow(dead_code))]
 
 use crate::app::Workspace;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 use crate::design::{Avatar, Button, ButtonSize, Dialog, R, color, geo, scrim};
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 use crate::settings::tr;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 use fdl_core::git_history::{self, Change, Choices, History, Kind};
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -62,7 +62,7 @@ pub struct Row {
     pub library: String,
     pub files: usize,
     /// What it did (`git_history::Kind`), and the one file it changed, if one: the title is worded from these.
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
     pub kind: fdl_core::git_history::Kind,
     pub one: Option<String>,
     /// That file's document title, looked up once the list is read.
@@ -79,7 +79,7 @@ pub struct FileRow { pub path: String, pub what: &'static str, pub lines: Vec<fd
 type Dirty = BTreeMap<PathBuf, (String, BTreeSet<String>)>;
 
 /// The user's saved edits as one commit per folder, 「你」 the author (off the window's thread).
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 fn commit_dirty(dirty: Dirty) {
     for (dir, (lib, paths)) in dirty {
         let paths: Vec<String> = paths.into_iter().collect();
@@ -90,7 +90,7 @@ fn commit_dirty(dirty: Dirty) {
 }
 
 /// The open folders: directory, key, library id.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 fn folders(w: &Workspace) -> Vec<(PathBuf, String, String)> {
     w.store.top_keys_dirs().into_iter().filter_map(|(key, dir)| {
         let id = w.store.with(Some(&crate::shared_store::top_row(&key)), |s| Ok(s.library_id())).ok().filter(|i| !i.is_empty())
@@ -101,7 +101,7 @@ fn folders(w: &Workspace) -> Vec<(PathBuf, String, String)> {
 
 /// A row's title in the interface's language, from what the commit did and the document it changed;
 /// the user's own `git commit` keeps its subject.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 fn row_title(r: &Row) -> String {
     let (doc, n) = (r.doc.as_deref(), r.files);
     match (r.kind, doc) {
@@ -118,7 +118,7 @@ fn row_title(r: &Row) -> String {
 }
 
 /// An author as the interface names them: the agents by their own names, ours in its language.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 fn author_name(author: &str) -> String {
     match author {
         "你" => tr("你", "You").to_string(),
@@ -129,10 +129,10 @@ fn author_name(author: &str) -> String {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 fn name(dir: &std::path::Path) -> String { dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 impl Workspace {
     /// Whether some open folder has a history (设置's 改动记录 row), looked at again when asked.
     pub(crate) fn history_look(&mut self) -> bool {
@@ -458,8 +458,8 @@ impl Workspace {
     }
 }
 
-/// The web demo has no Git (gix doesn't build for wasm32): nothing is recorded or asked.
-#[cfg(target_family = "wasm")]
+/// The web demo and the native iOS app do not record file-library history in Git.
+#[cfg(any(target_family = "wasm", target_os = "ios"))]
 impl Workspace {
     pub(crate) fn history_look(&mut self) -> bool { false }
     pub(crate) fn history_saved(&mut self, id: &str, cx: &mut Context<Self>) { self.take_outside_merge(id, cx); }

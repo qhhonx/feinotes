@@ -82,8 +82,8 @@ fn part(title: &'static str, badge: Option<&'static str>, line: &'static str, bo
         .into_any_element()
 }
 
-// the desktop's CLI lines and the 改动记录 card's (every platform with Git, the phones too)
-#[cfg(not(target_family = "wasm"))]
+// The desktop CLI instructions and the platforms with file-library Git history.
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 fn small(s: &'static str) -> Div { div().text_size(px(geo().text_xs)).line_height(px(geo().text_xs * 1.5)).text_color(color::muted_foreground()).child(s) }
 
 /// 设置 › Agent: the skill's install line, a prompt for the agent, the CLI.
@@ -116,9 +116,9 @@ pub(crate) fn page(cx: &mut Context<Workspace>) -> AnyElement {
     let cli_body = platform.into_iter().chain([code("copy-cli", tr("quiet ls\nquiet read 文件夹/文档\nquiet help", "quiet ls\nquiet read Folder/Note\nquiet help").into(), cx).into_any_element()]).collect();
     let cli = part("CLI", None, tr("Skill 配套的命令行工具：在终端里用 quiet 命令列出、读写、搜索文档和数据库。", "The command the skill uses: list, read, write and search documents and databases with quiet."), cli_body);
     // 改动记录 (docs/design/agent-safety-net.md): every folder an agent edits starts its history without asking
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
     let always = fdl_core::git_history::Choices::load().always;
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
     let history = part(tr("改动记录", "Change history"), None, tr("用 Git 记录 Agent 改过的文件夹，每次改动都能查看和撤回。", "Agents' changes to a folder are recorded with Git, each one easy to look at and undo."), vec![
         div().flex().items_center().justify_between().gap(px(10.))
             .child(small(tr("总是初始化：Agent 第一次改一个文件夹时直接开始记录，不再询问", "Always set up: start recording the first time an agent edits a folder, without asking")))
@@ -129,9 +129,9 @@ pub(crate) fn page(cx: &mut Context<Workspace>) -> AnyElement {
             .into_any_element(),
     ]);
     let card = |id: &'static str, part: AnyElement| crate::design::Card::new(id).w_full().overflow_hidden().child(part).into_any_element();
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
     let history_card = Some(card("agents-history", history));
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", target_os = "ios"))]
     let history_card: Option<AnyElement> = None;
     div().w_full().flex().flex_col().gap(px(geo().section_gap))
         .child(card("agents-skill", skill)).child(card("agents-ask", ask)).child(card("agents-cli", cli))

@@ -32,11 +32,6 @@
       "license": "Unlicense OR MIT"
     },
     {
-      "name": "allocator-api2",
-      "version": "0.2.21",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
       "name": "anyhow",
       "version": "1.0.104",
       "license": "MIT OR Apache-2.0"
@@ -54,11 +49,6 @@
     {
       "name": "arbitrary",
       "version": "1.5.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "arc-swap",
-      "version": "1.9.5",
       "license": "MIT OR Apache-2.0"
     },
     {
@@ -147,11 +137,6 @@
       "license": "MIT OR Apache-2.0"
     },
     {
-      "name": "bstr",
-      "version": "1.14.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
       "name": "bytemuck",
       "version": "1.25.2",
       "license": "Zlib OR Apache-2.0 OR MIT"
@@ -180,11 +165,6 @@
       "name": "chrono",
       "version": "0.4.45",
       "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "clru",
-      "version": "0.6.3",
-      "license": "MIT"
     },
     {
       "name": "cobs",
@@ -357,11 +337,6 @@
       "license": "MIT OR Apache-2.0"
     },
     {
-      "name": "errno",
-      "version": "0.3.15",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
       "name": "etagere",
       "version": "0.2.15",
       "license": "MIT/Apache-2.0"
@@ -397,16 +372,6 @@
       "license": "MIT/Apache-2.0"
     },
     {
-      "name": "faster-hex",
-      "version": "2.1.0",
-      "license": "MIT"
-    },
-    {
-      "name": "fastrand",
-      "version": "2.5.0",
-      "license": "Apache-2.0 OR MIT"
-    },
-    {
       "name": "fax",
       "version": "0.2.7",
       "license": "MIT"
@@ -420,11 +385,6 @@
       "name": "fearless_simd",
       "version": "0.7.0",
       "license": "Apache-2.0 OR MIT"
-    },
-    {
-      "name": "filetime",
-      "version": "0.2.30",
-      "license": "MIT/Apache-2.0"
     },
     {
       "name": "fixed_decimal",
@@ -455,11 +415,6 @@
       "name": "flume",
       "version": "0.12.0",
       "license": "Apache-2.0/MIT"
-    },
-    {
-      "name": "fnv",
-      "version": "1.0.7",
-      "license": "Apache-2.0 / MIT"
     },
     {
       "name": "foldhash",
@@ -579,206 +534,6 @@
     {
       "name": "gimli",
       "version": "0.34.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix",
-      "version": "0.91.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-actor",
-      "version": "0.45.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-bitmap",
-      "version": "0.6.2",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-chunk",
-      "version": "0.10.2",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-command",
-      "version": "0.12.2",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-commitgraph",
-      "version": "0.43.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-config",
-      "version": "0.63.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-config-value",
-      "version": "0.21.2",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-date",
-      "version": "0.19.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-diff",
-      "version": "0.71.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-discover",
-      "version": "0.58.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-error",
-      "version": "0.5.3",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-fs",
-      "version": "1.0.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-glob",
-      "version": "0.30.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-hash",
-      "version": "0.29.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-hashtable",
-      "version": "0.19.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-index",
-      "version": "0.59.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-lock",
-      "version": "27.0.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-object",
-      "version": "0.67.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-odb",
-      "version": "0.88.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-pack",
-      "version": "0.78.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-packetline",
-      "version": "0.24.2",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-parallel",
-      "version": "0.50.2",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-path",
-      "version": "0.14.2",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-protocol",
-      "version": "0.69.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-quote",
-      "version": "0.10.2",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-ref",
-      "version": "0.70.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-refspec",
-      "version": "0.48.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-revision",
-      "version": "0.53.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-revwalk",
-      "version": "0.39.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-sec",
-      "version": "0.17.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-shallow",
-      "version": "0.16.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-tempfile",
-      "version": "27.0.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-trace",
-      "version": "0.3.2",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-transport",
-      "version": "0.63.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-traverse",
-      "version": "0.65.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-url",
-      "version": "0.41.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-utils",
-      "version": "0.5.3",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-validate",
-      "version": "0.13.2",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "gix-zlib",
-      "version": "0.4.1",
       "license": "MIT OR Apache-2.0"
     },
     {
@@ -1042,16 +797,6 @@
       "license": "MIT OR Apache-2.0"
     },
     {
-      "name": "jiff",
-      "version": "1.1.0",
-      "license": "Unlicense OR MIT"
-    },
-    {
-      "name": "jiff-core",
-      "version": "1.1.0",
-      "license": "Unlicense OR MIT"
-    },
-    {
       "name": "jpeg-decoder",
       "version": "0.3.2",
       "license": "MIT OR Apache-2.0"
@@ -1139,11 +884,6 @@
     {
       "name": "lock_api",
       "version": "0.4.14",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "lock_api",
-      "version": "0.5.0",
       "license": "MIT OR Apache-2.0"
     },
     {
@@ -1292,11 +1032,6 @@
       "license": "MIT"
     },
     {
-      "name": "nonempty",
-      "version": "0.12.0",
-      "license": "MIT"
-    },
-    {
       "name": "nonmax",
       "version": "0.5.5",
       "license": "MIT OR Apache-2.0"
@@ -1422,16 +1157,6 @@
       "license": "MIT OR Apache-2.0"
     },
     {
-      "name": "parking_lot",
-      "version": "0.13.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "parking_lot_core",
-      "version": "0.10.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
       "name": "parking_lot_core",
       "version": "0.9.12",
       "license": "MIT OR Apache-2.0"
@@ -1550,11 +1275,6 @@
       "name": "proc-macro2",
       "version": "1.0.107",
       "license": "MIT OR Apache-2.0"
-    },
-    {
-      "name": "prodash",
-      "version": "31.0.1",
-      "license": "MIT"
     },
     {
       "name": "profiling",
@@ -1737,11 +1457,6 @@
       "license": "Apache-2.0 OR MIT"
     },
     {
-      "name": "rustix",
-      "version": "1.1.6",
-      "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
-    },
-    {
       "name": "rustls",
       "version": "0.23.46",
       "license": "Apache-2.0 OR ISC OR MIT"
@@ -1845,11 +1560,6 @@
       "name": "sha1_smol",
       "version": "1.0.1",
       "license": "BSD-3-Clause"
-    },
-    {
-      "name": "sha1dc",
-      "version": "0.1.5",
-      "license": "MIT OR Apache-2.0"
     },
     {
       "name": "sha2",
@@ -1972,11 +1682,6 @@
       "license": "MIT"
     },
     {
-      "name": "tempfile",
-      "version": "3.27.0",
-      "license": "MIT OR Apache-2.0"
-    },
-    {
       "name": "tendril",
       "version": "0.4.3",
       "license": "MIT/Apache-2.0"
@@ -2065,11 +1770,6 @@
       "name": "unicode-bidi-mirroring",
       "version": "0.4.0",
       "license": "MIT/Apache-2.0"
-    },
-    {
-      "name": "unicode-bom",
-      "version": "2.0.3",
-      "license": "Apache-2.0"
     },
     {
       "name": "unicode-ccc",
@@ -2312,11 +2012,6 @@
       "license": "Unicode-3.0"
     },
     {
-      "name": "zlib-rs",
-      "version": "0.6.8",
-      "license": "Zlib"
-    },
-    {
       "name": "zmij",
       "version": "1.0.23",
       "license": "MIT"
@@ -2358,7 +2053,7 @@
     "packaging/ios/.gpui-core/Cargo.toml": "17c581884c21901f604eec93d32171dd17518606ce726fd7e59f9a442abc07de",
     "packaging/ios/.gpui-core/LICENSE-APACHE": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a"
   },
-  "output_sha256": "212707648b08bc436c5f4f7079ba57a9a5775cc2110950aea016ae64d30ffb66",
+  "output_sha256": "3e9bbf5b263baf1f88b5fc8bbaf595f9e35ff4df43333118000c31754457e3ba",
   "file_list_sha256": "b20887e64609116e2c8dc18ae4f8e4d38df232a1e9ab62348846b440805a8b29",
-  "catalogue_sha256": "238d4c139f6b128e69a2c9f72e6a4a6416b545c7ba8c3fb353439f64e2d82520"
+  "catalogue_sha256": "6c1b0e82090b79d5318f9e8f40e28fb030ea0ec8f30ed36a6bf1b2388c412909"
 }
