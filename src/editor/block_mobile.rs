@@ -227,6 +227,13 @@ impl Editor {
         cx.notify();
     }
 
+    pub(super) fn previewing_callout_colors(&self, selection: &core::BlockSel) -> bool {
+        unsafe extern "C" { fn fei_ios_edit_panel_kind() -> u8; }
+        selection.anchor == selection.head && matches!(self.core.kind_of(selection.head), Some(BlockKind::Callout { .. }))
+            && self.format_menu.as_ref().is_some_and(|stamp| stamp.matches(self, stamp.serial, "container"))
+            && unsafe { fei_ios_edit_panel_kind() } == 3
+    }
+
     fn apply_layout_control(&mut self,id:BlockId,name:&str,window:&mut Window,cx:&mut Context<Self>) {
         match self.core.kind_of(id) {
             Some(BlockKind::Grid) => {
@@ -237,12 +244,15 @@ impl Editor {
                     _=>return
                 }
             }
-            Some(BlockKind::Callout{border,..}) => {
+            Some(BlockKind::Callout{bg,border,..}) => {
                 if name=="callout-emoji" { self.open_callout_emoji(id,window,cx); return; }
                 if name=="whole" { self.present_single_block_controls(id,false,false,cx); return }
                 if matches!(name,"random"|"reset") {
                     let hue = if name=="random" {
-                        let available: Vec<_> = theme::HUES.into_iter().filter(|h|border.as_ref().is_none_or(|b|b.0 != *h)).collect();
+                        let fill = bg.as_ref().map_or("orange", |c| c.0.as_str());
+                        let fill = fill.strip_prefix("light-").or_else(||fill.strip_prefix("medium-")).unwrap_or(fill);
+                        let border = border.as_ref().map_or("orange", |c| c.0.as_str());
+                        let available: Vec<_> = theme::HUES.into_iter().filter(|h| *h != fill && *h != border).collect();
                         available[super::menus::random_index(available.len())]
                     } else {"orange"};
                     self.set_callout(id,|bg,b,t,_|{*bg=Some(ColorName(format!("light-{hue}")));*b=Some(ColorName(hue.into()));if name=="reset" {*t=None;}},window,cx);

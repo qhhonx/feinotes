@@ -662,6 +662,49 @@ final class InlineParagraphUITests: XCTestCase {
         }
     }
 
+    func testCalloutRandomPaintWhilePanelOpen() throws {
+        try reviewOpen()
+        let paragraph = try seekObject("Callout") { $0.text.contains("下雨时在桥下集合") }
+        touch(paragraph, min(56,paragraph.rect[2]/3))
+        button("fei.edit.container").tap()
+        let random = app.buttons["随机配色"].firstMatch
+        XCTAssertTrue(random.waitForExistence(timeout: 5))
+
+        func paintedState(_ label: String) throws -> (String, [UInt8]) {
+            let rows = try XCTUnwrap(probe).blocks
+            let kind = try XCTUnwrap(rows.first { $0.kind.hasPrefix("Callout") }?.kind)
+            let row = try XCTUnwrap(rows.first { $0.text.contains("下雨时在桥下集合") && $0.kind == "Text" })
+            let position = pointInSurface(row.rect[0] + row.rect[2] * 0.87, row.rect[1] + row.rect[3] / 2).screenPoint
+            let screenshot = XCUIScreen.main.screenshot()
+            let attachment = XCTAttachment(screenshot:screenshot)
+            attachment.name = label; attachment.lifetime = .keepAlways; add(attachment)
+            let image = try XCTUnwrap(screenshot.image.cgImage)
+            // XCTest screen points and the underlying screenshot bitmap use device coordinates.
+            let scale = screenshot.image.scale
+            let patch = try XCTUnwrap(image.cropping(to:CGRect(x:floor(position.x*scale),y:floor(position.y*scale),width:3,height:3)))
+            var rgba = [UInt8](repeating:0,count:4)
+            let space = CGColorSpace(name:CGColorSpace.sRGB)!
+            rgba.withUnsafeMutableBytes { bytes in
+                let context = CGContext(data:bytes.baseAddress, width:1,height:1,bitsPerComponent:8,bytesPerRow:4,space:space,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
+                context.draw(patch,in:CGRect(x:0,y:0,width:1,height:1))
+            }
+            print("CALLOUT_PAINT", label, kind, position, rgba)
+            return (kind,rgba)
+        }
+        var previous = try paintedState("initial")
+        for turn in 1...2 {
+            let old = previous.0
+            random.tap()
+            wait("Random color changed the callout model") {
+                guard let kind = self.probe?.blocks.first(where:{ $0.kind.hasPrefix("Callout") })?.kind else { return false }
+                return kind != old
+            }
+            let next = try paintedState("random-\(turn)")
+            XCTAssertNotEqual(next.1,previous.1,"Random color must repaint the visible callout with the panel open")
+            previous = next
+        }
+    }
+
     func testCanvasCalloutPalette() throws {
         try reviewOpen()
         let callout = try seekObject("Callout") { $0.text.contains("下雨时在桥下集合") }

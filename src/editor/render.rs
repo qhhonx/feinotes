@@ -1957,11 +1957,19 @@ impl Editor {
         };
         // Walking a long document for the selected blocks costs ~10ms
         // (1M chars): only when the selection or the document changed.
-        let selected = match self.frame.generation == Some(generation) && self.frame.sel == self.core.block_sel {
-            true => self.frame.selected.clone(),
-            false => Rc::new(self.core.block_sel_ids().into_iter().collect()),
+        let selection = self.core.block_sel;
+        // A native callout inspector owns a block selection for its commands. Show
+        // the actual fill and border while editing them; keep the model selection.
+        #[cfg(target_os = "ios")]
+        let selection = selection.filter(|s| !self.previewing_callout_colors(s));
+        let selected = if self.frame.generation == Some(generation) && self.frame.sel == selection {
+            self.frame.selected.clone()
+        } else if selection.is_some() {
+            Rc::new(self.core.block_sel_ids().into_iter().collect())
+        } else {
+            Rc::default()
         };
-        self.frame = Frame { generation: Some(generation), units, eqnos, selected, sel: self.core.block_sel, focused };
+        self.frame = Frame { generation: Some(generation), units, eqnos, selected, sel: selection, focused };
         // Filled in as the list renders its visible items.
         self.handle_targets.clear();
 
