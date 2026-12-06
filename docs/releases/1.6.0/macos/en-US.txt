@@ -1,0 +1,14 @@
+Fixes from your feedback
+Thank you for reporting shared document save failures and missing images.
+• If a shared document fails to save, recover the draft from local version history.
+• Other documents in a shared folder can update while individual images are still downloading.
+
+New and improved
+• The document outline opens as a floating panel. Select a heading to jump to it, or pin the outline when the window is wide enough.
+• The document’s … menu adds Typewriter Mode and Paragraph Focus. Typewriter Mode centers the current line, and Paragraph Focus dims surrounding paragraphs.
+• Use Find while a table has focus to search within it. The active cell is marked within a multi-cell selection.
+• This release includes Quiet.md updates for pinyin search of Chinese document titles and improvements to Markdown import and export.
+• When viewing an iCloud document or folder in Fei Notes Web Beta, choose Open in App to open that same document or folder in Fei Notes.
+
+Feedback
+Please keep sending issues and suggestions. In Fei Notes, open Settings → About → Telegram Feedback Group. In TestFlight, select Fei Notes and choose Send Beta Feedback. You can attach a screenshot.
