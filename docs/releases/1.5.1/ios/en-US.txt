@@ -1,0 +1,11 @@
+Fix from user feedback
+Fixed occasional duplicated text or a misplaced caret after the Doubao voice keyboard revises a sentence. Try dictating two sentences in a row, then typing or pressing Backspace.
+
+Countdowns and reminders
+See time remaining on the Lock Screen after starting a countdown. Set a reminder for a date in a document. Turn on comment reply notifications and tap one to return to the relevant content.
+
+Collaboration status
+Online and unread reply dots use the interface accent color. Unread replies stay marked when you open a document, until you view the reply.
+
+Feedback
+In Fei Notes, open Settings → About → Telegram Feedback Group. In TestFlight, select Fei Notes and choose Send Beta Feedback. You can attach a screenshot.
