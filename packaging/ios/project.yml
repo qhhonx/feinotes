@@ -65,6 +65,7 @@ targets:
       - Files.swift
       - SyncDiagnostics.swift
       - Printing.swift
+      - DiagramRenderer.swift
       - ThemeEditor.swift
       - TextActions.swift
       - ApprovedPanels

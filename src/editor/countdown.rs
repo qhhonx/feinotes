@@ -293,7 +293,7 @@ impl R<'_> {
                 .child(div().absolute().left_0().right_0().top(px(top)).bottom_0().bg(theme::rgbaf(255, 255, 255, 0.15))),
         );
 
-        let tools = !self.ghost && !ed.read_only && (ed.cd.hover == Some(id) || ed.cd.palette == Some(id));
+        let tools = !self.ghost && !ed.read_only && !cfg!(target_os = "ios") && (ed.cd.hover == Some(id) || ed.cd.palette == Some(id));
         let tool = |key: &'static str, name: &'static str| Button::ghost((key, id.0)).sized(ButtonSize::Xs).icon(name);
         let toolbar = tools.then(|| {
             div()

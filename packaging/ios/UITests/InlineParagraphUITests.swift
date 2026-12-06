@@ -24,7 +24,8 @@ final class InlineParagraphUITests: XCTestCase {
 
     private struct Selection: Decodable, Equatable { let anchor: Point; let head: Point }
 
-    private struct Probe: Decodable { let blockOrder: [UInt64]?; let databaseOpen: Bool?; let blocks: [Row]; let selection: Selection; let viewport: [CGFloat] }
+    private struct EmojiChoice: Decodable { let glyph: String; let rect: [CGFloat] }
+    private struct Probe: Decodable { let emojiChoice: EmojiChoice?; let blockOrder: [UInt64]?; let databaseOpen: Bool?; let blocks: [Row]; let selection: Selection; let viewport: [CGFloat] }
 
     private var probe: Probe? {
         guard surface.exists,let value = surface.value as? String else { return nil }
@@ -529,6 +530,171 @@ final class InlineParagraphUITests: XCTestCase {
     func testV7Button() throws {try v7ObjectPanel("button")}
 
     func testV7File() throws {try v7ObjectPanel("file-preview")}
+
+    func testCanvasCodeLanguage() throws {
+        try reviewOpen()
+        let python = try seekObject("Python") { $0.kind.hasPrefix("Code") && $0.text.contains("distance_km") }
+        touch(python, min(56,python.rect[2]/3))
+        let language = button("fei.edit.code-language")
+        XCTAssertTrue(language.waitForExistence(timeout: 5))
+        XCTAssertFalse(button("fei.edit.code-view").exists)
+        scene("canvas-code-toolbar")
+        language.tap()
+        let search = app.descendants(matching:.any)["fei.object.language-search"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("Java")
+        let js = button("fei.object.option.JavaScript")
+        wait("The filtered language is visible above the keyboard") { js.isHittable }
+        capture("canvas-code-language-results")
+        js.tap()
+        wait("The selected real code block records its language") {
+            self.probe?.blocks.contains { $0.kind.contains("JavaScript") && $0.text.contains("distance_km") } == true
+        }
+        scene("canvas-python-panel")
+    }
+
+    func testCanvasMermaidViewAndUndo() throws {
+        try reviewOpen()
+        let mermaid = try seekObject("Mermaid") { $0.kind.hasPrefix("Code") && $0.kind.contains("Mermaid") }
+        touch(mermaid, min(56, mermaid.rect[2] / 3))
+        let view = button("fei.edit.code-view")
+        XCTAssertTrue(view.waitForExistence(timeout: 5))
+        capture("canvas-mermaid-diagram")
+        view.tap()
+        wait("The selected Mermaid block switches to its source") {
+            self.probe?.blocks.contains { $0.kind.contains("Mermaid") && $0.kind.contains("show_code: true") } == true
+        }
+        capture("canvas-mermaid-source")
+        let undo = button("fei.edit.undo")
+        if undo.isHittable { undo.tap() } else { app.typeKey("z", modifierFlags: [.command]) }
+        wait("Undo restores the diagram view") {
+            self.probe?.blocks.contains { $0.kind.contains("Mermaid") && $0.kind.contains("show_code: false") } == true
+        }
+    }
+
+    func testCanvasCalloutEmoji() throws {
+        try reviewOpen()
+        let callout = try seekObject("Callout") { $0.text.contains("下雨时在桥下集合") }
+        touch(callout, min(56, callout.rect[2] / 3))
+        let before = try XCTUnwrap(probe?.blocks.first { $0.kind.hasPrefix("Callout") }?.kind)
+        let emoji = button("fei.edit.callout-emoji")
+        XCTAssertTrue(emoji.isHittable)
+        emoji.tap()
+        wait("The picker has exclusive use of the toolbar area") { !emoji.isHittable }
+        let search = app.textFields["fei.layout.emoji-search"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        capture("canvas-emoji-picker")
+        search.tap()
+        search.typeText("heart")
+        let heart = button("fei.layout.emoji.heart")
+        XCTAssertTrue(heart.waitForExistence(timeout: 5))
+        let results = app.scrollViews["fei.layout.emoji-results"].firstMatch
+        let resultsHeight = results.frame.height
+        let searchY = search.frame.minY
+        search.typeText("zz")
+        XCTAssertTrue(app.staticTexts["没有匹配的表情"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(results.frame.height, resultsHeight, accuracy: 1)
+        XCTAssertEqual(search.frame.minY, searchY, accuracy: 1)
+        capture("emoji-empty-search")
+        search.typeText(XCUIKeyboardKey.delete.rawValue + XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(heart.waitForExistence(timeout: 5))
+        let cell = heart.frame, keyboardFrame = keyboard.frame
+        XCTAssertGreaterThan(cell.width, 0)
+        XCTAssertLessThan(cell.midY, keyboardFrame.minY)
+        print("Native emoji bounds", cell, "keyboard", keyboardFrame, "hittable", heart.isHittable)
+        capture("canvas-emoji-results")
+        // A tap at the visible glyph exercises the same hit-test as a finger in a resized window.
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: cell.midX - app.frame.minX, dy: cell.midY - app.frame.minY)).tap()
+        wait("The picker changes the real callout emoji") {
+            guard let kind = self.probe?.blocks.first(where: { $0.kind.hasPrefix("Callout") })?.kind else { return false }
+            return kind != before && kind.unicodeScalars.contains("❤")
+        }
+        wait("The current emoji returns to the shortcut bar") { emoji.isHittable }
+        capture("canvas-emoji-updated")
+    }
+
+    func testCalloutEmojiViewport() throws {
+        try reviewOpen()
+        let callout = try seekObject("Callout") { $0.text.contains("下雨时在桥下集合") }
+        touch(callout, min(56, callout.rect[2] / 3))
+        button("fei.edit.callout-emoji").tap()
+        let search = app.textFields["fei.layout.emoji-search"].firstMatch
+        let grid = app.scrollViews["fei.layout.emoji-results"].firstMatch
+        XCTAssertTrue(grid.waitForExistence(timeout: 8))
+        let recent = button("最近使用"), animals = button("动物")
+        let recentY = search.frame.minY, recentFrame = grid.frame
+        let items = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "fei.layout.emoji."))
+        XCTAssertGreaterThan(items.count, 0)
+        for item in items.allElementsBoundByIndex {
+            XCTAssertTrue(item.isHittable)
+            XCTAssertGreaterThanOrEqual(item.frame.minY + 1, recentFrame.minY)
+            XCTAssertLessThanOrEqual(item.frame.maxY, recentFrame.maxY + 1)
+        }
+        print("Recent grid", recentFrame, "recent count", items.count)
+        capture("emoji-recent")
+        if UIDevice.current.userInterfaceIdiom == .pad, button("符号").isHittable {
+            let frames = ["最近使用", "表情符号", "动物", "食物", "活动", "地点", "物件", "符号"].map { button($0).frame }
+            let gaps = zip(frames.dropFirst(), frames).map { $0.minX - $1.maxX }
+            XCTAssertLessThanOrEqual((gaps.max() ?? 0) - (gaps.min() ?? 0), 2)
+            XCTAssertEqual(frames.first!.minX, recentFrame.minX, accuracy: 2)
+            XCTAssertEqual(frames.last!.maxX, recentFrame.maxX, accuracy: 2)
+            print("Category gaps", gaps)
+        }
+        animals.tap()
+        let last = button("fei.layout.emoji.nest_with_eggs")
+        wait("Animals replace recent choices") { items.count > 11 }
+        XCTAssertEqual(search.frame.minY, recentY, accuracy: 1)
+        XCTAssertEqual(grid.frame.height, recentFrame.height, accuracy: 1)
+        capture("emoji-animals")
+        for _ in 0..<18 {
+            if last.exists && last.isHittable && last.frame.maxY <= grid.frame.maxY + 1 { break }
+            grid.swipeUp()
+        }
+        XCTAssertTrue(last.isHittable)
+        XCTAssertLessThanOrEqual(last.frame.maxY, grid.frame.maxY + 1)
+        XCTAssertTrue(recent.isHittable)
+        capture("emoji-last-row")
+        last.tap()
+        wait("The last animal writes to the callout") {
+            self.probe?.blocks.first(where: { $0.kind.hasPrefix("Callout") })?.kind.contains("🪺") == true
+        }
+    }
+
+    func testCanvasCalloutPalette() throws {
+        try reviewOpen()
+        let callout = try seekObject("Callout") { $0.text.contains("下雨时在桥下集合") }
+        touch(callout,min(56,callout.rect[2]/3))
+        let emoji = button("fei.edit.callout-emoji")
+        XCTAssertTrue(emoji.waitForExistence(timeout: 5))
+        scene("canvas-callout-toolbar")
+        button("fei.edit.container").tap()
+        let random = app.buttons["随机配色"].firstMatch
+        XCTAssertTrue(random.waitForExistence(timeout: 5))
+        let changeEmoji = button("fei.layout.callout-emoji")
+        XCTAssertEqual(changeEmoji.label, "更换表情")
+        XCTAssertTrue(changeEmoji.isHittable)
+        changeEmoji.tap()
+        let recent = button("fei.layout.emoji.grinning")
+        XCTAssertTrue(recent.waitForExistence(timeout: 5))
+        recent.tap()
+        wait("The parent panel reflects the picked emoji") { changeEmoji.value as? String == "😀" }
+        button("fei.layout.undo").tap()
+        wait("Undo restores the emoji") { changeEmoji.value as? String == "💡" }
+        let before = try XCTUnwrap(probe?.blocks.first { $0.kind.hasPrefix("Callout") }?.kind)
+        random.tap()
+        wait("Random color changes the selected block") {
+            self.probe?.blocks.first { $0.kind.hasPrefix("Callout") }?.kind != before
+        }
+        scene("canvas-callout-panel")
+        let reset = app.buttons["恢复默认配色"].firstMatch
+        XCTAssertTrue(reset.isHittable)
+        reset.tap()
+        wait("Restoring the sample palette also preserves the original emoji") {
+            self.probe?.blocks.first { $0.kind.hasPrefix("Callout") }?.kind == before
+        }
+    }
 
     func testV7Code() throws {
         try v7ObjectPanel("code")

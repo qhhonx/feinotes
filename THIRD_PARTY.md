@@ -795,7 +795,7 @@ rough.js, hachure-fill, points-on-curve, points-on-path, path-data-parser, perfe
 
 | Asset | License |
 |---|---|
-| `assets/mermaid/mermaid.min.js.zlib` (Mermaid 11.17.2, `dist/mermaid.min.js` from the npm package, zlib-compressed; macOS and Windows builds only) | MIT (2014-2022 Knut Sveidqvist). See the adjacent `LICENSE`. Unmodified. The bundle includes its npm dependencies (among them d3, dagre-d3-es, cytoscape, KaTeX, marked, roughjs, langium and chevrotain, and DOMPurify) under MIT, ISC, BSD-3-Clause and Apache-2.0 terms, DOMPurify under Apache-2.0 or MPL-2.0; their license comments stay in the file. It runs only in an off-screen system web view to draw diagrams (src/mermaid.rs). |
+| `assets/mermaid/mermaid.min.js.zlib` (Mermaid 11.17.2, `dist/mermaid.min.js` from the npm package, zlib-compressed; macOS, Windows, iOS and Web builds) | MIT (2014-2022 Knut Sveidqvist). See the adjacent `LICENSE`. Unmodified. The bundle includes its npm dependencies (among them d3, dagre-d3-es, cytoscape, KaTeX, marked, roughjs, langium and chevrotain, and DOMPurify) under MIT, ISC, BSD-3-Clause and Apache-2.0 terms, DOMPurify under Apache-2.0 or MPL-2.0; their license comments stay in the file. It runs locally in an off-screen web view or sandboxed browser frame to draw diagrams (src/mermaid.rs). |
 
 ## Windows runtime
 

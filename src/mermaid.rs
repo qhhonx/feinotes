@@ -6,7 +6,7 @@
 //! (`htmlLabels: false`), which `img()` shows through GPUI's resvg. Nothing
 //! goes over the network. Results are kept by source and theme, in memory and
 //! under the app's local data folder (`quiet.md/mermaid`, never the library).
-//! Linux and the web build keep showing the code.
+//! iOS rasterizes in its local web view so labels use system fonts. Linux and Web show the code.
 
 use gpui::*;
 use rustc_hash::FxHashMap;
@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows", target_os = "ios"));
 /// The code block language (`lang::LANGS`) drawn as a diagram.
 pub const LANG: &str = "Mermaid";
 /// The bundled mermaid.js: part of the cache key, so an upgrade draws anew.
@@ -124,6 +124,20 @@ fn diagram(svg: Vec<u8>) -> Option<Diagram> {
     Some(Diagram { image: Arc::new(Image::from_bytes(ImageFormat::Svg, svg)), size })
 }
 
+/// Touch browsers can measure system fonts that the GPUI SVG renderer cannot load.
+fn rendered_diagram(reply: String) -> Option<Diagram> {
+    if let Some(payload) = reply.strip_prefix("png:") {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let mut fields = payload.splitn(3, ':');
+        let width: f32 = fields.next()?.parse().ok()?;
+        let height: f32 = fields.next()?.parse().ok()?;
+        if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. { return None; }
+        let png = STANDARD.decode(fields.next()?).ok()?;
+        return Some(Diagram { image: Arc::new(Image::from_bytes(ImageFormat::Png, png)), size: (width, height) });
+    }
+    diagram(reply.into_bytes())
+}
+
 /// What block `block` (its id) shows for `source` in the current theme;
 /// starts drawing it when nothing is known yet. Only when `SUPPORTED`.
 pub fn look(block: u64, source: &str, cx: &mut App) -> Look {
@@ -209,13 +223,13 @@ async fn work(cx: &mut AsyncApp) {
         n += 1;
         STATE.with(|s| s.borrow_mut().drawing = Some(job.key));
         let done = match ask(v, n, &job.source, job.dark, cx).await {
-            Ok(svg) => match diagram(svg.clone().into_bytes()) {
+            Ok(reply) => match rendered_diagram(reply) {
                 Some(d) => {
                     disk::write(job.key, &d);
                     Done::Ready(d)
                 }
                 None => {
-                    log::warn!("mermaid: no size in {}", &svg[..svg.len().min(300)]);
+                    log::warn!("mermaid: invalid rendered diagram");
                     Done::Failed(crate::settings::tr("图表没有尺寸", "The diagram has no size").into())
                 }
             },
@@ -239,7 +253,8 @@ fn page() -> Result<String, String> {
     let z = crate::assets::get("mermaid/mermaid.min.js.zlib").ok_or("mermaid.js is not bundled")?;
     let js = miniz_oxide::inflate::decompress_to_vec_zlib(z).map_err(|e| format!("mermaid.js: {e:?}"))?;
     let js = String::from_utf8(js).map_err(|e| e.to_string())?;
-    Ok(format!("<!doctype html><html><head><meta charset=\"utf-8\"></head><body><script>{js}</script><script>{DRIVER}</script></body></html>"))
+    let raster = cfg!(target_os = "ios");
+    Ok(format!("<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:\"></head><body><script>{js}</script><script>const rasterizeDiagram = {raster};{DRIVER}</script></body></html>"))
 }
 
 /// Runs in the page: `qmdRender(n, source, dark)` posts `ok:n:<SVG>` or
@@ -266,7 +281,26 @@ async function qmdRender(n, src, dark) {
     root.setAttribute('width', 2 * w);
     root.setAttribute('height', 2 * h);
     root.removeAttribute('style');
-    out = 'ok:' + n + ':' + new XMLSerializer().serializeToString(root);
+    const xml = new XMLSerializer().serializeToString(root);
+    let payload = xml;
+    if (rasterizeDiagram) {
+      if (!(w > 0 && h > 0 && Number.isFinite(w) && Number.isFinite(h))) throw new Error('Invalid diagram size');
+      // Keep the document size in points while bounding the offscreen bitmap.
+      const scale = Math.min(2, 4096 / w, 4096 / h, Math.sqrt(8388608 / (w * h)));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(w * scale));
+      canvas.height = Math.max(1, Math.round(h * scale));
+      const image = new Image();
+      image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
+      await image.decode();
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Cannot draw the diagram');
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const url = canvas.toDataURL('image/png');
+      if (!url.startsWith('data:image/png;base64,')) throw new Error('Cannot encode the diagram');
+      payload = 'png:' + w + ':' + h + ':' + url.slice('data:image/png;base64,'.length);
+    }
+    out = 'ok:' + n + ':' + payload;
   } catch (e) {
     out = 'err:' + n + ':' + String((e && e.message) || e);
   }
@@ -500,7 +534,34 @@ mod backend {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "ios")]
+mod backend {
+    use gpui::AsyncApp;
+    use std::ffi::{CStr,CString,c_char,c_void};
+    unsafe extern "C" {
+        fn fei_diagram_open(html:*const c_char, callback:extern "C" fn(*const c_char)) -> *mut c_void;
+        fn fei_diagram_run(view:*mut c_void, js:*const c_char);
+        fn fei_diagram_close(view:*mut c_void);
+    }
+    extern "C" fn receive(message:*const c_char) {
+        if !message.is_null() {super::post(unsafe { CStr::from_ptr(message) }.to_string_lossy().into_owned());}
+    }
+    pub struct View(*mut c_void);
+    impl View {
+        pub async fn open(cx:&mut AsyncApp) -> Result<Self,String> {
+            let html = CString::new(cx.background_executor().spawn(async {super::page()}).await?).map_err(|e|e.to_string())?;
+            super::INBOX.with(|i|i.borrow_mut().clear());
+            let view = Self(unsafe {fei_diagram_open(html.as_ptr(),receive)});
+            if view.0.is_null() {return Err("Unable to open diagram renderer".into());}
+            super::receive(std::time::Duration::from_secs(20),cx,|m|(m=="ready").then_some(())).await.ok_or("Mermaid did not load")?;
+            Ok(view)
+        }
+        pub fn run(&self,js:&str) {if let Ok(js)=CString::new(js) {unsafe {fei_diagram_run(self.0,js.as_ptr())};}}
+    }
+    impl Drop for View { fn drop(&mut self) {unsafe {fei_diagram_close(self.0)};} }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "ios")))]
 mod backend {
     use gpui::AsyncApp;
 

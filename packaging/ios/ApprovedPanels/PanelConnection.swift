@@ -35,6 +35,7 @@ struct PanelValues {
   var perform: (Action) -> Void = { _ in }
   var edit: (String, String) -> Void = { _, _ in }
   var objectAction: (String, String) -> Void = { _, _ in }
+  var chooseEmoji: (String) -> Void = { _ in }
   var go: (PanelRoute) -> Void = { _ in }
   var back: () -> Void = {}, close: () -> Void = {}, save: () -> Void = {}, undo: () -> Void = {},
     resume: () -> Void = {}
@@ -248,6 +249,7 @@ extension FeiEditorControls.Request {
   }
 
   func supportsPanelPage(_ page: String) -> Bool {
+    if page == "emoji" { return panelNamespace == "layout" && rootSections.flatMap(\.actions).contains { $0.key == "callout-emoji" && $0.enabled } }
     if ["structure", "cell-style"].contains(page) {
       return panelNamespace == "table" && !rootSections.isEmpty
     }

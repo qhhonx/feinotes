@@ -106,7 +106,7 @@ impl Editor {
         if self.read_only || self.marked.is_some() || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
         if matches!(self.core.kind_of(id),Some(BlockKind::Grid|BlockKind::Callout {..})) {
             self.core.select_block(id);
-            self.present_layout_controls(id,cx);
+            self.present_layout_controls(id,false,cx);
             return;
         }
         let Some(kind) = self.mobile_block_kind(id) else { return };
@@ -192,8 +192,8 @@ impl Editor {
         cx.notify();
     }
 
-    fn present_layout_controls(&mut self,id:BlockId,cx:&mut Context<Self>) {
-        let (title,sections) = match self.core.kind_of(id) {
+    pub(super) fn present_layout_controls(&mut self,id:BlockId,emoji_shortcut:bool,cx:&mut Context<Self>) {
+        let (title,mut sections) = match self.core.kind_of(id) {
             Some(BlockKind::Grid) => {
                 let ratios = self.core.column_ratios(id);
                 let mut actions = vec![control("column-first",tr("左侧加栏","Add on left"),false),control("column-last",tr("右侧加栏","Add on right"),false)];
@@ -201,23 +201,27 @@ impl Editor {
                 actions.push(control("equalize",tr("均分栏宽","Equal widths"),false));
                 (tr("分栏","Columns"),vec![group("layout","",false,actions)])
             }
-            Some(BlockKind::Callout {bg,border,text_color,..}) => {
+            Some(BlockKind::Callout {bg,border,text_color,emoji}) => {
                 let names=&crate::theme::CALLOUT_BG_COLORS;
                 let hues=theme::FONT_COLORS.map(|(n,_)|n);
                 let colors=|key:&str,title:&str,value:Option<&ColorName>,names:&[Option<&str>],fill:fn(&str)->Option<Hsla>| {
                     group(key,title,true,super::format_mobile::palette(&format!("{key}:"),names,value.map(|v|v.0.as_str()),fill))
                 };
                 (tr("高亮块","Callout"),vec![
-                    group("attributes","",false,vec![submenu("background",tr("底色","Fill"),"fill"),submenu("border",tr("边框","Border"),"stroke"),submenu("text-color",tr("文字","Text"),"ink"),control("whole",tr("整块操作","Block actions"),false)]),
+                    group("attributes","",false,vec![control("callout-emoji",emoji,false),submenu("background",tr("底色","Fill"),"fill"),submenu("border",tr("边框","Border"),"stroke"),submenu("text-color",tr("文字","Text"),"ink"),control("whole",tr("整块操作","Block actions"),false)]),
                     colors("fill",tr("底色","Fill"),bg.as_ref(),names,crate::editor_theme::callout_bg),
                     colors("stroke",tr("边框","Border"),border.as_ref(),&hues,crate::editor_theme::callout_border_swatch),
                     colors("ink",tr("文字","Text"),text_color.as_ref(),&hues,crate::editor_theme::text_color)])
             }
             _=>return
         };
-        self.menu=None; self.table_menu=None; self.slash=None; self.dismiss_touch_menu();
-        let stamp=SelectionStamp::capture(self,"container");
-        let request=json!({"serial":stamp.serial,"namespace":"layout","command":"block-action","title":title,"done":tr("完成","Done"),"context":"","sections":sections});
+        if matches!(self.core.kind_of(id),Some(BlockKind::Callout{..})) {
+            sections.push(group("presets","",false,vec![control("random",tr("随机配色","Random colors"),false),control("reset",tr("恢复默认配色","Restore default colors"),false)]));
+        }
+        self.menu=None; self.table_menu=None; self.slash=None;
+        #[cfg(target_os="ios")] self.dismiss_touch_menu();
+        let stamp=SelectionStamp::capture(self,if emoji_shortcut {"emoji-shortcut"} else {"container"});
+        let request=json!({"serial":stamp.serial,"namespace":"layout","initial":emoji_shortcut.then_some("emoji"),"command":"block-action","title":title,"done":tr("完成","Done"),"context":"","sections":sections});
         self.format_menu=Some(stamp);
         super::format_mobile::show_format_request(&request);
         cx.notify();
@@ -233,8 +237,19 @@ impl Editor {
                     _=>return
                 }
             }
-            Some(BlockKind::Callout{..}) => {
+            Some(BlockKind::Callout{border,..}) => {
+                if name=="callout-emoji" { self.open_callout_emoji(id,window,cx); return; }
                 if name=="whole" { self.present_single_block_controls(id,false,false,cx); return }
+                if matches!(name,"random"|"reset") {
+                    let hue = if name=="random" {
+                        let available: Vec<_> = theme::HUES.into_iter().filter(|h|border.as_ref().is_none_or(|b|b.0 != *h)).collect();
+                        available[super::menus::random_index(available.len())]
+                    } else {"orange"};
+                    self.set_callout(id,|bg,b,t,_|{*bg=Some(ColorName(format!("light-{hue}")));*b=Some(ColorName(hue.into()));if name=="reset" {*t=None;}},window,cx);
+                    self.core.select_block(id);
+                    self.present_layout_controls(id,false,cx);
+                    return;
+                }
                 let Some((field,name))=name.split_once(':') else {return};
                 let hues=theme::FONT_COLORS.map(|(n,_)|n);
                 let palette: &[Option<&str>]=if field=="fill"{&theme::CALLOUT_BG_COLORS}else{&hues};
@@ -245,7 +260,7 @@ impl Editor {
             _=>return
         }
         self.core.select_block(id);
-        self.present_layout_controls(id,cx);
+        self.present_layout_controls(id,false,cx);
     }
 
     fn mobile_move_ids(&self, id: BlockId) -> Vec<BlockId> {
@@ -297,6 +312,17 @@ impl Editor {
 
     pub(crate) fn mobile_block_action(&mut self, serial: u64, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(stamp) = self.format_menu.as_ref().filter(|stamp|stamp.serial == serial) else { return };
+        let shortcut = stamp.matches(self, serial, "emoji-shortcut");
+        if let Some(choice) = name.strip_prefix("emoji:") {
+            if !(shortcut || stamp.matches(self, serial, "container"))
+                || self.read_only || self.composing() || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+            let Some(block) = self.enclosing_callout_id() else { return };
+            let emoji = if choice == "@random" { super::emoji::random_pick() }
+                else if let Some(emoji) = super::emoji::by_id(choice) { emoji } else { return };
+            self.pick_emoji(super::emoji_picker::EmojiTarget::Callout(block), emoji, choice != "@random", window, cx);
+            if !shortcut { self.present_layout_controls(block, false, cx); }
+            return;
+        }
         if stamp.matches(self,serial,"container") && !self.read_only && self.marked.is_none() && crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) {
             if let Some(range)=self.core.block_sel.filter(|r|r.head==r.anchor) {self.apply_layout_control(range.head,name,window,cx);}
             return

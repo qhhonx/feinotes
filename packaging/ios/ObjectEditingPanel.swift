@@ -27,8 +27,13 @@ class FeiObjectEditingPanel: UIViewController {
     }
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        if let h=navigationController?.parent?.view.bounds.height,abs(connection.viewportHeight-h)>1 {
-            connection.viewportHeight=h;connection.objectWillChange.send()
+        if let h = EditorHost.active?.availablePanelViewportHeight ?? navigationController?.parent?.view.bounds.height,
+           h > 0 {
+            EditorHost.active?.fitSearchResults(self, compact: connection.route == .language, available: h)
+            if abs(connection.viewportHeight - h) > 1 {
+                connection.viewportHeight = h
+                connection.objectWillChange.send()
+            }
         }
     }
 }

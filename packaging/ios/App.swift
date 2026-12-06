@@ -514,6 +514,13 @@ final class EditorHost: FeiRouteController {
     private var findImmersive = false
     private var toolbarAtTop = false
     private var panelSpace: UILayoutGuide?
+    var availablePanelViewportHeight: CGFloat? { panelSpace?.layoutFrame.height }
+    private var panelHeightLimit: NSLayoutConstraint?
+    func fitSearchResults(_ controller: UIViewController, compact: Bool, available: CGFloat) {
+        guard editingPanel?.topViewController === controller, let limit = panelHeightLimit else { return }
+        let extra = compact && available < 300 ? available * 0.40 : 0
+        if abs(limit.constant - extra) > 0.5 { limit.constant = extra }
+    }
     private var editorOverlapsChrome = false
     private var boardExtendsBottom = false
     private var editorExtendsTop = false
@@ -705,6 +712,7 @@ final class EditorHost: FeiRouteController {
     private func configureEditorLayout(in parent: FeiRouteController,frameView: UIView) {
         NSLayoutConstraint.deactivate(frameConstraints)
         panelHeightConstraint = nil
+        panelHeightLimit = nil
         parent.view.keyboardLayoutGuide.followsUndockedKeyboard = toolbarState?.kind == "note"
         toolbarAtTop = editorToolsPresentation == .navigation
         let height = editorToolbarContainer.heightAnchor.constraint(equalToConstant: 0)
@@ -734,13 +742,17 @@ final class EditorHost: FeiRouteController {
             let ideal = pane.heightAnchor.constraint(equalToConstant:limit)
             ideal.priority = .defaultHigh
             panelHeightConstraint = ideal
+            let heightCap = pane.heightAnchor.constraint(lessThanOrEqualTo: available.heightAnchor, multiplier: 0.60)
+            panelHeightLimit = heightCap
+            let panelTop = (panel.topViewController as? FeiEditorControls)?.isCalloutPanel == true
+                ? parent.view.safeAreaLayoutGuide.topAnchor : top
             frameConstraints += [
-                available.topAnchor.constraint(equalTo: top),
+                available.topAnchor.constraint(equalTo: panelTop),
                 available.bottomAnchor.constraint(equalTo: parent.view.keyboardLayoutGuide.topAnchor),
                 pane.bottomAnchor.constraint(equalTo: available.bottomAnchor),
                 pane.leadingAnchor.constraint(equalTo: frameView.leadingAnchor),
                 pane.trailingAnchor.constraint(equalTo: frameView.trailingAnchor),
-                pane.heightAnchor.constraint(lessThanOrEqualTo:available.heightAnchor,multiplier:0.60),ideal,
+                pane.topAnchor.constraint(greaterThanOrEqualTo: available.topAnchor), heightCap, ideal,
                 frameView.bottomAnchor.constraint(equalTo: pane.topAnchor)
             ]
         } else {

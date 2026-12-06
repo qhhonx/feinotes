@@ -978,7 +978,8 @@ impl R<'_> {
         let show_code = matches!(b.kind, BlockKind::Code { show_code: true, .. });
         let mermaid = !folded && lang == crate::mermaid::LANG && crate::mermaid::SUPPORTED;
         // A Mermaid block shows its diagram, under the code while the caret is in it.
-        let reveal = editing && !self.ed.read_only;
+        let touch_edit = cfg!(target_os = "ios") && !self.ed.read_only;
+        let reveal = editing && !self.ed.read_only && !touch_edit;
         let diagram = if mermaid && !show_code { self.diagram(b, reveal, 36., 16., cx) } else { None };
         // Handle hovered / its menu open (`.hovered`): light blue ring
         // over a clear body so the block tint shows; block-selected: blue
@@ -1140,7 +1141,7 @@ impl R<'_> {
                     .font_family(theme::DOC_UI_FONT)
                     .when(compact && !editing, |d| d.opacity(0.).group_hover(g.clone(), |s| s.opacity(1.)))
                     .children(caption)
-                    .when(!inside, |d| d.child(
+                    .when(!inside && !touch_edit, |d| d.child(
                         div()
                             .flex()
                             .flex_none()
@@ -1189,8 +1190,8 @@ impl R<'_> {
                             ),
                     )),
             ))
-            .child(fold_btn)
-            .when(inside && !self.ed.read_only, |d| d.child(
+            .when(!touch_edit, |d| d.child(fold_btn))
+            .when(inside && !touch_edit && !self.ed.read_only, |d| d.child(
                 div().id(("code-tools", id.0)).absolute().right(px(4.)).top(px(4.)).size(px(crate::mobile::control(24.)))
                     .when(folded, |d| d.top_0().bottom_0().h_auto())
                     .rounded(px(4.)).flex().items_center().justify_center().cursor_pointer()
@@ -1212,7 +1213,7 @@ impl R<'_> {
                     div()
                         .pt(px(if cfg!(target_os = "ios") && inside && compact { st.num("pre.pad-y").max(14.) } else if cfg!(target_os = "ios") && inside { 48. } else if compact { st.num("pre.pad-y") } else { 36. }))
                         .pb(px(if cfg!(target_os="ios") && inside && compact { st.num("pre.pad-y").max(14.) } else if compact { st.num("pre.pad-y") } else { 12. }))
-                        .pr(px(if inside { 64. } else if compact { st.num("pre.pad-x") } else { 16. }))
+                        .pr(px(if inside && !touch_edit { 64. } else if compact { st.num("pre.pad-x") } else { 16. }))
                         .flex()
                         .when(gutter_w == 0., |d| d.pl(px(if compact { st.num("pre.pad-x") } else { 16. })))
                         .when(gutter_w > 0., |d| d.child(
@@ -1313,7 +1314,7 @@ impl R<'_> {
 
 impl Editor {
     /// 隐藏图表 / 显示图表 on a Mermaid block: a saved property, like 自动换行.
-    fn toggle_diagram(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_diagram(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only { return; }
         self.core.checkpoint(core::EditKind::Other);
         if let Some(b) = self.core.block_mut(id)
@@ -1791,6 +1792,10 @@ impl Editor {
             }
         });
         serde_json::json!({
+            "emojiChoice": self.emoji_first_result.get().filter(|_| self.callout_emoji_picker_open()).map(|(glyph, rect)| {
+                let bounds = [rect.left(),rect.top(),rect.size.width,rect.size.height].map(f32::from);
+                serde_json::json!({"glyph":glyph,"rect":bounds})
+            }),
             "reading":reading,"selection":selection,"caret":caret,"board":board,"blocks":visible_blocks,"blockOrder":block_order,"databaseOpen":self.table_open(),
             "body":self.core.doc.plain_text().chars().take(12000).collect::<String>(),"marked":self.marked.is_some(),"editing":!self.read_only,
             "viewport":[f32::from(view.top()),f32::from(view.size.width),f32::from(view.size.height)]
@@ -2764,7 +2769,8 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
         let show_code = matches!(b.kind, BlockKind::Code { show_code: true, .. });
         let mermaid = !folded && lang == crate::mermaid::LANG && crate::mermaid::SUPPORTED;
         // A Mermaid block shows its diagram, under the code while the caret is in it.
-        let reveal = editing && !self.ed.read_only;
+        let touch_edit = cfg!(target_os = "ios") && !self.ed.read_only;
+        let reveal = editing && !self.ed.read_only && !touch_edit;
         let diagram = if mermaid && !show_code { self.diagram(b, reveal, 40., 20., cx) } else { None };
         // Handle hovered / its menu open (`.hovered`): light blue ring
         // over a clear body so the block tint shows; block-selected: blue
@@ -2905,7 +2911,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                     .items_center()
                     .font_family(theme::DOC_UI_FONT)
                     .children(caption)
-                    .child(
+                    .when(!touch_edit, |d| d.child(
                         div()
                             .flex()
                             .flex_none()
@@ -2952,9 +2958,9 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                                         }),
                                     ),
                             ),
-                    ),
+                    )),
             )
-            .child(fold_btn)
+            .when(!touch_edit, |d| d.child(fold_btn))
             .when(folded, |d| d.child(div().h(px(38.))))
             .when(!folded && (diagram.is_none() || reveal), |d| {
                 d.child(

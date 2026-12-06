@@ -348,3 +348,22 @@ mod font_tests {
         assert_eq!((format!("{:?}", g.id), g.is_emoji), ("GlyphId(143)".into(), true));
     }
 }
+
+/// Native controls use the same search ranking and recent picks as the document editor.
+/// Returns the required byte count and writes only when the whole payload fits.
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fei_ios_emoji_choices(query: *const std::ffi::c_char, section: usize, out: *mut u8, capacity: usize) -> usize {
+    if query.is_null() { return 0; }
+    let Ok(query) = (unsafe { std::ffi::CStr::from_ptr(query) }).to_str() else { return 0; };
+    let choices = if !query.trim().is_empty() { search(query) }
+        else if section == 0 { frequent() }
+        else if section <= CATEGORIES.len() { category(section - 1).iter().collect() }
+        else { return 0; };
+    let rows: Vec<_> = choices.iter().map(|e| (e.id, e.char, e.name)).collect();
+    let Ok(data) = serde_json::to_vec(&rows) else { return 0; };
+    if !out.is_null() && data.len() <= capacity {
+        unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), out, data.len()); }
+    }
+    data.len()
+}

@@ -152,9 +152,12 @@ struct FeiNavigationState: Decodable, Equatable, Sendable {
     let image_croppable: Bool
     let existing_link: Bool?
     let enclosing_container: String?
+    let callout_emoji: String?
+    let callout_emoji_picker_open: Bool?
     let context_object: String?
     struct ObjectShortcutState: Decodable, Equatable, Sendable {
         let duration_minutes: Int?
+        let code_source: Bool?
         let code_wrap: Bool?
         let code_folded: Bool?
         let can_export: Bool?
@@ -1757,6 +1760,12 @@ final class FeiNavigationCoordinator: NSObject, UINavigationControllerDelegate, 
         send("toolbar-command",value: "done",id: state.current,scope: state.editor_scope)
     }
     func undoPanelEdit() { dispatchUndoNote(redo:false) }
+    func undoFromCalloutPanel() {
+        guard let state, state.kind == "note", state.can_edit, !state.busy,
+              let target = state.enclosing_container, target.hasPrefix("callout:") else { return }
+        dispatchUndoNote(redo: false)
+        send("context-object", value:target, id:state.current, scope:state.editor_scope)
+    }
     func undoFromFormatPanel() {
         guard let state, state.kind == "note", state.can_edit, !state.busy else { return }
         dispatchUndoNote(redo:false)

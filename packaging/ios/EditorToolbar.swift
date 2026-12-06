@@ -172,7 +172,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
         let slashChanged = state?.slash_row != next.slash_row
         let scopeChanged = state?.editor_scope != next.editor_scope || state?.busy != next.busy
         let selectedTextChanged = state?.inline_format?.mode != next.inline_format?.mode
-        let targetChanged = state?.enclosing_container != next.enclosing_container || state?.existing_link != next.existing_link || state?.image_target != next.image_target || state?.image_croppable != next.image_croppable || state?.context_object != next.context_object || state?.object_shortcut_state != next.object_shortcut_state || state?.table_active != next.table_active
+        let targetChanged = state?.callout_emoji != next.callout_emoji || state?.enclosing_container != next.enclosing_container || state?.existing_link != next.existing_link || state?.image_target != next.image_target || state?.image_croppable != next.image_croppable || state?.context_object != next.context_object || state?.object_shortcut_state != next.object_shortcut_state || state?.table_active != next.table_active
         let rangeChanged = state?.block_range != next.block_range || state?.busy != next.busy
         state = next; self.coordinator = coordinator
         self.typing = typing
@@ -316,9 +316,12 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                         let values = next.object_shortcut_state
                         switch target.split(separator:":").first {
                         case "code":
+                            shortcuts.append(("curlybraces","code-language",false))
+                            if let source = values?.code_source {
+                                shortcuts.append((source ? "flowchart" : "chevron.left.forwardslash.chevron.right","code-view",false))
+                            }
                             shortcuts.append(("doc.on.doc","copy-code",false))
                             if let wrap = values?.code_wrap { shortcuts.append(("arrow.turn.down.left","wrap-code",wrap)) }
-                            if let folded = values?.code_folded { shortcuts.append(("chevron.up.chevron.down","fold-code",folded)) }
                         case "board":
                             shortcuts.append(("arrow.up.left.and.arrow.down.right","edit-board",false))
                         default: break
@@ -330,7 +333,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                             symbols.setObject(icon as NSString, forKey:item)
                             item.accessibilityIdentifier = "fei.edit."+key
                             item.isSelected = selected
-                            item.accessibilityLabel = labels[key == "fold-code" && selected ? "expand-code" : key]
+                            item.accessibilityLabel = labels[key == "code-view" ? (values?.code_source == true ? "show-diagram":"show-source") : key]
                             row.append(item)
                         }
                         if target.hasPrefix("board:") {
@@ -404,12 +407,20 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
                         actions[1].accessibilityLabel = coordinator?.localized("选择文字","Select text")
                         if let target = next.enclosing_container {
                             let key = String(target.prefix(while: { $0 != ":" }))
-                            let symbols = ["columns":"rectangle.split.2x1","callout":"lightbulb","quote":"text.quote","database":"tablecells","subpages":"list.bullet.rectangle","divider":"minus"]
+                            let symbols = ["columns":"rectangle.split.2x1","callout":"ellipsis","quote":"text.quote","database":"tablecells","subpages":"list.bullet.rectangle","divider":"minus"]
                             let item = UIBarButtonItem(image:UIImage(systemName:symbols[key] ?? "square.dashed"),primaryAction:UIAction { [weak self] _ in self?.objectAction("context-object",target) })
                             item.accessibilityLabel=coordinator?.localized("容器设置","Container settings")
                             self.symbols.setObject((symbols[key] ?? "square.dashed") as NSString,forKey:item)
                             item.accessibilityIdentifier="fei.edit.container"
-                            actions.insert(item,at:1)
+                            if key == "callout", let glyph = next.callout_emoji {
+                                let emoji = UIBarButtonItem(title:glyph,primaryAction:UIAction { [weak self] _ in
+                                    self?.objectAction("object-shortcut","callout-emoji|"+target)
+                                })
+                                emoji.accessibilityIdentifier = "fei.edit.callout-emoji"
+                                emoji.accessibilityLabel = coordinator?.localized("更换表情","Change emoji")
+                                actions.insert(emoji,at:1)
+                                actions.append(item)
+                            } else { actions.insert(item,at:1) }
                         }
                         if next.existing_link == true { actions.insert(contentsOf:existingLinkActions(),at:0) }
                         setPhoneEditingItems(actions)
@@ -482,7 +493,7 @@ final class FeiEditorToolbar: UIToolbar, UIScrollViewDelegate {
             }
         }
         if dockHost != nil {
-            updatePhoneEditingStrip(visible: compact && (nextMode == "read-only" || nextMode == "locked" && next.current != nil && !next.busy && !next.conflict_review || nextMode == "editing" || nextMode == "idle" || nextMode == "block-range" || insertScope != nil || inlineFormatMode != nil || next.slash_row != nil || next.can_edit && !next.busy && (next.context_object != nil || next.image_target != nil || next.table_active)))
+            updatePhoneEditingStrip(visible: compact && next.callout_emoji_picker_open != true && (nextMode == "read-only" || nextMode == "locked" && next.current != nil && !next.busy && !next.conflict_review || nextMode == "editing" || nextMode == "idle" || nextMode == "block-range" || insertScope != nil || inlineFormatMode != nil || next.slash_row != nil || next.can_edit && !next.busy && (next.context_object != nil || next.image_target != nil || next.table_active)))
         }
     }
     private func rangeItems(_ range: FeiNavigationState.BlockRange,busy: Bool,topTools: Bool) -> [UIBarButtonItem] {

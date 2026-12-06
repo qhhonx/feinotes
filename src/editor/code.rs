@@ -43,7 +43,7 @@ impl Editor {
         use super::object_mobile::field;
         use crate::settings::tr;
         use serde_json::json;
-        let Some(BlockKind::Code { caption,lang,wrap,.. }) = self.core.kind_of(block) else { return None };
+        let Some(BlockKind::Code { caption,lang,wrap,show_code }) = self.core.kind_of(block) else { return None };
         let editable = !self.read_only && crate::cloud_sync::shared::can_edit_in(&self.library_root,cx);
         let mut name = field("caption",tr("名称","Name"),"text",caption.as_deref().unwrap_or(crate::settings::text(super::caption::CODE_CAPTION)));
         name["enabled"] = json!(editable);
@@ -56,8 +56,17 @@ impl Editor {
         languages["search_placeholder"] = json!(tr("搜索语言","Search languages"));
         let mut wrapping = field("wrap",tr("自动换行","Wrap lines"),"toggle",if *wrap { "true" } else { "false" });
         wrapping["enabled"] = json!(editable);
-        Some(json!({"kind":"code","title":tr("代码块工具","Code tools"),"live":true,"initial":(language && editable).then_some("language"),"fields":[name,languages,wrapping,
-            field("folded",tr("折叠代码","Fold code"),"toggle",if self.core.block(block).is_some_and(|b| b.folded) { "true" } else { "false" }),field("copy",tr("复制代码","Copy code"),"action","")]}))
+        let mut fields = vec![name,languages];
+        if lang == crate::mermaid::LANG && crate::mermaid::SUPPORTED {
+            let mut view = field("code-view",tr("视图","View"),"choice",if *show_code {"source"} else {"diagram"});
+            view["enabled"] = json!(editable);
+            view["options"] = json!([{"value":"source","title":tr("源码","Source")},{"value":"diagram","title":tr("图表","Diagram")}]);
+            fields.push(view);
+        }
+        fields.extend([wrapping,
+            field("folded",tr("折叠代码","Fold code"),"toggle",if self.core.block(block).is_some_and(|b| b.folded) { "true" } else { "false" }),
+            field("copy",tr("复制代码","Copy code"),"action","")]);
+        Some(json!({"kind":"code","title":tr("代码块工具","Code tools"),"live":true,"initial":(language && editable).then_some("language"),"fields":fields}))
     }
 
     pub(super) fn mobile_code_event(&mut self, block: BlockId, action: &str, edit: Option<(&str,&str)>, window: &mut Window, cx: &mut Context<Self>) {
@@ -66,13 +75,13 @@ impl Editor {
             "object-close" | "object-submit"=>{ self.menu = None; crate::gpui_compat::focus(window,&self.focus,cx); cx.notify(); },
             "object-action" if edit == Some(("copy",""))=>{
                 if self.copy_code(block,cx) { self.toast(crate::settings::tr("已复制","Copied"),cx); }
-                self.menu = None;
                 cx.notify();
             }
             "object-edit"=>match edit {
                 Some(("caption",value))=>self.set_caption_text(block,value, cx),
                 Some(("language-search",value))=>self.lang_field.update(cx,|f,cx|f.set_text(value,cx)),
                 Some(("language",value)) if crate::lang::LANGS.iter().any(|(name,_,_)|*name == value)=>{ self.set_lang(block,value,window,cx); self.menu = Some(Menu::NativeCode { block,language:false }); },
+                Some(("code-view",value @ ("source" | "diagram"))) if !self.read_only && !self.composing() && matches!(self.core.kind_of(block),Some(BlockKind::Code { lang,show_code,.. }) if lang == crate::mermaid::LANG && *show_code != (value == "source")) => self.toggle_diagram(block,window,cx),
                 Some(("wrap",value)) if value == "true" || value == "false"=>if matches!(self.core.kind_of(block),Some(BlockKind::Code { wrap,.. }) if *wrap != (value == "true")) { self.toggle_code_wrap(block,window,cx); },
                 Some(("folded",value)) if value == "true" || value == "false"=>self.set_code_fold(block, value == "true", window, cx),
                 _=>{},

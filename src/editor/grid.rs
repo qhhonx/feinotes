@@ -311,7 +311,7 @@ impl R<'_> {
                     }),
                 )
             });
-        let circle = (n < MAX_COLUMNS && drag.is_none()).then(|| {
+        let circle = (!cfg!(target_os = "ios") && n < MAX_COLUMNS && drag.is_none()).then(|| {
             div()
                 .id(("gap-add", key))
                 .absolute()

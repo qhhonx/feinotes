@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -19,6 +20,7 @@ bool gpui_ios_request_frame(void *window);
 void gpui_ios_did_become_active(void *app);
 void gpui_ios_will_resign_active(void *app);
 
+size_t fei_ios_emoji_choices(const char *query, size_t section, uint8_t *out, size_t capacity);
 void fei_ios_command(const char *json);
 uint64_t fei_ios_publish_navigation_after_pop(void);
 void fei_ios_refresh_workspace_browser(void);

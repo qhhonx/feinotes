@@ -71,14 +71,19 @@ extension ApprovedPanel {
         ElementAction(v.language, .label("chevron.up.chevron.down")) { go(.language) }
           .accessibilityIdentifier(ax("language")).disabled(field("language")?.enabled == false)
       }
-      PropertyLine {
-        HStack(spacing: 4) {
-          PresetButton(PanelStrings.text("自动换行"), selected: v.wrap) { change { $0.wrap.toggle() } }
-            .disabled(field("wrap")?.enabled == false)
-          PresetButton(PanelStrings.text("折叠代码"), selected: v.fold) { change { $0.fold.toggle() } }
+      HStack(spacing: 4) {
+        if let view = field("code-view") {
+          Picker(PanelStrings.text("视图"), selection: Binding(get: { view.value }, set: { formEdit("code-view", $0) })) {
+            ForEach(options("code-view"), id: \.value) { option in Text(option.title).tag(option.value) }
+          }.pickerStyle(.segmented).disabled(view.enabled == false)
         }
-      } right: {
-        ElementAction(PanelStrings.text("复制代码"), .label("doc.on.doc")) { formAction("copy") }
+        compact {
+          mark("自动换行", "arrow.turn.down.left", v.wrap) { change { $0.wrap.toggle() } }
+            .disabled(field("wrap")?.enabled == false).frame(maxWidth: .infinity)
+          mark("折叠代码", "chevron.up.chevron.down", v.fold) { change { $0.fold.toggle() } }
+            .frame(maxWidth: .infinity)
+          icon("复制代码", "doc.on.doc") { formAction("copy") }.frame(maxWidth: .infinity)
+        }
       }
     case .language:
       let languages = options("language").map(\.title).filter {

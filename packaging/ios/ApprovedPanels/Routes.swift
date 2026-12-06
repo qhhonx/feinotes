@@ -23,6 +23,7 @@ enum PanelRoute: String, CaseIterable, Identifiable {
   case audio = "音频属性"
   case pdf = "PDF 属性"
   case file = "普通附件"
+  case emoji = "更换表情"
   case callout = "高亮块"
   case columns = "分栏布局"
   case quote = "引用"
@@ -39,7 +40,7 @@ enum PanelRoute: String, CaseIterable, Identifiable {
     switch self {
     case .paragraph, .selection, .insert, .slash, .blocks, .range, .tools: "文字与插入"
     case .quote, .divider, .subpages, .board, .database: "共用块操作"
-    case .table, .structure, .cellStyle, .callout, .columns:
+    case .table, .structure, .cellStyle, .callout, .emoji, .columns:
       "结构与容器"
     case .timer, .reminder, .link, .button, .code, .language, .equation: "内文对象"
     case .image, .crop, .video, .audio, .pdf, .file: "图片与附件"

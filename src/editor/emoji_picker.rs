@@ -75,15 +75,16 @@ fn layout(groups: Vec<(&'static str, Vec<&'static Emoji>, f32)>,columns:usize) -
 }
 
 /// 最近 and the categories; one untitled section of results while searching.
-fn sections(query: &str,columns:usize) -> Vec<Section> {
+fn sections(query: &str,columns:usize,compact_titles:bool) -> Vec<Section> {
+    let title_height = if compact_titles { 0. } else { TITLE_H };
     if query.is_empty() {
-        let mut g = vec![(crate::settings::text("最近"), emoji::frequent(), TITLE_H)];
+        let mut g = vec![(crate::settings::text("最近"), emoji::frequent(), title_height)];
         for (i, t) in emoji::CATEGORIES.iter().enumerate() {
-            g.push((*t, emoji::category(i).iter().collect(), TITLE_H));
+            g.push((*t, emoji::category(i).iter().collect(), title_height));
         }
         layout(g,columns)
     } else {
-        layout(vec![("", emoji::search(query), RESULTS_TITLE_H)],columns)
+        layout(vec![("", emoji::search(query), if compact_titles { 0. } else { RESULTS_TITLE_H })],columns)
     }
 }
 
@@ -113,14 +114,36 @@ pub fn callout_emoji_height(first: Option<&BlockKind>) -> f32 {
 }
 
 impl Editor {
+    fn emoji_edit_allowed(&self, _cx: &App) -> bool {
+        #[cfg(all(any(target_os = "ios", target_os = "macos"), feature = "cloudkit-sync"))]
+        if !crate::cloud_sync::shared::can_edit_in(&self.library_root, _cx) { return false; }
+        !self.read_only
+    }
+
     pub(super) fn emoji_query(&self, cx: &App) -> String {
         self.emoji_field.read(cx).text.trim().to_string()
     }
 
     /// Click on a trigger: open the picker, or close it if it is open there.
     pub fn toggle_emoji_picker(&mut self, target: EmojiTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if let EmojiTarget::Callout(block) = target
+            && (self.marked.is_some() || !self.emoji_edit_allowed(cx) || !matches!(self.core.kind_of(block),Some(BlockKind::Callout {..}))) {
+            return;
+        }
         if matches!(self.menu, Some(Menu::Emoji { target: t, .. }) if t == target) {
             return self.close_menu_focus(window, cx);
+        }
+        #[cfg(target_os = "ios")]
+        if let EmojiTarget::Callout(block) = target {
+            let key = format!("callout:{}:0", block.0);
+            if self.mobile_enclosing_container().as_deref() != Some(key.as_str())
+                && let Some(child) = self.core.block(block).and_then(|b|b.children.first()).map(|b|b.id)
+            {
+                self.core.clear_block_sel();
+                self.set_caret(super::core::Pos::new(child,0), false);
+            }
+            self.present_layout_controls(block, true, cx);
+            return;
         }
         // A 13pt search field (it is made at 16pt).
         self.emoji_field.update(cx, |f, cx| {
@@ -182,7 +205,11 @@ impl Editor {
     }
 
     /// `record`: picked from the grid (counts for 最近); 随机 doesn't.
-    fn pick_emoji(&mut self, target: EmojiTarget, e: &'static Emoji, record: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pick_emoji(&mut self, target: EmojiTarget, e: &'static Emoji, record: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let EmojiTarget::Callout(block) = target
+            && (self.marked.is_some() || !self.emoji_edit_allowed(cx) || !matches!(self.core.kind_of(block),Some(BlockKind::Callout {..}))) {
+            return;
+        }
         if record {
             emoji::add_frequent(e.id);
         }
@@ -214,7 +241,8 @@ impl Editor {
         };
         let tabs = target == EmojiTarget::DocIcon;
         let viewport = window.viewport_size();
-        let mobile = cfg!(target_os = "ios");
+        let docked = matches!(target, EmojiTarget::Callout(_)) && cfg!(target_os = "ios");
+        let mobile = cfg!(target_os = "ios") || docked;
         // Native navigation and the single editing toolbar can overlay the GPUI frame.
         // Keep the picker in the visible editor and keep the triggering glyph in sight.
         let (chrome_top,chrome_bottom) = if mobile { super::render::editor_chrome_insets() } else { (0.,0.) };
@@ -222,14 +250,30 @@ impl Editor {
         let below = (viewport_bottom - 8. - f32::from(a.bottom()) - OFFSET).max(0.);
         let above = (f32::from(a.top()) - OFFSET - chrome_top - 8.).max(0.);
         let usable = (viewport_bottom - chrome_top).max(1.);
-        let panel_space = if mobile && above.max(below) >= 160. {
+        let panel_space = if !docked && mobile && above.max(below) >= 160. {
             (above.max(below) + 16.).min(usable)
         } else { usable };
         let PickerLayout { width,height,inset,boundary,columns,scroll_height } =
-            picker_layout(size(viewport.width,px(panel_space)),tabs,mobile);
+            picker_layout(size(if docked { self.list.viewport_bounds().size.width } else { viewport.width },px(panel_space)),tabs,mobile);
+        // A short iPad window with the keyboard open can fit the search bar and
+        // one row of choices. Give that row priority over the title and tabs.
+        let short_picker = cfg!(target_os = "ios") && docked && height < 200.;
+        // At keyboard height the inset and the empty results caption can
+        // otherwise consume the entire first row in a narrow iPad window.
+        let compact_titles = short_picker && height < 120.;
+        let (height, boundary) = if compact_titles {
+            ((panel_space - 4.).max(1.), 2.)
+        } else { (height, boundary) };
+        let scroll_height = if compact_titles {
+            (height - 36. - 2. - 2. - 2.).max(1.)
+        } else if short_picker {
+            (height - 36. - 6. - 6. - 2.).max(1.)
+        } else if docked { (scroll_height - 28.).max(1.) } else { scroll_height };
         let q = self.emoji_query(cx);
         let searching = !q.is_empty();
-        let secs = sections(&q,columns);
+        #[cfg(all(target_os = "ios", feature = "mobile-qa"))]
+        self.emoji_first_result.set(None);
+        let secs = sections(&q,columns,compact_titles);
         let content_h = secs.last().map_or(0., |s| s.top + s.height(columns));
         let off = (-f32::from(self.emoji_scroll.offset().y)).clamp(0., (content_h - scroll_height).max(0.));
 
@@ -242,7 +286,7 @@ impl Editor {
                 continue;
             }
             // The current section's title is drawn stuck to the top instead.
-            if searching || si != current {
+            if !compact_titles && (searching || si != current) {
                 content = content.child(title_el(s.title, s.title_h).absolute().top(px(s.top)).left_0());
             }
             for (ri, row) in s.emojis.chunks(columns).enumerate() {
@@ -255,9 +299,19 @@ impl Editor {
                     let e: &'static Emoji = e;
                     let i = ri * columns + ci;
                     let lit = searching && i == selected;
+                    let cell = div().id(("emoji", si * 10_000 + i));
+                    #[cfg(all(target_os = "ios", feature = "mobile-qa"))]
+                    let cell = cell.when(searching && i == 0, |d| {
+                        let first = self.emoji_first_result.clone();
+                        d.relative().child(canvas(move |bounds, window, _| {
+                            let visible = bounds.intersect(&window.content_mask().bounds);
+                            if visible.size.height >= px(12.) && visible.size.width >= px(12.) {
+                                first.set(Some((e.char, visible)));
+                            }
+                        }, |_, _, _, _| {}).absolute().inset_0())
+                    });
                     r = r.child(
-                        div()
-                            .id(("emoji", si * 10_000 + i))
+                        cell
                             .size(px(CELL))
                             .flex()
                             .items_center()
@@ -285,7 +339,7 @@ impl Editor {
                 content = content.child(r);
             }
         }
-        let sticky = (!searching).then(|| {
+        let sticky = (!searching && !compact_titles).then(|| {
             let s = &secs[current];
             let next = secs.get(current + 1).map_or(f32::INFINITY, |n| n.top);
             let y = (next - off - TITLE_H).min(0.);
@@ -298,7 +352,7 @@ impl Editor {
             .group("emoji-scroll")
             .relative()
             .flex_none()
-            .mt(px(6.))
+            .mt(px(if compact_titles { 2. } else { 6. }))
             .h(px(scroll_height))
             .overflow_hidden()
             .child(div().id("emoji-scroll").size_full().overflow_y_scroll().track_scroll(&self.emoji_scroll).child(content))
@@ -377,7 +431,7 @@ impl Editor {
                     .on_click(cx.listener(move |ed, _, _, cx| {
                         // A category click leaves search.
                         ed.emoji_field.update(cx, |f, cx| f.set_text("", cx));
-                        let top = sections("",columns).get(i).map_or(0., |s| s.top);
+                        let top = sections("",columns,false).get(i).map_or(0., |s| s.top);
                         ed.emoji_scroll.set_offset(point(px(0.), px(-top)));
                         cx.notify();
                     })),
@@ -412,14 +466,15 @@ impl Editor {
                         })),
                 )
             })
-            .child(div().flex_none().pt(px(if tabs && !mobile { inset-10. } else { inset })).pl(px(inset))
+            .when(docked && !short_picker, |d| d.child(div().flex_none().px(px(inset)).pt(px(8.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(crate::settings::tr("更换表情","Change emoji"))))
+            .child(div().flex_none().pt(px(if compact_titles { 2. } else if short_picker { 6. } else if tabs && !mobile { inset-10. } else { inset })).pl(px(inset))
                 .when(mobile,|d|d.pr(px(inset))).flex().gap(px(7.)).child(search).child(random)
                 .when(mobile,|d|d.child(div().id("emoji-close").size(px(36.)).flex_none().flex().items_center().justify_center()
                     .child(icon("x",16.,Theme::icon())).tip(crate::settings::tr("关闭","Close"),None)
                     .on_mouse_down(MouseButton::Left,|_,_,cx|cx.stop_propagation())
                     .on_click(cx.listener(|ed,_,window,cx|ed.close_menu_focus(window,cx))))))
             .child(scroll)
-            .child(nav);
+            .when(!short_picker, |d| d.child(nav));
 
         // bottomLeft, else right-start, whichever overflows the window less,
         // then shifted inside it (`boundaryPadding: 20`).
@@ -427,7 +482,11 @@ impl Editor {
         let (l, t, r, b) = (f32::from(a.left()), f32::from(a.top()), f32::from(a.right()), f32::from(a.bottom()));
         let over_below = (b + OFFSET + height - (vh - boundary)).max(0.);
         let over_right = (t + height - (vh - boundary)).max(0.);
-        let (x, y) = if mobile {
+        let (x, y) = if docked {
+            let body = self.list.viewport_bounds().intersect(&window.fully_visible_bounds());
+            (f32::from(body.left()) + (f32::from(body.size.width) - width) / 2.,
+             f32::from(body.bottom()).min(viewport_bottom) - height - boundary)
+        } else if mobile {
             (l, if below >= height || below >= above { b + OFFSET } else { t - OFFSET - height })
         } else if over_below <= over_right { (l, b + OFFSET) } else { (r + OFFSET, t) };
         let x = x.min(vw - boundary - width).max(boundary);
@@ -457,13 +516,13 @@ mod tests {
 
     #[test]
     fn section_geometry() {
-        let s = sections("",super::PER_LINE);
+        let s = sections("",super::PER_LINE,false);
         assert_eq!(s.len(), 8);
         // 最近 69 tall (one row), 表情符号 1761 (48 rows).
         assert_eq!(s[0].height(super::PER_LINE), 68.5);
         assert_eq!(s[1].top, 68.5);
         assert_eq!(s[1].height(super::PER_LINE), 1760.5);
-        let r = sections("猫",super::PER_LINE);
+        let r = sections("猫",super::PER_LINE,false);
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].height(super::PER_LINE), 16. + 72.);
     }

@@ -301,6 +301,8 @@ pub struct Editor {
     pub emoji_bar: std::rc::Rc<crate::design::ScrollBar>,
     /// The emoji search box was clicked or typed into (draws its focus ring).
     pub emoji_search_active: bool,
+    #[cfg(all(target_os = "ios", feature = "mobile-qa"))]
+    pub emoji_first_result: Rc<Cell<Option<(&'static str, Bounds<Pixels>)>>>,
     pub(super) cover_ui: super::cover::CoverUi,
     pub find: Option<super::find::Find>,
     pub(super) comments: super::comments::Panel,
@@ -612,6 +614,8 @@ impl Editor {
             emoji_scroll: ScrollHandle::new(),
             emoji_bar: std::rc::Rc::new(crate::design::ScrollBar::rounded(0.)),
             emoji_search_active: false,
+            #[cfg(all(target_os = "ios", feature = "mobile-qa"))]
+            emoji_first_result: Default::default(),
             cover_ui: super::cover::CoverUi::new(),
             find: None,
             comments: Default::default(),
@@ -805,6 +809,12 @@ impl Editor {
     #[cfg(all(any(target_os = "ios", target_os = "macos"), feature = "cloudkit-sync"))]
     fn capture_edit_tool(&self, context: &mut crate::handoff::EditContext) {
         use crate::handoff::EditTool::*;
+        if let Some(Menu::Emoji { target:super::emoji_picker::EmojiTarget::Callout(id), .. }) = self.menu {
+            context.tool = Some(Block);
+            context.object = Some(Pos::new(id,0));
+            context.callout_emoji_picker = true;
+            return;
+        }
         #[cfg(target_os = "ios")]
         let tool = {
             unsafe extern "C" { fn fei_ios_edit_panel_kind() -> u8; fn fei_ios_panel_returns_input() -> bool;
@@ -812,6 +822,14 @@ impl Editor {
             }
             let mut bytes = [0u8;32];
             let length = unsafe { fei_ios_panel_page(bytes.as_mut_ptr(), bytes.len()) };
+            if bytes.get(..length) == Some(b"emoji") && unsafe { fei_ios_edit_panel_kind() } == 3
+                && let Some(id) = self.enclosing_callout_id() {
+                context.tool = Some(Block);
+                context.object = Some(Pos::new(id, 0));
+                context.callout_emoji_picker = true;
+                context.return_input = unsafe { fei_ios_panel_returns_input() };
+                return;
+            }
             context.page = bytes.get(..length).and_then(|bytes| std::str::from_utf8(bytes).ok())
                 .and_then(|key| serde_json::from_value(serde_json::Value::String(key.into())).ok());
             context.return_input = unsafe { fei_ios_panel_returns_input() };
@@ -840,6 +858,7 @@ impl Editor {
             Some(Menu::Block { block,.. }) => { context.object = Some(Pos::new(block,0)); Some(Block) }
             Some(Menu::Button { block,offset }) if self.core.button_at(Pos::new(block,offset)).is_some() => { context.object = Some(Pos::new(block,offset)); Some(Button) }
             Some(Menu::CellBg) => { context.page = Some(crate::handoff::EditPage::CellColors); Some(Table) }
+            Some(Menu::Lang { block,.. }) => { context.object = Some(Pos::new(block,0)); context.page = Some(crate::handoff::EditPage::Language); Some(Code) }
             Some(Menu::CodeTools { block }) => { context.object = Some(Pos::new(block,0)); Some(Code) }
             Some(Menu::Equation { block,offset }) => { context.object = Some(Pos::new(block,offset)); Some(Equation) }
             Some(Menu::Reminder { block,offset }) => { context.object = Some(Pos::new(block,offset)); Some(Reminder) }
@@ -860,6 +879,12 @@ impl Editor {
         let Some(tool) = context.tool else { return };
         let pos = context.object.unwrap_or(self.core.sel.head);
         let block = context.blocks.map_or(pos.block,|b|b.head);
+        if matches!(tool,Block) && context.callout_emoji_picker {
+            if matches!(self.core.kind_of(pos.block), Some(BlockKind::Callout {..})) {
+                self.toggle_emoji_picker(super::emoji_picker::EmojiTarget::Callout(pos.block),window,cx);
+            }
+            return;
+        }
         #[cfg(target_os = "ios")]
         match tool {
             Shortcuts => {
@@ -876,7 +901,7 @@ impl Editor {
             Table => self.present_table_controls(cx),
             Image if context.page == Some(crate::handoff::EditPage::Crop) => self.open_mobile_crop(pos.block,window,cx),
             Image => self.open_native_image(pos.block,window,cx),
-            Code => self.open_native_code(pos.block,false,cx),
+            Code => self.open_native_code(pos.block,context.page == Some(crate::handoff::EditPage::Language),cx),
             File => self.open_native_file_preview(pos,window,cx),
             Equation => self.open_equation_editor(pos,window,cx),
             Reminder => self.open_reminder(pos,cx),
@@ -898,6 +923,7 @@ impl Editor {
             }),
             Table if context.page == Some(crate::handoff::EditPage::CellColors) && self.core.cell_sel.is_some() => self.menu = Some(Menu::CellBg),
             Block | BlockFromCaret if self.core.block(block).is_some() => self.menu = Some(Menu::Block { block,sub:None }),
+            Code if self.core.is_code(pos.block) && context.page == Some(crate::handoff::EditPage::Language) => self.open_lang_menu(pos.block,window,cx),
             Code if self.core.is_code(pos.block) => self.menu = Some(Menu::CodeTools { block:pos.block }),
             File if self.core.file_at(pos).is_some() => {
                 self.core.clear_block_sel();

@@ -53,6 +53,7 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
         default: return nil
         }
     }
+    var isCalloutPanel: Bool { request.supportsPanelPage("emoji") }
     var followsBodySelection: Bool { namespace != "objects" }
     private var isEditingPanel: Bool { ["format","insert","table","block","layout","objects","attachments"].contains(namespace) }
     private var namespace: String { request.namespace ?? "table" }
@@ -62,6 +63,11 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
     var alignedHeight: Int? {
         guard isEditingPanel else { return nil }
         let bottom = viewIfLoaded?.safeAreaInsets.bottom ?? 0
+        if section == "emoji" {
+            // Reserve space for browsing even when Recent contains a single row.
+            let preferred: CGFloat = connection.viewportHeight < 300 ? 184 : 304
+            return Int(ceil(preferred + bottom))
+        }
         return Int(ceil((measuredContentHeight ?? (namespace == "format" ? 208 : 235)) + bottom))
     }
     private func recordHeight(_ value: CGFloat) {
@@ -97,7 +103,7 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
         super.viewDidLoad()
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 48
-        tableView.accessibilityIdentifier = "fei.\(namespace).controls"
+        view.accessibilityIdentifier = "fei.\(namespace).controls"
         update(request)
     }
 
@@ -133,12 +139,21 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
         case "insert": route = .insert
         case "objects": route = .index
         case "attachments": route = .attachments
-        case "layout": route = request.rootSections.flatMap(\.actions).contains(where:{$0.key=="column-first"}) ? .columns:.callout
+        case "layout": route = section == "emoji" ? .emoji : request.rootSections.flatMap(\.actions).contains(where:{$0.key=="column-first"}) ? .columns:.callout
         case "block": route = section=="types" ? .paragraph : request.rootSections.contains(where:{$0.key=="range"}) ? .range:.blocks
         default: route = section=="structure" ? .structure : section=="cell-style" ? .cellStyle : section=="styles" ? .paragraph:.table
         }
         connection.preview={ [weak self] in self?.perform($0,serial:serial,preview:true) }
         connection.perform={ [weak self] in self?.perform($0,serial:serial) }
+        connection.chooseEmoji = { [weak self] id in
+            guard let self, request.serial == serial, section == "emoji", !waiting else { return }
+            let direct = request.initial == "emoji"
+            if !direct {
+                view.endEditing(true)
+                setPage(nil)
+            }
+            send(key: "emoji:" + id, serial: serial, dismiss: direct, restore: direct)
+        }
         connection.widthChanged={ [weak self] value,commit in
             guard let self,self.request.serial==serial,!waiting else{return}
                     let command: [String:Any] = ["action":"table-action","selection_serial":serial,
@@ -156,7 +171,7 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
             connection.palette=restoredPalette
         }
         connection.canUndo=EditorHost.active?.panelCanUndo==true
-        connection.previousPage=section != nil
+        connection.previousPage=section != nil && request.initial != "emoji"
         connection.height={ [weak self] h in self?.recordHeight(h) }
         connection.back={ [weak self] in self?.setPage(nil) }
         connection.close={ [weak self] in self?.done() }
@@ -166,6 +181,7 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
         }
         connection.undo={ [weak self] in
             if self?.namespace=="format" {EditorHost.active?.navigationCoordinator?.undoFromFormatPanel()}
+            else if self?.isCalloutPanel == true {EditorHost.active?.navigationCoordinator?.undoFromCalloutPanel()}
             else {EditorHost.active?.navigationCoordinator?.undoPanelEdit()}
         }
         connection.paletteChanged={ [weak self] in self?.palettePage=$0 }
@@ -173,6 +189,7 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
             guard let self else{return}
             switch page {
             case .link:connection.run("link")
+            case .emoji:setPage("emoji")
             case .cellStyle:setPage("cell-style")
             case .structure:setPage("structure")
             case .paragraph:setPage(namespace=="block" ? "types":"styles")
@@ -181,7 +198,7 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
             default:break
             }
         }
-        connection.viewportHeight=navigationController?.parent?.view.bounds.height ?? view.window?.bounds.height ?? 600
+        connection.viewportHeight=EditorHost.active?.availablePanelViewportHeight ?? navigationController?.parent?.view.bounds.height ?? view.window?.bounds.height ?? 600
         let content=AnyView(ApprovedPanel(connection:connection))
         if let host = alignedHost {
             host.rootView = content
@@ -199,6 +216,7 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
         tableView.insetsContentViewsToSafeArea = false
         tableView.isScrollEnabled = false
         sizeAlignedHeader()
+        if isCalloutPanel { EditorHost.active?.refreshEditingPanelHeight() }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -215,6 +233,8 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
     }
 
     private func setPage(_ next: String?) {
+        if section == "emoji" { view.endEditing(true) }
+        connection.query = ""
         section = next
         palettePage = nil
         connection.palette=nil
@@ -225,6 +245,15 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         if alignedHost != nil { sizeAlignedHeader() }
+        if let h = EditorHost.active?.availablePanelViewportHeight, h > 0 {
+            EditorHost.active?.fitSearchResults(self, compact: section == "emoji", available: h)
+            if section == "emoji", abs(connection.viewportHeight - h) > 1 {
+                let changedSizeClass = (connection.viewportHeight < 300) != (h < 300)
+                connection.viewportHeight = h
+                connection.objectWillChange.send()
+                if changedSizeClass { EditorHost.active?.refreshEditingPanelHeight() }
+            }
+        }
     }
 
     private func closeControls(completion: @escaping () -> Void) {
@@ -281,13 +310,18 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
                 if (active.request.compact == true) != (request.compact == true) {
                     configureDetents(navigation,compact: request.compact == true,animated: true)
                 }
+                if active.section == "emoji" && initial == nil {
+                    active.view.endEditing(true)
+                    active.section = nil
+                    active.connection.query = ""
+                }
                 if let initial { active.section = initial }
                 active.update(request)
                 return
             }
             guard let host = EditorHost.active?.navigationController?.topViewController else { return }
             let prior = EditorHost.active?.editingPanel?.topViewController as? FeiEditorControls
-            let restore = ["format","insert","block","table"].contains(request.namespace ?? "table")
+            let restore = (request.initial == "emoji" || ["format","insert","block","table"].contains(request.namespace ?? "table"))
                 ? EditorHost.active?.navigationCoordinator?.captureEditorInputReturn(force: returnInput || prior?.returnsInput == true) : nil
             host.view.endEditing(true)
             let present = {
@@ -363,23 +397,28 @@ final class FeiEditorControls: UITableViewController, UIAdaptivePresentationCont
             setPage(section)
             return
         }
+        send(key: preview ? "preview|" + action.key : action.key, serial: serial,
+             dismiss: action.dismiss == true, restore: action.restore_input == true)
+    }
+
+    private func send(key: String, serial: UInt64, dismiss: Bool, restore: Bool) {
         waiting = true
-        let command: [String: Any] = ["action":request.command ?? "table-action","value":preview ? "preview|" + action.key : action.key,"selection_serial":request.serial]
+        let command: [String: Any] = ["action":request.command ?? "table-action","value":key,"selection_serial":serial]
         guard let data = try? JSONSerialization.data(withJSONObject: command),let json = String(data: data,encoding: .utf8) else { return }
         let perform = { json.withCString { fei_ios_command($0) } }
-        let takesOverPanel = (action.key == "link" && ["format","insert"].contains(namespace))
-            || (namespace == "block" && ["table","add-below"].contains(action.key))
+        let takesOverPanel = (key == "link" && ["format","insert"].contains(namespace))
+            || (namespace == "block" && ["table","add-below"].contains(key))
 
         if takesOverPanel, EditorHost.active?.editingPanel === navigationController {
             // Preserve the original input return until the destination takes over the dock.
             perform()
-        } else if action.dismiss == true || (namespace == "block" && action.key == "comment-block") {
+        } else if dismiss || (namespace == "block" && key == "comment-block") {
             // Block comments hand off to their composer without a follow-up block request.
             Self.generation &+= 1
             Self.active = nil
             closeControls {
                 perform()
-                if action.restore_input == true { self.restoreInput(requested: true) }
+                if restore { self.restoreInput(requested: true) }
             }
         } else { perform() }
     }

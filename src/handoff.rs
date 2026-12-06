@@ -39,6 +39,8 @@ pub(crate) enum EditPage {
 pub(crate) struct EditContext {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub return_input: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub callout_emoji_picker: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<Pos>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -980,7 +982,7 @@ mod tests {
             (EditTool::Image,EditPage::Crop),
         ] {
             let context = super::EditContext { start: Some(Pos::new(TITLE, 0)), return_input: true,
-                tool: Some(tool), page: Some(page), ..Default::default() };
+                tool: Some(tool), page: Some(page), callout_emoji_picker: tool == EditTool::Block, ..Default::default() };
             let position = Position::Editing { anchor, context: Some(context) };
             let encoded = serde_json::to_value(&position).unwrap();
             let LegacyPosition::Editing { anchor: legacy } = serde_json::from_value(encoded.clone()).unwrap();

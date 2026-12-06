@@ -8,7 +8,6 @@ struct ApprovedPanel: View {
     get { connection.palette }
     nonmutating set { connection.palette = newValue }
   }
-  @State var pickingEmoji = false
   @State var draftWidth: Int?
   @FocusState var focus: Bool
   @ScaledMetric(relativeTo: .subheadline) var labelColumn: CGFloat = 64
@@ -183,39 +182,42 @@ struct ApprovedPanel: View {
   var body: some View {
     GeometryReader { proxy in
       let panelWidth: CGFloat = 548
+      let compactSearch = [.language, .emoji].contains(route) && connection.viewportHeight < 300
       VStack(alignment: .leading, spacing: 6) {
-        HStack(spacing: 6) {
-          if connection.previousPage { round("返回", "chevron.backward") { connection.back() } }
-          VStack(alignment: .leading, spacing: 2) {
-            ElementHeading(PanelStrings.text(panelTitle))
-            if let subtitle {
-              SecondaryCaption(subtitle).lineLimit(1)
+        if !compactSearch {
+          HStack(spacing: 6) {
+            if connection.previousPage { round("返回", "chevron.backward") { connection.back() } }
+            VStack(alignment: .leading, spacing: 2) {
+              ElementHeading(PanelStrings.text(panelTitle))
+              if let subtitle {
+                SecondaryCaption(subtitle).lineLimit(1)
+              }
             }
-          }
-          Spacer(minLength: 0)
-          if route.draft {
-            round("取消", "xmark") { connection.close() }.accessibilityIdentifier(ax("cancel"))
-            round("完成", "checkmark") { connection.save() }.accessibilityIdentifier(ax("save"))
-              .disabled(!valid)
-          } else {
-            if route != .index { round("撤销", "arrow.uturn.backward") { connection.undo() }.accessibilityIdentifier(
-              ax("undo")
-            ).disabled(!connection.canUndo) }
-            if [.paragraph, .selection, .table].contains(route) {
-              round("返回输入", "keyboard") {
-                connection.resume()
-              }.accessibilityIdentifier(
-                ax(connection.menu?.panelNamespace == "table" ? "quick.edit-cell" : "keyboard"))
+            Spacer(minLength: 0)
+            if route.draft {
+              round("取消", "xmark") { connection.close() }.accessibilityIdentifier(ax("cancel"))
+              round("完成", "checkmark") { connection.save() }.accessibilityIdentifier(ax("save"))
+                .disabled(!valid)
+            } else {
+              if route != .index { round("撤销", "arrow.uturn.backward") { connection.undo() }.accessibilityIdentifier(
+                ax("undo")
+              ).disabled(!connection.canUndo) }
+              if [.paragraph, .selection, .table].contains(route) {
+                round("返回输入", "keyboard") {
+                  connection.resume()
+                }.accessibilityIdentifier(
+                  ax(connection.menu?.panelNamespace == "table" ? "quick.edit-cell" : "keyboard"))
+              }
+              round("关闭", "xmark") {
+                connection.close()
+              }.accessibilityIdentifier(ax(connection.object == nil ? "done" : "save"))
             }
-            round("关闭", "xmark") {
-              connection.close()
-            }.accessibilityIdentifier(ax(connection.object == nil ? "done" : "save"))
           }
         }
         // Leave the edited object visible, while giving long collections room to scroll.
         let limit = max(
           88, min(typeSize.isAccessibilitySize ? 330 : 240, connection.viewportHeight * 0.52 - 44))
-        let filterHeight: CGFloat = [.language, .index, .attachments].contains(route) ? 38 : 0
+        let filterHeight: CGFloat = [.language, .emoji, .index, .attachments].contains(route) ? 38 : 0
         if route == .index {
           Picker("", selection: $connection.attachmentsOnly) {
             Text(PanelStrings.text("全部")).tag(false)
@@ -223,34 +225,49 @@ struct ApprovedPanel: View {
           }.pickerStyle(.segmented).accessibilityIdentifier(ax("scope"))
         }
         if filterHeight > 0 {
-          ElementSearchField(
-            PanelStrings.text(route == .language ? "搜索语言" : "搜索名称或类型"), text: $connection.query
-          ).accessibilityIdentifier(ax(route == .language ? "language-search" : "search")).frame(
-            height: filterHeight)
+          HStack(spacing: 6) {
+            if compactSearch && connection.previousPage {
+              round("返回", "chevron.backward") { connection.back() }
+            }
+            ElementSearchField(
+              PanelStrings.text(route == .emoji ? "搜索表情" : route == .language ? "搜索语言" : "搜索名称或类型"), text: $connection.query
+            ).accessibilityIdentifier(ax(route == .emoji ? "emoji-search" : route == .language ? "language-search" : "search"))
+            if route == .emoji {
+              icon("随机表情", "shuffle") { connection.chooseEmoji("@random") }
+                .accessibilityIdentifier(ax("emoji-random"))
+            }
+            if compactSearch {
+              round("关闭", "xmark") { connection.close() }.accessibilityIdentifier(ax("save"))
+            }
+          }.frame(height: filterHeight)
         }
-        ScrollView {
-          VStack(alignment: .leading, spacing: 5) {
-            controls(width: max(1, min(panelWidth, proxy.size.width) - 32))
-            if let error = connection.error, !error.isEmpty { InlineIssue(error, error: true) }
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .fixedSize(horizontal: false, vertical: true)
-          .onGeometryChange(for: CGFloat.self) {
-            $0.size.height
-          } action: { h in
-            if h > 0 { measured = h }
-          }
-        }.scrollBounceBehavior(.basedOnSize).frame(
-          height: min(max(44, measured), max(44, limit - filterHeight)))
+        if route == .emoji {
+          CalloutEmojiGrid(connection: connection)
+        } else {
+          ScrollView {
+            VStack(alignment: .leading, spacing: 5) {
+              controls(width: max(1, min(panelWidth, proxy.size.width) - 32))
+              if let error = connection.error, !error.isEmpty { InlineIssue(error, error: true) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) {
+              $0.size.height
+            } action: { h in
+              if h > 0 { measured = h }
+            }
+          }.scrollBounceBehavior(.basedOnSize).frame(
+            height: min(max(44, measured), max(44, compactSearch ? connection.viewportHeight - filterHeight - 22 : limit - filterHeight)))
+        }
         if route == .structure { structureDeletion }
       }.padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: panelWidth)
         .frame(maxWidth: .infinity)
         .background(Color(uiColor: .systemBackground)).overlay(alignment: .top) { Divider() }
-        .fixedSize(horizontal: false, vertical: true)
+        .fixedSize(horizontal: false, vertical: route != .emoji)
         .onGeometryChange(for: CGFloat.self) {
           $0.size.height
         } action: {
-          connection.height($0)
+          if route != .emoji { connection.height($0) }
         }
     }.onChange(of: connection.query) { _, text in
       if route == .language, let key = field("language")?.search_key { formEdit(key, text) }

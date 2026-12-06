@@ -15,8 +15,8 @@ fn main() {
     // site's live demo never has it: boards there draw CJK with the fallbacks.
     let web = std::env::var("CARGO_CFG_TARGET_FAMILY").is_ok_and(|f| f.split(',').any(|f| f == "wasm"));
     let xiaolai = std::env::var_os("CARGO_FEATURE_EMBED_XIAOLAI").is_some() && !web;
-    // Mermaid diagrams (src/mermaid.rs) need a system web view: macOS and Windows only.
-    let webview = matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("macos" | "windows"));
+    // Mermaid diagrams (src/mermaid.rs) need a local JavaScript renderer.
+    let webview = matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("macos" | "ios" | "windows"));
     let skip: Vec<&str> = SKIP.iter().copied().chain((!linux).then_some("fonts/emoji/")).chain((!xiaolai).then_some("fonts/excalidraw/Xiaolai-Regular.ttf.zlib")).chain((!webview).then_some("mermaid/")).collect();
     embed(&root, "assets", "assets.rs", &skip);
     embed(&root, "shared-mock/library", "guides.rs", &[]);

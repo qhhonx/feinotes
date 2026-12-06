@@ -56,7 +56,7 @@ impl R<'_> {
             }
         }
         let group = SharedString::from(format!("board-{}", id.0));
-        let view_only = crate::WEB_LIBRARY && self.ed.read_only;
+        let view_only = (crate::WEB_LIBRARY || cfg!(target_os = "ios")) && self.ed.read_only;
         // under the open board the thumbnail isn't seen: don't paint it every frame
         let covered = self.ed.boards.open.as_ref().is_some_and(|o| o.0 == id);
         let thumb = canvas(|_, _, _| {}, move |bounds, _, window, cx| if !covered { paint_fit(&mut painter.borrow_mut(), &board, bounds, PAD, window, cx) }).absolute().size_full();
@@ -96,7 +96,7 @@ impl R<'_> {
             .child(thumb)
             .when(empty, |d| d.child(div().absolute().size_full().flex().items_center().justify_center()
                 .text_size(px(13.)).text_color(Theme::text_placeholder()).child(crate::settings::label("空画板"))))
-            .when(!mobile || self.ed.can_edit_board(cx), |d| d.child(open_btn))
+            .when(!cfg!(target_os = "ios") || self.ed.read_only, |d| d.child(open_btn))
             .when(!mobile, |d| d.tip_above("双击打开画板", None).on_click(cx.listener(move |e, ev: &ClickEvent, window, cx| {
                 if ev.click_count() >= 2 { e.open_board(id, window, cx); }
             })))
@@ -127,7 +127,7 @@ impl Editor {
     }
 
     pub(super) fn open_board(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
-        let view_only = crate::WEB_LIBRARY && self.read_only;
+        let view_only = (crate::WEB_LIBRARY || cfg!(target_os = "ios")) && self.read_only;
         if view_only || self.can_edit_board(cx) { self.open_board_view(id, view_only, window, cx); }
     }
 

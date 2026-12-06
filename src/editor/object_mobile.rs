@@ -38,6 +38,28 @@ impl Editor {
         }
     }
 
+    pub(crate) fn callout_emoji_picker_open(&self) -> bool {
+        matches!(self.menu, Some(super::view::Menu::Emoji { target: super::emoji_picker::EmojiTarget::Callout(_), .. }))
+    }
+
+    pub(super) fn enclosing_callout_id(&self) -> Option<BlockId> {
+        let key = self.mobile_enclosing_container()?;
+        key.strip_prefix("callout:")?.split(':').next()?.parse().ok().map(BlockId)
+    }
+
+    pub(crate) fn enclosing_callout_emoji(&self) -> Option<&str> {
+        match self.core.kind_of(self.enclosing_callout_id()?) {
+            Some(BlockKind::Callout { emoji, .. }) => Some(emoji.as_str()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn open_callout_emoji(&mut self, block: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only || self.composing() || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
+        self.invalidate_table_controls();
+        self.toggle_emoji_picker(super::emoji_picker::EmojiTarget::Callout(block), window, cx);
+    }
+
     /// Drafts leave the persisted body, selection, redo stack and typed slash untouched.
     /// The existing selection stamp must still match when their command arrives.
     pub(super) fn start_mobile_object_insert(&mut self, kind: super::menus::SlashKind, action: crate::model::ButtonAction, after: Option<BlockId>, window: &mut Window, cx: &mut Context<Self>) {
@@ -181,8 +203,8 @@ impl Editor {
             }
             "code" => {
                 let block = self.core.block(block)?;
-                let BlockKind::Code { wrap,.. } = &block.kind else { return None };
-                Some(json!({"code_wrap": wrap, "code_folded": block.folded}))
+                let BlockKind::Code { wrap, lang, show_code, .. } = &block.kind else { return None };
+                Some(json!({"code_wrap": wrap, "code_folded": block.folded, "code_source": (lang == crate::mermaid::LANG && crate::mermaid::SUPPORTED).then_some(show_code)}))
             }
             "file-preview" => {
                 use fdl_core::vfs::PathExt as _;
@@ -222,9 +244,16 @@ impl Editor {
 
     pub(crate) fn mobile_object_shortcut(&mut self, token: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((action,key)) = token.and_then(|s|s.split_once('|')) else { return };
-        if self.mobile_context_object().as_deref() != Some(key) || !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) { return; }
         let Some(block) = key.split(':').nth(1).and_then(|s|s.parse().ok()).map(BlockId) else { return };
+        if !crate::cloud_sync::shared::can_edit_in(&self.library_root,cx) || self.read_only { return; }
+        if action == "callout-emoji" && self.mobile_enclosing_container().as_deref() == Some(key) && key.starts_with("callout:") {
+            self.open_callout_emoji(block,window,cx);
+            return;
+        }
+        if self.mobile_context_object().as_deref() != Some(key) { return; }
         match (action,self.core.kind_of(block)) {
+            ("code-language", Some(BlockKind::Code { .. })) if !self.composing() => self.open_native_code(block,true,cx),
+            ("code-view", Some(BlockKind::Code { lang, .. })) if lang == crate::mermaid::LANG && crate::mermaid::SUPPORTED && !self.composing() => self.toggle_diagram(block,window,cx),
             ("copy-code",Some(BlockKind::Code {..})) => { if self.copy_code(block,cx) { self.toast(tr("已复制","Copied"),cx); } }
             ("wrap-code",Some(BlockKind::Code { .. })) if !self.composing() => self.toggle_code_wrap(block,window,cx),
             ("fold-code",Some(BlockKind::Code { .. })) if !self.composing() => {
@@ -318,7 +347,7 @@ impl Editor {
         if let Some(serial) = self.format_menu.as_ref().filter(|stamp|stamp.matches(self,stamp.serial,"object-form")).map(|stamp|stamp.serial) { self.publish_native_object(serial,cx); }
     }
 
-    fn publish_native_object(&mut self, serial: u64, cx: &App) {
+    pub(super) fn publish_native_object(&mut self, serial: u64, cx: &App) {
         let request = match self.menu {
             Some(Menu::NativeImage { block })=>self.native_image_request(block),
             Some(Menu::NativeFilePreview { block,offset })=>self.native_file_preview_request(Pos::new(block,offset)),
