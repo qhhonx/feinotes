@@ -1457,8 +1457,7 @@ impl Workspace {
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]
         self.home.folders.web_drop_bounds.borrow_mut().clear();
         let grid_scroll = if in_folder { &self.home.folder_grid_scroll } else { &self.home.grid_scroll };
-        let main_w = f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. };
-        let avail = (main_w - 48.).max(1.);
+        let avail = (self.pane_w(window) - 48.).max(1.);
         let entries = entries.clone();
         let mixed = entries.iter().any(|e| e.meta.folder.is_some() && e.note.is_none());
         // Folders spill past their cell (shadow, tab, the front flaring open), so
