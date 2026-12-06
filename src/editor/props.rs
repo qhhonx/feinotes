@@ -180,7 +180,8 @@ impl Editor {
 
     /// The panel under the title (None: nothing to show).
     pub(super) fn props_el(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.has_props_panel() { return None }
+        // Fei Notes keeps imported or synchronized properties without exposing the editor.
+        if crate::FEI_NOTES || !self.has_props_panel() { return None }
         let src = self.props_src();
         let ro = self.read_only;
         let editing = self.props_ui.edit.as_ref().map(|(w, f, _)| (w.clone(), f.clone()));
