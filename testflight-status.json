@@ -3,12 +3,22 @@
   "url": "https://testflight.apple.com/join/NdcXugMy",
   "version": "1.5.0",
   "build": "1057",
+  "pending": {
+    "state": "review",
+    "version": "1.5.1",
+    "build": "1061"
+  },
   "platforms": {
     "MAC_OS": {
       "state": "available",
       "url": "https://testflight.apple.com/join/NdcXugMy",
       "version": "1.5.0",
-      "build": "1057"
+      "build": "1057",
+      "pending": {
+        "state": "review",
+        "version": "1.5.1",
+        "build": "1061"
+      }
     },
     "IOS": {
       "state": "available",
@@ -22,5 +32,5 @@
       }
     }
   },
-  "updatedAt": "2026-12-06T03:29:56.714900+00:00"
+  "updatedAt": "2026-12-06T04:02:49.557397+00:00"
 }
