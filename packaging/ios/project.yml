@@ -103,6 +103,7 @@ targets:
         embed: true
       - framework: target/$(RUST_TARGET)/$(RUST_PROFILE)/libfei_notes_ipad.a
         embed: false
+      - sdk: AuthenticationServices.framework
     preBuildScripts:
       - name: Build matching Rust cloud configuration
         script: sh "$SRCROOT/build-rust.sh"
