@@ -267,6 +267,7 @@ impl WindowsWindowInner {
             self.state
                 .invalidate_devices
                 .store(true, std::sync::atomic::Ordering::Release);
+            wake_vsync();
         }
         if let Some(mut callback) = self.state.callbacks.resize.take() {
             callback(new_logical_size, scale_factor);
@@ -782,6 +783,12 @@ impl WindowsWindowInner {
             return None;
         }
 
+        // quiet.md: no frame at all on Windows 10 (`frameless_on_windows_10`); maximized,
+        // the window still overhangs the screen by the frame, which the code below takes off.
+        if self.frameless && !self.state.is_maximized() {
+            return Some(0);
+        }
+
         unsafe {
             let params = lparam.0 as *mut NCCALCSIZE_PARAMS;
             let saved_top = (*params).rgrc[0].top;
@@ -1014,6 +1021,29 @@ impl WindowsWindowInner {
         };
 
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
+        // quiet.md: a frameless window (Windows 10) has no resize border outside the client
+        // area: its edges are the frame-wide strips just inside it.
+        if self.frameless && !self.state.is_maximized() {
+            let mut rect = RECT::default();
+            unsafe { GetClientRect(handle, &mut rect) }.log_err();
+            let (x, y) = (cursor_point.x, cursor_point.y);
+            let left = x < frame_x;
+            let right = x >= rect.right - frame_x;
+            let top = y < frame_y;
+            let bottom = y >= rect.bottom - frame_y;
+            let edge = match (left, right, top, bottom) {
+                (true, _, true, _) => Some(HTTOPLEFT),
+                (_, true, true, _) => Some(HTTOPRIGHT),
+                (true, _, _, true) => Some(HTBOTTOMLEFT),
+                (_, true, _, true) => Some(HTBOTTOMRIGHT),
+                (true, ..) => Some(HTLEFT),
+                (_, true, ..) => Some(HTRIGHT),
+                (_, _, true, _) => Some(HTTOP),
+                (_, _, _, true) => Some(HTBOTTOM),
+                _ => None,
+            };
+            return edge.map(|edge| edge as _).or(drag_area);
+        }
         if self.is_resizable
             && !self.state.is_maximized()
             && 0 <= cursor_point.y
@@ -1293,6 +1323,8 @@ impl WindowsWindowInner {
     // update completes, as activation does. The state is read at delivery so
     // a burst of messages collapses to the final value.
     fn report_visibility(self: &Rc<Self>) {
+        // quiet.md: a window shown again may want frames the vsync thread slept through.
+        wake_vsync();
         if self.state.last_visibility.get().is_none() {
             return;
         }
@@ -1364,6 +1396,8 @@ impl WindowsWindowInner {
 
     fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
         self.state.direct_manipulation.on_pointer_hit_test(wparam);
+        // quiet.md: frames read the gesture that may start here (see `draw_window`).
+        want_frame(&self.state.frame_wanted);
         None
     }
 
@@ -1377,15 +1411,23 @@ impl WindowsWindowInner {
             // Validate the region so a nested message pump doesn't keep
             // re-dispatching WM_PAINT for the still-invalid region in a busy
             // loop until the in-progress draw unwinds. The vsync thread
-            // re-invalidates every window on each vsync (see
-            // `begin_vsync_thread`), so the deferred frame still gets drawn,
+            // re-invalidates the window on the next vsync (quiet.md: it
+            // still wants a frame), so the deferred frame still gets drawn,
             // at most one vsync late.
+            want_frame(&self.state.frame_wanted);
             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
             return Some(0);
         };
         let mut request_frame = self.state.callbacks.request_frame.take()?;
+        // quiet.md: served; GPUI wakes the frame source again if it needs another frame.
+        self.state.frame_wanted.store(false, std::sync::atomic::Ordering::Release);
 
         self.state.direct_manipulation.update();
+        // quiet.md: a touchpad gesture is read once a frame (`update` above), for as long as
+        // it runs, its inertia included.
+        if self.state.direct_manipulation.is_active() {
+            want_frame(&self.state.frame_wanted);
+        }
 
         let events = self.state.direct_manipulation.drain_events();
         if !events.is_empty() {

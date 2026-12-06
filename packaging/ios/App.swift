@@ -1286,6 +1286,26 @@ func feiIOSSystemDark() -> Bool {
 }
 
 @MainActor
+@_cdecl("fei_ios_haptic")
+func feiIOSHaptic(_ kind: UInt32) {
+    switch kind {
+    case 0: UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    case 1: UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    case 2: UISelectionFeedbackGenerator().selectionChanged()
+    case 3: UINotificationFeedbackGenerator().notificationOccurred(.warning)
+    default: break
+    }
+}
+
+@MainActor
+@_cdecl("fei_ios_text_scale")
+func feiIOSTextScale() -> Float { Float(UIFontMetrics(forTextStyle: .body).scaledValue(for: 17) / 17) }
+
+@MainActor
+@_cdecl("fei_ios_bold_text")
+func feiIOSBoldText() -> Bool { UIAccessibility.isBoldTextEnabled }
+
+@MainActor
 @_cdecl("fei_ios_board_reduce_motion")
 func feiIOSBoardReduceMotion() -> Bool { UIAccessibility.isReduceMotionEnabled }
 

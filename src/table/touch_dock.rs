@@ -1,7 +1,7 @@
 //! Single movable command row. Expanded editors keep their own space above the keyboard.
 use super::*;
 use crate::ui::TipExt;
-use std::time::Instant;
+use web_time::Instant;
 
 const GAP: f32 = 6.;
 const HANDLE: f32 = 44.;
@@ -98,7 +98,7 @@ pub(super) fn render(v: &TableView, commands: AnyElement, window: &mut Window, c
     let events = canvas(|b,window,_| window.insert_hitbox(b,HitboxBehavior::Normal), move |bounds, hit, window,_| {
         // The workspace resets native gesture regions at the start of paint, after every prepaint.
         #[cfg(target_os = "ios")]
-        crate::editor::touch::record_database_dock_grip(bounds, window);
+        crate::editor::touch_native::record_database_dock_grip(bounds, window);
         #[cfg(not(target_os = "ios"))]
         let _ = bounds;
         let touch = observer.clone();

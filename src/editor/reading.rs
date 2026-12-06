@@ -12,10 +12,14 @@ use crate::store::InfoRow;
 use crate::editor_ui::ToastKind;
 use gpui::*;
 
-pub const READ_ONLY_HINT: &str = "当前为阅读模式，请切换为编辑模式后重试";
-/// The same refusal while a 版本历史 snapshot is on screen: there is no
-/// "switch to editing" to offer, only 返回当前.
-pub const PREVIEW_HINT: &str = "正在查看历史版本，返回当前版本后才能编辑";
+fn read_only_hint() -> &'static str {
+    crate::settings::tr("当前为阅读模式，请切换为编辑模式后重试", "Switch to editing mode to make changes.")
+}
+
+fn preview_hint() -> &'static str {
+    crate::settings::tr("正在查看历史版本，返回当前版本后才能编辑", "Return to the current version to make changes.")
+}
+
 
 impl Editor {
     /// 版本历史: the document on screen is a snapshot, not the live one. The
@@ -37,7 +41,7 @@ impl Editor {
         if !self.preview && crate::browser_sync::cloud_cached() && crate::browser_sync::cloud_read_only() {
             return crate::settings::tr("iCloud 文档库为只读预览", "The iCloud library is read-only.");
         }
-        if self.preview { PREVIEW_HINT } else { self.shared_read_only_hint.unwrap_or(READ_ONLY_HINT) }
+        if self.preview { preview_hint() } else { self.shared_read_only_hint.unwrap_or_else(read_only_hint) }
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -48,6 +52,22 @@ impl Editor {
             Some(crate::settings::tr("你仅有查看权限", "You have view-only access."))
         } else { None };
         self.set_read_only(reading || self.shared_read_only_hint.is_some(), cx);
+    }
+
+    /// A change asked for while the page is read-only: 阅读模式 offers 编辑 (as the "E" key does); a
+    /// 版本历史 snapshot has no editing to switch to, only 返回当前.
+    pub(super) fn read_only_toast(&mut self, cx: &mut Context<Self>) {
+        let t = if self.preview {
+            crate::design::Toast::new(ToastKind::Info, crate::settings::tr("正在查看历史版本", "Viewing an earlier version"))
+                .description(crate::settings::tr("返回当前版本后可以编辑", "Return to the current version to edit"))
+        } else if self.read_only_hint() != read_only_hint() {
+            crate::design::Toast::new(ToastKind::Info, self.read_only_hint())
+        } else {
+            let me = cx.entity().downgrade();
+            crate::design::Toast::new(ToastKind::Info, crate::settings::tr("当前为阅读模式", "Reading mode is on"))
+                .action(crate::settings::tr("开始编辑", "Edit"), move |_, cx| { let _ = me.update(cx, |_, cx| cx.emit(EditorEvent::Mode(false))); })
+        };
+        self.toast_with(t, cx);
     }
 
     pub fn set_read_only(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -72,6 +92,8 @@ impl Editor {
             self.discard_image_edit(cx);
             if let Some(find) = &mut self.find { find.replace = false; }
         }
+        // Vim's Insert ends here (its undo step closes); reading mode has no Vim.
+        if on && self.vim.mode == fdl_core::editor::vim::VimMode::Insert { self.vim.enter_normal(&mut self.core); }
         self.ro_doc = on.then(|| self.core.doc.clone());
         self.core.break_coalescing();
         self.menu = None;
@@ -101,8 +123,7 @@ impl Editor {
             return false;
         }
         self.core.restore(doc);
-        let hint = self.read_only_hint();
-        self.toast_kind(ToastKind::Info, hint, cx);
+        self.read_only_toast(cx);
         cx.notify();
         true
     }
@@ -127,9 +148,10 @@ impl Editor {
         let k = &ev.keystroke;
         let m = k.modifiers;
         if m.platform || m.control || m.function {
-            if m.platform && !m.control && matches!(k.key.as_str(), "v" | "x" | "z" | "b" | "i" | "u" | "k") {
-                let hint = self.read_only_hint();
-                self.toast_kind(ToastKind::Info, hint, cx);
+            // ⌘ with an editing key (Ctrl off the Mac), the other of the two not held
+            let other = if crate::shortcuts::mac() { m.control } else { m.platform };
+            if crate::shortcuts::secondary(&m) && !other && matches!(k.key.as_str(), "v" | "x" | "z" | "b" | "i" | "u" | "k") {
+                self.read_only_toast(cx);
             }
             return;
         }
@@ -147,8 +169,7 @@ impl Editor {
         let typing = k.key_char.as_ref().is_some_and(|c| !c.is_empty()) || matches!(k.key.as_str(), "enter" | "backspace" | "delete" | "tab");
         if typing {
             cx.stop_propagation();
-            let hint = self.read_only_hint();
-            self.toast_kind(ToastKind::Info, hint, cx);
+            self.read_only_toast(cx);
         }
     }
 

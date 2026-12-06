@@ -117,7 +117,7 @@ pub fn document_from_clip(p: &ClipPayload) -> (Document, ClipResult) {
         let date = format!("日期：{year:04}-{month:02}-{day:02}");
         let callout = BlockKind::Callout {
             emoji: "↗".into(), bg: Some(ColorName("light-gray".into())),
-            border: Some(ColorName("gray".into())), text_color: None,
+            border: Some(ColorName("gray".into())), text_color: None, md: None,
         };
         blocks.insert(0, Block::new(callout, RichText::default())
             .with_children(vec![Block::new(BlockKind::Text, source), Block::text(&date)]));

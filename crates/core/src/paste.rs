@@ -64,7 +64,7 @@ fn callout(n: &Handle, ctx: &Ctx) -> Block {
     if kids.is_empty() {
         kids.push(Block::text(""));
     }
-    Block::new(BlockKind::Callout { emoji: emoji.into(), bg, border, text_color: None }, RichText::default()).with_children(kids)
+    Block::new(BlockKind::Callout { emoji: emoji.into(), bg, border, text_color: None, md: None }, RichText::default()).with_children(kids)
 }
 
 /// Unmarked runs of text blocks are read as inline Markdown.
@@ -203,7 +203,24 @@ fn monospace(st: &[(String, String)]) -> bool {
 }
 
 fn hidden(st: &[(String, String)]) -> bool {
-    st.iter().any(|(k, v)| (k == "display" && v.starts_with("none")) || (k == "visibility" && v == "hidden"))
+    // `mso-list:Ignore`: Word's list marker, which the item kind stands for.
+    st.iter().any(|(k, v)| (k == "display" && v.starts_with("none")) || (k == "visibility" && v == "hidden") || (k == "mso-list" && v == "ignore"))
+}
+
+/// Word's list paragraph (`mso-list:l0 level2 lfo1`): its level, from 1.
+fn word_list_level(st: &[(String, String)]) -> Option<usize> {
+    let v = &st.iter().find(|(k, _)| k == "mso-list")?.1;
+    v.split_whitespace().find_map(|w| w.strip_prefix("level")?.parse().ok()).filter(|&l| l >= 1)
+}
+
+/// The text of Word's list marker (`1.`, `a)`, `一、`, `·`, `o`).
+fn word_marker(n: &Handle) -> Option<String> {
+    if style(n).iter().any(|(k, v)| k == "mso-list" && v == "ignore") {
+        let mut s = String::new();
+        raw_text(n, &mut s);
+        return Some(s.trim().to_string());
+    }
+    n.children.borrow().iter().find_map(word_marker)
 }
 
 fn align_of(n: &Handle, st: &[(String, String)]) -> Option<Align> {
@@ -431,6 +448,24 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                     } else {
                         out.extend(kids);
                     }
+                }
+                // Word's lists are paragraphs with a level; deeper ones go
+                // under the item before them.
+                _ if t == "p" && word_list_level(&st).is_some() => {
+                    flush(para, ctx, out);
+                    let ordered = word_marker(n).is_some_and(|m| m.ends_with(['.', ')', '、', '）']));
+                    let b = item(n, &bctx, ordered, None);
+                    let (mut depth, mut list) = (0, &*out);
+                    while depth + 1 < word_list_level(&st).unwrap_or(1)
+                        && let Some(l) = list.last().filter(|l| matches!(l.kind, BlockKind::Bullet { .. } | BlockKind::Ordered { .. } | BlockKind::Todo { .. }))
+                    {
+                        (depth, list) = (depth + 1, &l.children);
+                    }
+                    let mut list = &mut *out;
+                    for _ in 0..depth {
+                        list = &mut list.last_mut().unwrap().children;
+                    }
+                    list.push(b);
                 }
                 // 高亮块: `.callout-block` carries the colours, the container
                 // above it the emoji id.
@@ -840,8 +875,19 @@ fn table(n: &Handle, ctx: &Ctx) -> Option<Block> {
 pub fn markdown_to_blocks(text: &str, off: Off) -> Vec<Block> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
+    let _file = FileRules::set(off.file);
     md_blocks(&lines, off, None)
 }
+
+thread_local! { static FILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// While a whole file is read (`Off::file`), its own rules: `~x~` is the text
+/// itself (Obsidian, Typora and GitHub never read it as an underline, which a
+/// paste from Feishu means by it). Restores the previous setting when dropped.
+struct FileRules(bool);
+impl FileRules {
+    fn set(on: bool) -> Self { FileRules(FILE.with(|f| f.replace(on))) }
+}
+impl Drop for FileRules { fn drop(&mut self) { FILE.with(|f| f.set(self.0)) } }
 
 /// `markdown_to_blocks`, and the lines (`[start, end)` of `text` split at
 /// `\n`, CRs removed) each top-level block was read from.
@@ -849,6 +895,7 @@ pub fn markdown_to_blocks_with_lines(text: &str, off: Off) -> (Vec<Block>, Vec<(
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
     let mut spans = vec![];
+    let _file = FileRules::set(off.file);
     let blocks = md_blocks(&lines, off, Some(&mut spans));
     (blocks, spans)
 }
@@ -994,6 +1041,20 @@ fn list_item(line: &str) -> Option<(Marker, usize, &str)> {
     Some((marker, ind + mlen + usize::from(!tight), content))
 }
 
+/// `-`, `*`, `+`, `1.` or `1)` alone on its line: an empty item, as `list_item` gives one.
+fn empty_item(line: &str) -> Option<(Marker, usize, &str)> {
+    let rest = line.trim_start_matches([' ', '\t']);
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let marker = match rest.trim_end() {
+        "-" | "*" | "+" => Marker::Bullet,
+        m if (1..=9).contains(&digits) && matches!(&m[digits..], "." | ")") => Marker::Ordered(m[..digits].parse().ok()?),
+        _ => return None,
+    };
+    Some((marker, indent_of(line) + rest.trim_end().len() + 1, ""))
+}
+
+/// `---`, `***` or `___`, or four or five `-`, spaces anywhere. Asked of every line, so it
+/// looks without building a string.
 fn divider(line: &str) -> bool {
     let mut chars = line.trim().chars().filter(|c| *c != ' ');
     let Some(first) = chars.next() else { return false };
@@ -1010,7 +1071,8 @@ fn fence(line: &str) -> Option<(char, usize, &str)> {
     let t = line.trim_start();
     let c = t.chars().next().filter(|c| matches!(c, '`' | '~'))?;
     let n = t.chars().take_while(|&x| x == c).count();
-    (n >= 3).then(|| (c, n, t[n..].trim()))
+    // (a backtick fence's info string has none: ``` ``x ``` is inline code, CommonMark)
+    (n >= 3 && !(c == '`' && t[n..].contains('`'))).then(|| (c, n, t[n..].trim()))
 }
 
 fn display_math(lines: &[&str]) -> Option<(Block, usize)> {
@@ -1019,6 +1081,8 @@ fn display_math(lines: &[&str]) -> Option<(Block, usize)> {
         return None;
     }
     let single = first.len() > 4 && first.ends_with("$$");
+    // (`$$y$$ words`, `$$a$$ b $$c$$`: equations in a line of words, no lines of one)
+    if first[2..first.len() - if single { 2 } else { 0 }].contains("$$") { return None }
     let (mut src, end) = if single {
         (first[2..first.len() - 2].to_string(), 1)
     } else {
@@ -1052,6 +1116,11 @@ fn todo_prefix(s: &str) -> Option<(bool, &str)> {
         }
     }
     None
+}
+
+/// `todo_prefix` of a list item's words, which may also be an empty task (`- [ ]` and its line ends).
+fn item_todo(s: &str) -> Option<(bool, &str)> {
+    todo_prefix(s).or_else(|| match s.trim_end() { "[ ]" => Some((false, "")), "[x]" | "[X]" => Some((true, "")), _ => None })
 }
 
 fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)>>) -> Vec<Block> {
@@ -1105,14 +1174,21 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
                 code.push(dedent(lines[j], ind));
                 j += 1;
             }
-            let lang = crate::lang::resolve(info.split_whitespace().next().unwrap_or("")).to_string();
+            // A file's fence keeps its label as written when it names no language we know
+            // (`dataview`, `query`, a plugin's): guessing one would rewrite it on the next save.
+            let word = info.split_whitespace().next().unwrap_or("");
+            let lang = if off.file { crate::lang::from_token(word) } else { crate::lang::resolve(word).to_string() };
             out.push(Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false }, RichText::plain(code.join("\n"))));
             i = j + 1;
             last_list = false;
             continue;
         }
-        if let Some((marker, col, content)) = list_item(line).filter(|(m, _, c)| {
-            let todo = todo_prefix(c).is_some();
+        // An item's marker alone is an empty item (where a file ends, nothing follows it), though
+        // not right under a paragraph's line, which it can't interrupt (CommonMark).
+        // (an item's own lines before it, its children, are no paragraph of this list's)
+        let after_block = i == 0 || last_list || lines[i - 1].trim().is_empty() || list_item(lines[i - 1]).is_some() || empty_item(lines[i - 1]).is_some();
+        if let Some((marker, col, content)) = list_item(line).or_else(|| empty_item(line).filter(|_| after_block)).filter(|(m, _, c)| {
+            let todo = item_todo(c).is_some();
             !(todo && off.todo || !todo && matches!(m, Marker::Bullet) && off.bullet || !todo && matches!(m, Marker::Ordered(_)) && off.ordered)
         }) {
             // The item's own lines: anything indented past its marker.
@@ -1121,8 +1197,10 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             while j < lines.len() {
                 let l = lines[j];
                 if l.trim().is_empty() {
-                    // A blank line ends the item unless indented content follows.
-                    if lines.get(j + 1).is_some_and(|n| !n.trim().is_empty() && indent_of(n) > ind) {
+                    // Blank lines end the item unless content indented to its words follows them
+                    // (a code block in it may hold several in a row; CommonMark).
+                    if lines[j..].iter().find(|n| !n.trim().is_empty()).is_some_and(|n| indent_of(n) > ind && indent_of(n) >= col.min(ind + 4)) {
+                        sub.push(l);
                         j += 1;
                         continue;
                     }
@@ -1131,16 +1209,23 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
                 if indent_of(l) <= ind {
                     break;
                 }
-                sub.push(dedent(l, col.min(indent_of(l))));
+                sub.push(l);
                 j += 1;
             }
-            let (kind, text) = match todo_prefix(content) {
+            // Set back by the least indented of them, not the marker's width: a child written four
+            // spaces in (as the writer does, and Obsidian under `- `) is not words starting with spaces.
+            let base = sub.iter().filter(|l| !l.trim().is_empty()).map(|l| indent_of(l)).min().unwrap_or(col).min(col.max(4));
+            let sub: Vec<&str> = sub.into_iter().map(|l| dedent(l, base)).collect();
+            let (kind, text) = match item_todo(content) {
                 Some((done, rest)) => (BlockKind::Todo { done }, rest),
                 None => match marker {
                     Marker::Bullet => (BlockKind::Bullet { dash: line.trim_start().starts_with(['-', '－']) }, content),
                     Marker::Ordered(n) => {
-                        let cont = last_list && matches!(out.last().map(|b| &b.kind), Some(BlockKind::Ordered { .. }));
-                        (BlockKind::Ordered { seq: (!cont && n != 1).then_some(n) }, content)
+                        let after = matches!(out.last().map(|b| &b.kind), Some(BlockKind::Ordered { .. }));
+                        let cont = last_list && after;
+                        // A list set apart from the one before it starts again, at 1 too: left
+                        // to count on, it would go on from the other (`3.` written back).
+                        (BlockKind::Ordered { seq: (!cont && (n != 1 || after)).then_some(n) }, content)
                     }
                 },
             };
@@ -1158,8 +1243,14 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         // `＃` as typed with a Chinese input method counts too.
         let hashes = body.chars().take_while(|&c| c == '#' || c == '＃').count();
         let hlen: usize = body.chars().take(hashes).map(char::len_utf8).sum();
-        if (1..=9).contains(&hashes) && body[hlen..].starts_with([' ', '\t']) {
-            let t = body[hlen..].trim().trim_end_matches(['#', '＃']).trim_end();
+        // A file's headings go to six levels, as anywhere Markdown is read: `####### x` is words there.
+        // `###` alone is an empty heading (CommonMark; how an empty one is written).
+        let empty = body.len() == hashes && !body.contains('＃');
+        if (1..=if off.file { 6 } else { 9 }).contains(&hashes) && (body[hlen..].starts_with([' ', '\t']) || empty) {
+            // Its closing `#`s come after a space (CommonMark): `C#`'s and an escaped one are words.
+            let t = body[hlen..].trim();
+            let words = t.trim_end_matches(['#', '＃']);
+            let t = if words.len() < t.len() && (words.is_empty() || words.ends_with([' ', '\t'])) { words.trim_end() } else { t };
             out.push(Block::new(BlockKind::Heading { level: hashes as u8, seq_auto: false }, md_inline(t)));
             i += 1;
             continue;
@@ -1172,13 +1263,23 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         if quote_line(body).is_some() && !off.quote {
             let mut sub = vec![];
             while i < lines.len() {
-                let Some(r) = quote_line(lines[i].trim()) else { break };
+                let Some(r) = quote_line(lines[i].trim()) else {
+                    // In a file, a line going on from a quote's words without `>` is still the quote's (CommonMark's lazy line).
+                    let l = lines[i];
+                    let lazy = off.file && sub.last().is_some_and(|s: &&str| !s.trim().is_empty()) && !l.trim().is_empty() && list_item(l).is_none()
+                        && fence(l).is_none() && !divider(l) && !l.trim_start().starts_with(['#', '|']) && indent_of(l) < 4;
+                    if !lazy { break }
+                    sub.push(l.trim());
+                    i += 1;
+                    continue;
+                };
                 sub.push(r);
                 i += 1;
             }
-            // Not in a Markdown file edited as itself: saving would rewrite `[!NOTE]`.
-            if let Some(b) = (!off.alt).then(|| md_callout(&sub, off)).flatten() { out.push(b); continue; }
-            let kids = md_blocks(&sub, Off { quote: true, ..off }, None);
+            // In a Markdown file edited as itself too: the callout keeps its `[!type]` (`md`) to be written back.
+            if let Some(b) = md_callout(&sub, off) { out.push(b); continue; }
+            // A file's `> >` is a quote in the quote (a paste's stays words).
+            let kids = md_blocks(&sub, Off { quote: !off.file, ..off }, None);
             if !kids.is_empty() {
                 out.push(Block::new(BlockKind::Quote, RichText::default()).with_children(kids));
             }
@@ -1189,7 +1290,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             i += n;
             continue;
         }
-        if off.file && let Some((alt, src, width)) = image_line(body).map(|(a, s)| (md_inline(a).text, s.to_string(), None)).or_else(|| html_image_line(body)) {
+        if off.file && let Some((alt, src, width)) = image_line(body).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w) }).or_else(|| html_image_line(body)) {
             let caption = ((off.alt || off.image_caption) && !alt.is_empty()).then_some(alt);
             let mut b = Block::new(
                 BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption, crop: None },
@@ -1200,8 +1301,9 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             i += 1;
             continue;
         }
-        // Leading spaces stay literal.
-        out.push(Block::new(BlockKind::Text, md_inline(&tabs(line.trim_end()))));
+        // Leading spaces stay literal; so do a file's tabs (a paste's runs of them are one space).
+        let line = line.trim_end();
+        out.push(Block::new(BlockKind::Text, md_inline(&if off.file { line.to_string() } else { tabs(line) })));
         i += 1;
     }
     out
@@ -1210,11 +1312,22 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
 /// `![alt](src "title")` filling the whole line: its alt and src.
 fn image_line(s: &str) -> Option<(&str, &str)> {
     let rest = s.strip_prefix("![")?;
-    let (alt, tail) = rest.split_once("](")?;
+    // (the first `](` not escaped: `\]` is the alt's own bracket, as the writer escapes it)
+    let at = rest.match_indices("](").map(|(k, _)| k).find(|&k| !escaped(rest.as_bytes(), k))?;
+    let (alt, tail) = (&rest[..at], &rest[at + 2..]);
     let inner = tail.strip_suffix(')')?;
     let src = inner.split_once([' ', '\t']).map_or(inner, |(a, _)| a);
     let src = src.trim_start_matches('<').trim_end_matches('>');
     (!src.is_empty() && !inner.contains(')')).then_some((alt, src))
+}
+
+/// Obsidian's `![alt|300](…)` / `![alt|300x200](…)`: the alt without its size, and the width.
+pub fn alt_width(alt: &str) -> (&str, Option<f32>) {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let Some((a, size)) = alt.rsplit_once('|') else { return (alt, None) };
+    let (w, h) = size.split_once('x').map_or((size, None), |(w, h)| (w, Some(h)));
+    if !digits(w) || h.is_some_and(|h| !digits(h)) { return (alt, None) }
+    (a.trim_end(), w.parse::<f32>().ok().filter(|w| *w > 0.))
 }
 
 /// `<img src="…" alt="…" width="…">` filling the whole line, as GitHub
@@ -1232,13 +1345,15 @@ fn html_image_line(s: &str) -> Option<(String, String, Option<f32>)> {
 }
 
 /// A quote that is really a callout: GitHub's / Obsidian's `[!NOTE] Title`
-/// first line (`+` / `-` folding ignored), or the `💡 text` our own Markdown
-/// export writes. Unknown `[!TYPE]`s still become a callout, with 💡.
+/// first line, or the `💡 text` our own Markdown export writes. Unknown
+/// `[!TYPE]`s still become a callout, with 💡. The type as written and its
+/// folding sign (`+` / `-`) are kept (`md`), the title is a bold first paragraph.
 fn md_callout(lines: &[&str], off: Off) -> Option<Block> {
     let first = lines.first()?.trim_start();
-    let (emoji, hue, title, rest) = if let Some(r) = first.strip_prefix("[!") {
+    let (emoji, hue, title, rest, md) = if let Some(r) = first.strip_prefix("[!") {
         let (ty, after) = r.split_once(']')?;
-        if ty.is_empty() || !ty.chars().all(|c| c.is_ascii_alphabetic() || c == '-') { return None; }
+        // Ending in `-` it could not be told from a folding sign when written back.
+        if ty.is_empty() || ty.ends_with('-') || !ty.chars().all(|c| c.is_ascii_alphabetic() || c == '-') { return None; }
         let (emoji, hue) = match ty.to_ascii_lowercase().as_str() {
             "note" | "info" | "todo" => ("ℹ️", "blue"),
             "abstract" | "summary" | "tldr" | "example" => ("📝", "purple"),
@@ -1251,20 +1366,26 @@ fn md_callout(lines: &[&str], off: Off) -> Option<Block> {
             "quote" | "cite" => ("💬", "gray"),
             _ => ("💡", "orange"),
         };
-        let title = after.trim_start_matches(['+', '-']).trim();
-        (emoji.to_string(), hue, (!title.is_empty()).then(|| title.to_string()), lines[1..].to_vec())
+        let fold = after.chars().next().filter(|c| matches!(c, '+' | '-'));
+        let title = after[fold.map_or(0, char::len_utf8)..].trim();
+        (emoji.to_string(), hue, (!title.is_empty()).then(|| title.to_string()), lines[1..].to_vec(), Some(format!("{ty}{}", fold.map(String::from).unwrap_or_default())))
     } else {
         // Our export: `> 💡 body`, first line only. Colours aren't exported: a new callout's.
         let (e, body) = first.split_once(' ')?;
         if !crate::emoji::is_emoji(e) { return None; }
         let mut rest = lines.to_vec();
         rest[0] = body;
-        (e.to_string(), "orange", None, rest)
+        (e.to_string(), "orange", None, rest, None)
     };
-    let mut kids = md_blocks(&rest, Off { quote: true, ..off }, None);
-    if let Some(t) = title { kids.insert(0, Block::new(BlockKind::Text, md_inline(&format!("**{t}**")))); }
+    let mut kids = md_blocks(&rest, Off { quote: !off.file, ..off }, None);
+    if let Some(t) = title {
+        let mut t = md_inline(&t);
+        let n = t.len();
+        t.update_marks(0..n, |m| m.bold = true);
+        kids.insert(0, Block::new(BlockKind::Text, t));
+    }
     if kids.is_empty() { kids.push(Block::text("")); }
-    let kind = BlockKind::Callout { emoji, bg: Some(ColorName(format!("light-{hue}"))), border: Some(ColorName(hue.into())), text_color: None };
+    let kind = BlockKind::Callout { emoji, bg: Some(ColorName(format!("light-{hue}"))), border: Some(ColorName(hue.into())), text_color: None, md };
     Some(Block::new(kind, RichText::default()).with_children(kids))
 }
 
@@ -1417,7 +1538,31 @@ fn is_boundary(c: Option<char>) -> bool {
     c.is_none_or(|c| c.is_whitespace() || "，。；：！？、）】》”’".contains(c))
 }
 
-fn math_boundary(c: Option<char>) -> bool {
+/// The equation `rest` starts with (after `prev`), read as one in a line's words: its delimiter's
+/// length and its source's.
+pub(crate) fn math_at(prev: Option<char>, rest: &str) -> Option<(usize, usize)> {
+    if !math_boundary(prev) { return None }
+    for delim in ["$$", "$"] {
+        if !rest.starts_with(delim) || rest[delim.len()..].starts_with('$') {
+            continue;
+        }
+        let body = &rest[delim.len()..];
+        // (an escaped `$` is none)
+        let Some(end) = body.match_indices(delim).map(|(k, _)| k).find(|&k| !escaped(body.as_bytes(), k)) else { continue };
+        let inner = &body[..end];
+        let after = body[end + delim.len()..].chars().next();
+        // A number after `$` is money only when the words run on to a later `$` (`$5 and $10`,
+        // the second one after a space, as Pandoc reads it); `$2$` and `$0 < p < 2$` are math.
+        let digit = delim == "$" && is_money(inner);
+        if digit || inner.trim().is_empty() || inner.starts_with(' ') || !math_boundary(after) || after == Some('$') {
+            continue;
+        }
+        return Some((delim.len(), end));
+    }
+    None
+}
+
+pub(crate) fn math_boundary(c: Option<char>) -> bool {
     c.is_none_or(|c| c.is_whitespace() || c.is_ascii_punctuation() || "，。；：！？、（）【】《》“”‘’".contains(c))
 }
 
@@ -1436,6 +1581,12 @@ pub fn markdown_equation_source(src: &str) -> String {
         }
     }
     out
+}
+
+/// `$`…`$` around `inner` reads as two amounts, not an equation: a number after the first `$`,
+/// no operator, and a space before the second (`$5 and $10`).
+pub fn is_money(inner: &str) -> bool {
+    inner.starts_with(|c: char| c.is_ascii_digit()) && !is_numeric_math(inner) && inner.ends_with(char::is_whitespace)
 }
 
 pub fn is_numeric_math(src: &str) -> bool {
@@ -1509,36 +1660,24 @@ pub fn md_inline(s: &str) -> RichText {
             continue;
         }
         // Equations: `$$x$$` and `$x$` with whitespace/line boundaries.
-        if c == '$' && math_boundary(prev) {
-            let mut done = false;
-            for delim in ["$$", "$"] {
-                if !rest.starts_with(delim) || rest[delim.len()..].starts_with('$') {
-                    continue;
-                }
-                let body = &rest[delim.len()..];
-                let Some(end) = body.find(delim) else { continue };
-                let inner = &body[..end];
-                let after = body[end + delim.len()..].chars().next();
-                // A lone number after `$` is money; operators make it math.
-                let digit = delim == "$" && inner.starts_with(|c: char| c.is_ascii_digit()) && !is_numeric_math(inner);
-                if digit || inner.trim().is_empty() || inner.starts_with(' ') || !math_boundary(after) || after == Some('$') {
-                    continue;
-                }
-                flush(&mut plain, &mut out);
-                out.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Equation(markdown_equation_source(inner)))), ..Marks::default() });
-                i += delim.len() * 2 + end;
-                done = true;
-                break;
-            }
-            if done {
-                continue;
-            }
+        if c == '$' && let Some((n, end)) = math_at(prev, rest) {
+            flush(&mut plain, &mut out);
+            out.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Equation(markdown_equation_source(&rest[n..n + end])))), ..Marks::default() });
+            i += n * 2 + end;
+            continue;
         }
         if let Some(body) = rest.strip_prefix("![[") && let Some((inner, _)) = body.split_once("]]")
             && !inner.contains(['[', ']', '\n']) {
             let end = inner.len() + 5;
             plain.push_str(&rest[..end]);
             i += end;
+            continue;
+        }
+        // `[^id]`: a footnote reference; `[^id]:` opening the block is its definition, text.
+        if c == '[' && prev != Some('!') && let Some((id, n)) = footnote_ref(rest) && !(i == 0 && rest[n..].starts_with(':')) && !rest[n..].starts_with('(') {
+            flush(&mut plain, &mut out);
+            out.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Footnote(id.to_string()))), ..Marks::default() });
+            i += n;
             continue;
         }
         if c == '[' && prev != Some('!') && let Some((inside, _)) = rest.strip_prefix("[[").and_then(|s| s.split_once("]]"))
@@ -1585,20 +1724,14 @@ pub fn md_inline(s: &str) -> RichText {
             continue;
         }
         // Bare URLs (they get links when drawn).
-        if (c == 'h' || c == 'w') && !prev.is_some_and(|p| p.is_alphanumeric()) {
-            let l = rest.get(..8).unwrap_or(rest).to_ascii_lowercase();
-            if l.starts_with("https://") || l.starts_with("http://") || l.starts_with("www.") {
-                let end = rest.find(|c: char| c.is_whitespace() || "<>\"'`".contains(c) || !c.is_ascii()).unwrap_or(rest.len());
-                let url = rest[..end].trim_end_matches(|c: char| ".,;:!?)]}*_~".contains(c));
-                let host = url.splitn(2, "://").last().unwrap_or("");
-                if host.len() > 3 && host.contains('.') {
-                    flush(&mut plain, &mut out);
-                    let href = if l.starts_with("www.") { format!("https://{url}") } else { url.to_string() };
-                    out.push(url, Marks { link: Some(href), ..Marks::default() });
-                    i += url.len();
-                    continue;
-                }
-            }
+        if (c == 'h' || c == 'w') && !prev.is_some_and(|p| p.is_alphanumeric())
+            && let Some(n) = bare_url(rest) {
+            let url = &rest[..n];
+            flush(&mut plain, &mut out);
+            let href = if url.starts_with("www.") { format!("https://{url}") } else { url.to_string() };
+            out.push(url, Marks { link: Some(href), ..Marks::default() });
+            i += n;
+            continue;
         }
         if let Some(body) = rest.strip_prefix("<u>") && let Some(end) = find_u_close(body).filter(|&e| e > 0) {
             flush(&mut plain, &mut out);
@@ -1641,13 +1774,13 @@ pub fn md_inline(s: &str) -> RichText {
                 ('*' | '_', 2) => Some(|m| m.bold = true),
                 ('*' | '_', 1) => Some(|m| m.italic = true),
                 ('~', 2) => Some(|m| m.strike = true),
-                ('~', 1) => Some(|m| m.underline = true),
+                ('~', 1) if !FILE.with(|f| f.get()) => Some(|m| m.underline = true),
                 _ => None,
             };
             let bounded = c == '_' || (c == '~' && n == 1);
             if let Some(set) = rule
                 && (!bounded || is_boundary(prev))
-                && let Some(end) = find_run(&rest[n..], run, c as u8)
+                && let Some(end) = if bounded { find_run(&rest[n..], run, c as u8) } else { find_closer(&rest[n..], run, c as u8) }
             {
                 let inner = &rest[n..n + end];
                 let after = rest[n + end + n..].chars().next();
@@ -1670,6 +1803,20 @@ pub fn md_inline(s: &str) -> RichText {
     }
     flush(&mut plain, &mut out);
     out
+}
+
+/// `[^id]` at the start of `s`: the id and the bytes used. An id is what
+/// Obsidian and GFM take: no spaces or brackets.
+pub fn footnote_ref(s: &str) -> Option<(&str, usize)> {
+    let body = s.strip_prefix("[^")?;
+    let end = body.find(']')?;
+    let id = &body[..end];
+    (!id.is_empty() && !id.contains(|c: char| c.is_whitespace() || matches!(c, '[' | '^' | '\\'))).then_some((id, end + 3))
+}
+
+/// A footnote's definition line `[^id]: text`: its id.
+pub fn footnote_def(s: &str) -> Option<&str> {
+    footnote_ref(s).filter(|(_, n)| s[*n..].starts_with(':')).map(|(id, _)| id)
 }
 
 /// Offset of the `</u>` closing an opened `<u>`: nested pairs count, escapes
@@ -1713,9 +1860,11 @@ fn find_wide_run(s: &str, delim: &str) -> Option<usize> {
 fn find_run(s: &str, delim: &str, ch: u8) -> Option<usize> {
     let b = s.as_bytes();
     let mut from = 0;
-    while let Some(k) = s[from..].find(delim) {
-        let at = from + k;
-        let before_ok = at == 0 || b[at - 1] != ch;
+    while let Some(at) = next_delim(s, from, delim) {
+        // (`\_` is the character, not a delimiter; in code a backslash is itself)
+        let literal = |i: usize| ch != b'`' && escaped(b, i);
+        if literal(at) { from = at + 1; continue }
+        let before_ok = at == 0 || b[at - 1] != ch || literal(at - 1);
         let after_ok = b.get(at + delim.len()) != Some(&ch);
         if at > 0 && before_ok && after_ok {
             return Some(at);
@@ -1729,6 +1878,57 @@ fn find_run(s: &str, delim: &str, ch: u8) -> Option<usize> {
     None
 }
 
+/// Where `delim` next is in `s` from `from`, past code spans (a code span's characters are its
+/// words, CommonMark) unless it is a code span's.
+fn next_delim(s: &str, mut from: usize, delim: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    loop {
+        let at = from + s.get(from..)?.find(delim)?;
+        let tick = if delim.starts_with('`') { None } else { s[from..at].match_indices('`').map(|(k, _)| from + k).find(|&k| !escaped(b, k)) };
+        let Some(k) = tick else { return Some(at) };
+        from = code_span_end(b, k);
+    }
+}
+
+/// The end of the code span whose backticks start at `at` (just past them where none close it).
+fn code_span_end(b: &[u8], at: usize) -> usize {
+    let run = |at: usize| b[at..].iter().take_while(|&&x| x == b'`').count();
+    let n = run(at);
+    let mut j = at + n;
+    while j < b.len() {
+        if b[j] != b'`' { j += 1; continue }
+        let m = run(j);
+        if m == n { return j + m }
+        j += m;
+    }
+    at + n
+}
+
+/// Whether the byte at `at` follows an odd number of backslashes.
+fn escaped(b: &[u8], at: usize) -> bool {
+    b[..at].iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1
+}
+
+/// `find_run` for `*` and `~`: the first run that closes `delim`, which may also be a longer
+/// run starting with it whose rest opens what follows (`**a***b*`, bold then italic, as
+/// CommonMark reads it); CommonMark's rule of 3 keeps `*a**b**c*` an italic around a bold.
+fn find_closer(s: &str, delim: &str, ch: u8) -> Option<usize> {
+    let b = s.as_bytes();
+    let n = delim.len();
+    let mut from = 0;
+    while let Some(at) = next_delim(s, from, delim) {
+        if escaped(b, at) { from = at + 1; continue }
+        let len = b[at..].iter().take_while(|&&x| x == ch).count();
+        if at > 0 && (b[at - 1] != ch || escaped(b, at - 1)) {
+            if len == n { return Some(at); }
+            let opens = s[at + len..].chars().next().is_some_and(|c| !c.is_whitespace());
+            if (1..=3).contains(&(len - n)) && opens && (!(n + len).is_multiple_of(3) || n.is_multiple_of(3) && len.is_multiple_of(3)) { return Some(at); }
+        }
+        from = at + len.max(1);
+    }
+    None
+}
+
 /// `[label](url "title")` at the start of `s`: (label, url, bytes used).
 fn link_at(s: &str) -> Option<(&str, &str, usize)> {
     let b = s.as_bytes();
@@ -1737,13 +1937,20 @@ fn link_at(s: &str) -> Option<(&str, &str, usize)> {
     }
     let mut depth = 0;
     let mut close = None;
-    for (k, &c) in b.iter().enumerate() {
+    let mut k = 0;
+    while k < b.len() {
+        let c = b[k];
+        k += 1;
         match c {
+            // (`\[`, `\]` are the brackets themselves, as the writer escapes them)
+            b'[' | b']' if escaped(b, k - 1) => {}
+            // A code span's brackets are its words (CommonMark): past it.
+            b'`' if !escaped(b, k - 1) => k = code_span_end(b, k - 1),
             b'[' => depth += 1,
             b']' => {
                 depth -= 1;
                 if depth == 0 {
-                    close = Some(k);
+                    close = Some(k - 1);
                     break;
                 }
             }
@@ -1762,6 +1969,18 @@ fn link_at(s: &str) -> Option<(&str, &str, usize)> {
     Some((&s[1..close], url, close + 1 + 1 + end + 1))
 }
 
+/// The length of the bare address `s` starts with, as read in a line's words (`https://…`, `www.…`).
+pub(crate) fn bare_url(s: &str) -> Option<usize> {
+    let l = s.get(..8).unwrap_or(s).to_ascii_lowercase();
+    if !(l.starts_with("https://") || l.starts_with("http://") || l.starts_with("www.")) { return None }
+    // (an escape ends it: `\~` after an address is the text's `~`, as the writer escapes it)
+    let escape = |k: usize| s[k..].starts_with('\\') && s[k + 1..].starts_with(|c: char| c.is_ascii_punctuation());
+    let end = s.char_indices().find(|&(k, c)| c.is_whitespace() || "<>\"'`".contains(c) || !c.is_ascii() || escape(k)).map_or(s.len(), |(k, _)| k);
+    let url = s[..end].trim_end_matches(|c: char| ".,;:!?)]}*_~".contains(c));
+    let host = url.splitn(2, "://").last().unwrap_or("");
+    (host.len() > 3 && host.contains('.')).then_some(url.len())
+}
+
 /// `【label】(url)` or `【label】（url）` at the start of `s`.
 fn cjk_link_at(s: &str) -> Option<(&str, &str, usize)> {
     let (label, tail) = s.strip_prefix('\u{3010}')?.split_once('\u{3011}')?;
@@ -1778,6 +1997,20 @@ fn cjk_link_at(s: &str) -> Option<(&str, &str, usize)> {
 #[cfg(test)]
 mod tests {
     use super::html_to_blocks;
+
+    #[test]
+    fn divider_as_before() {
+        // The rule `divider` had when it built a string per line.
+        let old = |line: &str| {
+            let t: String = line.trim().chars().filter(|c| *c != ' ').collect();
+            matches!(t.as_str(), "---" | "***" | "___") || (t.len() > 3 && t.len() < 6 && t.chars().all(|c| c == '-'))
+        };
+        for line in ["---", "***", "___", "----", "-----", "------", "- - -", " * * * ", "__", "--", "-", "", "  ", "****", "____",
+                     "-*-", "--- x", "—", "-\t--", "\t---\t", "- -- --", "──", "***_", "_ _ _ _"] {
+            assert_eq!(super::divider(line), old(line), "{line:?}");
+        }
+        assert!(crate::emoji::is_emoji("💡") && !crate::emoji::is_emoji("x") && !crate::emoji::is_emoji(""));
+    }
     use crate::docxml;
     use crate::model::{BlockKind, Document, RichText};
 
@@ -1888,18 +2121,18 @@ mod tests {
     fn markdown_callouts() {
         let md = |s: &str| docxml::serialize(&Document { blocks: super::markdown_to_blocks(s, Default::default()), ..Default::default() });
         let x = md("> [!WARNING]\n> Pass a pointer.\n");
-        assert!(x.contains("<callout emoji=\"⚠️\" background-color=\"light-yellow\" border-color=\"yellow\">\n  <p>Pass a pointer.</p>\n</callout>"), "{x}");
+        assert!(x.contains("<callout emoji=\"⚠️\" background-color=\"light-yellow\" border-color=\"yellow\" md-type=\"WARNING\">\n  <p>Pass a pointer.</p>\n</callout>"), "{x}");
         let x = md("> [!tip]- Folded title\n> body\n");
         assert!(x.contains("emoji=\"💡\"") && x.contains("<p><b>Folded title</b></p>\n  <p>body</p>"), "{x}");
         // What our own export writes comes back a callout.
         let x = md("> 🌰 nut\n");
         assert!(x.contains("<callout emoji=\"🌰\"") && x.contains("<p>nut</p>"), "{x}");
         // Plain quotes, and `[!x]` that is not a marker, stay quotes.
-        for q in ["> just a quote\n", "> [!] x\n", "> [!a b] x\n", "> :) hi\n"] { assert!(md(q).contains("<blockquote>"), "{q}: {}", md(q)); }
-        // A Markdown file edited as itself keeps its text.
+        for q in ["> just a quote\n", "> [!] x\n", "> [!a b] x\n", "> [!x-] x\n", "> :) hi\n"] { assert!(md(q).contains("<blockquote>"), "{q}: {}", md(q)); }
+        // A Markdown file edited as itself too, its type kept to be written back.
         let off = super::Off { file: true, alt: true, ..Default::default() };
-        let x = docxml::serialize(&Document { blocks: super::markdown_to_blocks("> [!NOTE]\n> x\n", off), ..Default::default() });
-        assert!(x.contains("<blockquote>"), "{x}");
+        let x = docxml::serialize(&Document { blocks: super::markdown_to_blocks("> [!NOTE]+\n> x\n", off), ..Default::default() });
+        assert!(x.contains("md-type=\"NOTE+\""), "{x}");
     }
 
     #[test]
@@ -1932,6 +2165,21 @@ mod tests {
     fn markdown_underline_tags() {
         let under = |s: &str| { let t = super::md_inline(s); t.spans().filter(|(_, m)| m.underline).map(|(r, _)| t.text[r].to_string()).collect::<Vec<_>>().join("|") };
         assert_eq!(under("a <u>b</u> c"), "b");
+        // Found by the format fuzzer: emphasis right after emphasis, as the Markdown writer puts it
+        // (closing and opening delimiters run together), reads as written.
+        let marks = |s: &str| super::md_inline(s).spans().map(|(_, m)| (m.bold, m.italic, m.strike)).collect::<Vec<_>>();
+        let (b, i, bi, st) = ((true, false, false), (false, true, false), (true, true, false), (false, false, true));
+        assert_eq!(marks("**a***b*"), [b, i]);
+        assert_eq!(marks("*a***b**"), [i, b]);
+        assert_eq!(marks("***😀*****e**"), [bi, b]);
+        assert_eq!(marks("~~a~~~~b~~"), [st]);
+        assert_eq!(marks("*a**b**c*"), [i, bi, i]);
+        assert_eq!(super::md_inline("**a***").text, "**a***");
+        // An escaped delimiter is the character, even where it could close.
+        assert_eq!(marks("**\\***|"), [b, (false, false, false)]);
+        assert_eq!(super::md_inline("**\\***|").text, "*|");
+        assert_eq!(super::md_inline("*a\\*b*").text, "a*b");
+        assert_eq!(super::md_inline("_a\\_b_").text, "a_b");
         assert_eq!(under("<u>a <u>b</u> c</u>"), "a b c");
         assert_eq!(under("<u>a `</u>` b</u>"), "a |</u>| b");
         // Unpaired, empty, escaped or other tags stay text.
@@ -1993,10 +2241,23 @@ mod tests {
 
     #[test]
     fn math_delimiters_and_latex_line_breaks() {
-        let t = super::md_inline("Total: $x / 2$; tax($7$) not math, matrix $a \\\\ b$ is.");
+        let t = super::md_inline("Total: $x / 2$; costs $5 and $10 not math, matrix $a \\\\ b$ is.");
         let equations: Vec<_> = t.spans().filter_map(|(_, m)| m.inline.as_ref().and_then(|i| i.equation().map(str::to_string))).collect();
         assert_eq!(equations, vec!["x / 2", "a \\\\ b"]);
     }
+
+    /// Reported from a chat answer pasted in: a number alone, or one starting an inequality, is
+    /// math between `$`s (as Pandoc reads it); only words running on to a later `$` are money.
+    #[test]
+    fn numbers_between_dollars_are_math() {
+        let eqs = |s: &str| super::md_inline(s).spans().filter_map(|(_, m)| m.inline.as_ref().and_then(|i| i.equation().map(str::to_string))).collect::<Vec<_>>();
+        assert_eq!(eqs("收敛半径为 $2$。在 $x = 2$ 处"), vec!["2", "x = 2"]);
+        assert_eq!(eqs("取交集得 $0 < p < 2$。当 $p = 0$ 时"), vec!["0 < p < 2", "p = 0"]);
+        assert_eq!(eqs("tax($7$)"), vec!["7"]);
+        assert!(eqs("costs $5 and $10").is_empty());
+        assert!(eqs("from $5 to $10, or $20/$30").is_empty());
+    }
+
 
     #[test]
     fn markdown_html_images() {
@@ -2128,6 +2389,39 @@ mod tests {
 
         let escaped = super::md_inline("\\＊不是");
         assert_eq!(escaped.text, "\\＊不是", "{escaped:?}");
+    }
+
+    #[test]
+    fn word_fragment() {
+        // Word for Windows' CF_HTML fragment: lists are paragraphs with
+        // `mso-list`, the marker in a `mso-list:Ignore` span.
+        let x = xml("<h1><span lang=EN-US>Heading one<o:p></o:p></span></h1>\
+            <p class=MsoNormal><b><span lang=EN-US>bold</span></b><span lang=EN-US> and <i>italic</i> <u>under</u><o:p></o:p></span></p>\
+            <p class=MsoListParagraphCxSpFirst style='margin-left:18.0pt;text-indent:-18.0pt;mso-list:l0 level1 lfo1'><![if !supportLists]><span lang=EN-US style='font-family:Symbol'><span style='mso-list:Ignore'>·<span style='font:7.0pt \"Times New Roman\"'>&nbsp;&nbsp;&nbsp;&nbsp; </span></span></span><![endif]><span lang=EN-US>One<o:p></o:p></span></p>\
+            <p class=MsoListParagraphCxSpLast style='margin-left:54.0pt;text-indent:-18.0pt;mso-list:l0 level2 lfo1'><![if !supportLists]><span style='font-family:\"Courier New\"'><span style='mso-list:Ignore'>o<span style='font:7.0pt \"Times New Roman\"'>&nbsp;&nbsp; </span></span></span><![endif]><span lang=EN-US>Sub<o:p></o:p></span></p>\
+            <p class=MsoListParagraph style='text-indent:-18.0pt;mso-list:l1 level1 lfo2'><!--[if !supportLists]--><span lang=EN-US><span style='mso-list:Ignore'>1.<span>&nbsp;&nbsp; </span></span></span><!--[endif]--><span>第一项<o:p></o:p></span></p>\
+            <p class=MsoListParagraph style='text-indent:-18.0pt;mso-list:l1 level1 lfo2'><![if !supportLists]><span><span style='mso-list:Ignore'>2.<span>&nbsp;&nbsp; </span></span></span><![endif]><span>Second<o:p></o:p></span></p>\
+            <table class=MsoTableGrid border=1><tr><td><p class=MsoNormal><span lang=EN-US>a<o:p></o:p></span></p></td><td><p class=MsoNormal><b>b</b></p></td></tr></table>");
+        assert!(x.contains("<h1>Heading one</h1>"), "{x}");
+        assert!(x.contains("<p><b>bold</b> and <em>italic</em> <u>under</u></p>"), "{x}");
+        assert!(x.contains("<ul>\n  <li>One\n    <ul>\n      <li>Sub</li>\n    </ul>\n  </li>\n</ul>"), "{x}");
+        assert!(x.contains("<ol>\n  <li>第一项</li>\n  <li>Second</li>\n</ol>"), "{x}");
+        assert!(x.contains("<td><p><b>b</b></p></td>"), "{x}");
+        assert!(!x.contains('·'), "{x}");
+    }
+
+    #[test]
+    fn browser_fragment() {
+        // Chrome's fragment of a web page: inline styles, no semantic marks.
+        let x = xml("<h2 style=\"color: rgb(31, 35, 40); font-family: -apple-system;\">安装</h2>\
+            <p style=\"margin: 0px;\"><span style=\"font-weight: 700;\">粗</span>和<span style=\"font-style: italic;\">斜</span>，\
+            <a href=\"https://example.com/a\" style=\"color: blue;\">链接</a>与<code style=\"font-size: 85%;\">npm i</code></p>\
+            <ul style=\"padding-left: 2em;\"><li style=\"margin-top: 0.25em;\">甲</li><li>乙<ul><li>丙</li></ul></li></ul>\
+            <div class=\"highlight\"><pre><span class=\"pl-k\">let</span> x = 1;</pre></div>");
+        assert!(x.contains("<h2><span text-color=\"#1f2328\">安装</span></h2>"), "{x}");
+        assert!(x.contains("<b>粗</b>和<em>斜</em>，<span text-color=\"#0000ff\"><a href=\"https://example.com/a\">链接</a></span>与<code>npm i</code>"), "{x}");
+        assert!(x.contains("<li>乙\n    <ul>\n      <li>丙</li>"), "{x}");
+        assert!(x.contains("let x = 1;"), "{x}");
     }
 
     #[test]

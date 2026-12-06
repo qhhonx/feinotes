@@ -5,7 +5,6 @@ $(SRCROOT)/../../THIRD_PARTY.md
 $(SRCROOT)/../../assets/icons/LICENSE-lucide
 $(SRCROOT)/../../assets/editor-icons/LICENSE-lucide
 $(SRCROOT)/../../assets/fonts/katex/LICENSE
-$(SRCROOT)/../../assets/mermaid/LICENSE
 $(SRCROOT)/../../scripts/fei-release-licenses.py
 $(SRCROOT)/../../packaging/macos/dependency-notices.json
 $(SRCROOT)/../../packaging/ios/prepare-notices.py

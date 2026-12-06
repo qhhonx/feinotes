@@ -133,6 +133,14 @@ pub fn snapshot(quiet_dir: &Path, id: &str, ext: &str, previous: &str, ms: u64, 
 
 /// `snapshot` for any kept kind (`xml`, `md`, a 数据表's `sqlite`), as bytes.
 pub fn snapshot_bytes(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], ms: u64, limit: u32, force: bool) -> Result<()> {
+    snapshot_unbudgeted(quiet_dir, id, ext, previous, ms, limit, force)?;
+    trim_library(quiet_dir);
+    Ok(())
+}
+
+/// `snapshot_bytes` leaving the library's budget to the caller (`fit_budget` once
+/// after many, as a move that rewrites the links in hundreds of pages does).
+pub fn snapshot_unbudgeted(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], ms: u64, limit: u32, force: bool) -> Result<()> {
     if previous.is_empty() || !matches!(ext, "xml" | "md" | "sqlite") { return Ok(()) }
     write_snapshot(quiet_dir, id, ext, previous, ms, limit, force)
 }
@@ -143,10 +151,12 @@ pub fn is_failed_edit(name: &str) -> bool { name.ends_with(".draft.xml") }
 pub fn snapshot_failed_edit(quiet_dir: &Path, id: &str, doc: &crate::model::Document, limit: u32) -> Result<()> {
     anyhow::ensure!(uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id), "Invalid cloud document ID");
     let xml = crate::docxml::serialize(doc);
-    write_snapshot(quiet_dir, id, "draft.xml", xml.as_bytes(), crate::time::now_ms(), limit, true)
+    write_snapshot(quiet_dir, id, "draft.xml", xml.as_bytes(), crate::time::now_ms(), limit, true)?;
+    trim_library(quiet_dir);
+    Ok(())
 }
 
-fn write_snapshot(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], ms: u64, limit: u32, force: bool) -> Result<()> {
+fn write_snapshot(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], mut ms: u64, limit: u32, force: bool) -> Result<()> {
     let mut versions = list(quiet_dir, id, false);
     let draft = ext == "draft.xml";
     if let Some(last) = versions.iter().find(|v| is_failed_edit(&v.name) == draft) {
@@ -156,6 +166,9 @@ fn write_snapshot(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], ms: u6
         // Autosave fires on a 500ms debounce; the interval keeps a long
         // editing session from filling the list.
         if !force && ms.saturating_sub(last.ms) < MIN_INTERVAL * 1000 { return Ok(()) }
+        // Two saves within a millisecond (a forced one right after an autosave) still list in order:
+        // the names sort by time, and the random suffix would otherwise decide.
+        ms = ms.max(last.ms.saturating_add(1));
     }
     let dir = history_dir(quiet_dir).join(id);
     crate::vfs::create_dir_all(&dir)?;
@@ -163,9 +176,11 @@ fn write_snapshot(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], ms: u6
     crate::store::write_atomic(&dir.join(&name), previous)?;
     versions.insert(0, Version { name, ms, size: previous.len() as u64, label: None });
     trim(quiet_dir, id, &mut versions, limit);
-    trim_library(quiet_dir);
     Ok(())
 }
+
+/// The library's history back under `LIBRARY_BUDGET`, after `snapshot_unbudgeted`.
+pub fn fit_budget(quiet_dir: &Path) { trim_library(quiet_dir) }
 
 fn trim(quiet_dir: &Path, id: &str, versions: &mut Vec<Version>, limit: u32) {
     // Reserve the most recent failed edit even if normal history is set to one.
@@ -236,6 +251,11 @@ pub fn restore_from_trash(quiet_dir: &Path, id: &str) {
     move_dir(&trash_dir(quiet_dir).join(id), &history_dir(quiet_dir).join(id));
 }
 
+/// Document `old`'s history as `new`'s: it took a new id (`Store::rekey`).
+pub fn rename(quiet_dir: &Path, old: &str, new: &str) {
+    move_dir(&history_dir(quiet_dir).join(old), &history_dir(quiet_dir).join(new));
+}
+
 pub fn purge(quiet_dir: &Path, id: &str) {
     let dir = trash_dir(quiet_dir).join(id);
     let Ok(entries) = crate::vfs::read_dir(&dir) else { return };
@@ -255,6 +275,17 @@ mod tests {
         let d = crate::vfs::temp_dir().join(format!("quiet-versions-{}", uuid::Uuid::new_v4()));
         crate::vfs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn forced_snapshots_in_one_millisecond_keep_their_order() {
+        let quiet_dir = lib();
+        let ms = 1_700_000_000_000;
+        for i in 0..5 { snapshot(&quiet_dir, "a", "xml", &format!("body {i}"), ms, 20, true).unwrap(); }
+        let v = list(&quiet_dir, "a", false);
+        let bodies: Vec<String> = v.iter().map(|x| read(&quiet_dir, "a", &x.name, false).unwrap()).collect();
+        assert_eq!(bodies, ["body 4", "body 3", "body 2", "body 1", "body 0"]);
+        crate::vfs::remove_dir_all(&quiet_dir).unwrap();
     }
 
     #[test]

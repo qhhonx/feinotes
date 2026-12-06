@@ -203,10 +203,6 @@ info = {
     "LSApplicationCategoryType": "public.app-category.productivity",
     "LSMinimumSystemVersion": "14.0", "NSHighResolutionCapable": True,
     "NSUserActivityTypes": ["app.feinotes.handoff.document"],
-    "CFBundleDocumentTypes": [{
-        "CFBundleTypeName": "Markdown", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Alternate",
-        "LSItemContentTypes": ["net.daringfireball.markdown"],
-    }],
 }
 if bundle_id == "app.feinotes.mac":
     info["NSUserActivityTypes"].append("NSUserActivityTypeBrowsingWeb")

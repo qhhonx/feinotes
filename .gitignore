@@ -38,3 +38,9 @@ __pycache__/
 /packaging/web/deploy-bundle/
 /packaging/web/upload-manifest.json
 /packaging/web/reference/cloudkit.js
+
+# Cloud sync's service (cloud/): dependencies and wrangler's local state.
+/cloud/node_modules/
+
+# The iOS Xcode project, made from packaging/quiet-ios/project.yml by archive.sh
+packaging/quiet-ios/Quiet.xcodeproj/

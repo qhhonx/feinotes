@@ -32,7 +32,7 @@ impl Editor {
             TableAction::DeleteSelected => self.core.table_delete_selected(),
             TableAction::Background(value) => self.core.table_set_bg(value),
             TableAction::Vertical(value) => self.core.table_set_valign(value),
-            TableAction::Width { table,col,width } => { self.core.table_set_width(table,col,width); }
+            TableAction::Width { table,col,width } => { self.core.table_set_width(table,col,width,0.); }
             TableAction::Move(to) => { self.core.table_move_selected(to); }
         }
         crate::gpui_compat::focus(window,&self.focus,cx);

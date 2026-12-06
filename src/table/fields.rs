@@ -224,18 +224,17 @@ fn switch_row(v: &TableView, id: &'static str, name: &str, on: bool, enabled: bo
     div().flex_none().child(div().id(id).h(px(if v.touch_grid() { v.touch_height(48.) } else { 24. })).flex().items_center().gap(px(8.))
         .child(div().flex_1().min_w_0().text_color(if enabled { Theme::text() } else { Theme::text_disabled() }).child(label(name)))
         .child(switch(on, enabled))
-        .when(enabled, |d| d.cursor_pointer().on_click(cx.listener(move |v, _, _, cx| with(v, cx, |f| set(f, !on))))))
+        .when(enabled, |d| d.cursor_control().on_click(cx.listener(move |v, _, _, cx| with(v, cx, |f| set(f, !on))))))
 }
 
 /// A select box whose choices drop down under the pointer, the form's width.
 fn select(v: &TableView, id: &'static str, cur: impl Into<SharedString>, items: Vec<(String, Option<&'static str>)>, on: Option<usize>, cx: &Context<TableView>, pick: impl Fn(&mut FieldForm, usize) + 'static) -> crate::design::Field {
     let pick: Rc<dyn Fn(&mut FieldForm, usize)> = Rc::new(pick);
-    v.panel_control(select_box(id, cur)).on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
-        let Some(f) = form(v) else { return };
-        let pos = point(f.bounds.get().left() + px(PAD), ev.position().y + px(20.));
+    let (mark, at) = TableView::mark();
+    v.panel_control(select_box(id, cur)).child(mark).on_click(cx.listener(move |v, _, _, cx| {
         let list = items.iter().enumerate().map(|(i, (name, glyph))| { let it = DropItem::new(name.clone()).on(on == Some(i)); match glyph { Some(g) => it.glyph(g), None => it } }).collect();
         let pick = pick.clone();
-        v.open_dropdown(pos, W - 2. * PAD, list, move |v, i, _, cx| with(v, cx, |f| pick(f, i)), cx);
+        v.open_dropdown(at.get(), W - 2. * PAD, list, move |v, i, _, cx| with(v, cx, |f| pick(f, i)), cx);
     }))
 }
 
@@ -301,11 +300,11 @@ fn type_box(v: &TableView, f: &FieldForm, cx: &Context<TableView>) -> Div {
                 // 笔记 needs a table that is a file of the library: greyed, with why, in one kept inside a page
                 let no_notes = ty == FieldType::Note && !f.notes_ok && ty != f.ty;
                 let ok = (!f.primary || title_ok(ty)) && !no_notes;
-                list = list.child(menu_row(("tb-ff-ty", i)).when(no_notes, |d| { use crate::ui::TipExt; d.tip("独立的数据表才能加笔记列", None) })
+                list = list.child(menu_row(("tb-ff-ty", i)).when(no_notes, |d| { use crate::ui::TipExt; d.tip("独立的数据库才能加笔记列", None) })
                     .child(icon(field_glyph(ty), 15., if ok { Theme::icon() } else { Theme::text_disabled() }))
                     .child(div().flex_1().min_w_0().text_color(if ok { Theme::text() } else { Theme::text_disabled() }).child(label(ty.label())))
                     .when(ty == f.ty, |d| d.child(icon("check", 14., crate::design::color::foreground())))
-                    .when(ok, |d| d.cursor_pointer().hover(|s| s.bg(Theme::fill_hover())).on_click(cx.listener(move |v, _, window, cx| { if let Some(f) = form(v) { f.retype(ty, window, cx); } cx.notify(); }))));
+                    .when(ok, |d| d.cursor_default().hover(|s| s.bg(Theme::fill_hover())).on_click(cx.listener(move |v, _, window, cx| { if let Some(f) = form(v) { f.retype(ty, window, cx); } cx.notify(); }))));
             }
         }
         out = out.child(list.child(crate::design::scroll::bar("tb-ff-types", &crate::design::scroll::handle("tb-ff-types"), crate::design::geo().menu_r)));
@@ -320,7 +319,7 @@ fn options(v: &TableView, f: &FieldForm, cx: &Context<TableView>) -> Div {
     for (i, (o, row)) in f.opts.options.iter().zip(&f.rows).enumerate() {
         let (bg, fg) = tag_colors(o.color);
         list = list.child(div().flex_none().flex().items_center().gap(px(6.))
-            .when(!person, |d| d.child(div().id(("tb-ff-opt-color", i)).flex_none().size(px(18.)).rounded_full().bg(bg).flex().items_center().justify_center().cursor_pointer()
+            .when(!person, |d| d.child(div().id(("tb-ff-opt-color", i)).flex_none().size(px(18.)).rounded_full().bg(bg).flex().items_center().justify_center().cursor_control()
                 .child(icon("triangle-down", 8., fg))
                 .on_click(cx.listener(move |v, _, _, cx| with(v, cx, |f| f.palette = if f.palette == Some(i) { None } else { Some(i) })))))
             .child(text_input(v, row).flex_1().min_w_0())
@@ -445,7 +444,7 @@ fn fixed(v: &TableView, value: String) -> crate::design::Field {
 }
 
 fn legacy_note() -> Div {
-    div().flex_none().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_placeholder()).child(label("这个字段来自有多张数据表的旧文件：它照常显示，设置不能再修改。"))
+    div().flex_none().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_placeholder()).child(label("这个字段来自有多张表的旧文件：它照常显示，设置不能再修改。"))
 }
 
 pub(crate) fn render(v: &TableView, base: &Base, t: &Table, form: &FieldForm, cx: &Context<TableView>) -> AnyElement {

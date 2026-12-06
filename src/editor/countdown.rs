@@ -14,6 +14,7 @@ use crate::editor_ui::{TipExt, ToastKind, icon};
 use crate::design::{self as design, Button, ButtonSize, Checkbox, Field, FieldSize, MenuItem, Popover, Radio, color, menu as dmenu};
 use gpui::{prelude::FluentBuilder, *};
 use web_time::Instant;
+use crate::design::Pointer;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -47,6 +48,14 @@ fn hex(s: &str) -> Hsla {
         return c;
     }
     u32::from_str_radix(s.trim_start_matches('#'), 16).map(theme::c).unwrap_or(theme::c(craft::old::O500))
+}
+
+/// The fill behind the white figures: the colour as drawn in the light look; in the dark not
+/// mirrored light (white on the mirrored blue read 2.1:1) but that same vivid colour, lowered until
+/// the white reads 4.5:1 under the 15% white wash too (about 6.6:1 bare).
+fn tile(s: &str) -> Hsla {
+    if !crate::theme::dark() { return hex(s) }
+    crate::theme::under_white(crate::theme::light(|| hex(s)), 6.)
 }
 
 /// Selection and focus: the accent.
@@ -129,7 +138,9 @@ pub(super) struct CdUi {
     bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     /// The duration list, then the time panel's hour and minute columns.
     lists: [ScrollHandle; 3],
-    _tick: Task<()>,
+    /// Runs only while a countdown is on screen (#497): drawing one starts it (`R::countdown`).
+    ticking: Rc<std::cell::Cell<bool>>,
+    tick: RefCell<Option<Task<()>>>,
 }
 
 impl CdUi {
@@ -172,14 +183,6 @@ impl CdUi {
                 })
             })
             .collect();
-        let tick = cx.spawn(async |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_millis(250)).await;
-                if this.update(cx, |e, cx| e.tick_countdowns(cx)).is_err() {
-                    break;
-                }
-            }
-        });
         let ui = CdUi {
             hover: None,
             palette: None,
@@ -192,7 +195,8 @@ impl CdUi {
             last: HashMap::new(),
             bounds: Rc::default(),
             lists: std::array::from_fn(|_| ScrollHandle::new()),
-            _tick: tick,
+            ticking: Rc::default(),
+            tick: RefCell::new(None),
         };
         (ui, subs)
     }
@@ -224,20 +228,42 @@ impl R<'_> {
         let now = crate::time::now_ms();
         if !self.ghost {
             ed.cd.drawn.borrow_mut().insert(id, Instant::now());
+            if !ed.cd.ticking.replace(true) {
+                let ticking = ed.cd.ticking.clone();
+                *ed.cd.tick.borrow_mut() = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(Duration::from_millis(250)).await;
+                        // stops once no countdown was drawn for a while (scrolled away, deleted)
+                        if !this.update(cx, |e, cx| e.tick_countdowns(cx)).unwrap_or(false) {
+                            break;
+                        }
+                    }
+                    ticking.set(false);
+                }));
+            }
         }
         let left = c.remaining(now);
         let parts = [left / 86_400, left / 3600 % 24, left / 60 % 60, left % 60];
-        let color = hex(&c.color);
+        let color = tile(&c.color);
         let muted = theme::style().muted_countdown;
         let (tile, digits, label) = if muted {
             (color.opacity(0.15), Theme::text(), Theme::text_caption())
         } else {
-            (color, gpui::white(), color)
+            (color, gpui::white(), crate::theme::lift(color, 4.5))
         };
         let progress = if c.duration > 0. { (left as f32 / c.duration as f32).clamp(0., 1.) } else { 0. };
         let menu_on = matches!(&ed.menu, Some(Menu::Block { block, .. }) | Some(Menu::Add { block, .. }) if *block == id);
         let selected = !menu_on && self.selected.contains(&id);
 
+        // `.wave-wrapper`: a white 15% wash over the boxes, its top falling
+        // from above the boxes (all the time left) to their foot (none). Each box
+        // carries its own, so the gaps under the colons stay the page's colour
+        // (one across the row read as grey bars between the boxes in the dark).
+        let top = 49. - 60. * progress;
+        let wash = || {
+            div().absolute().left_0().right_0().top(px(top.max(0.))).bottom_0().rounded_b(px(RADIUS))
+                .when(top <= 0., |d| d.rounded_t(px(RADIUS))).bg(theme::rgbaf(255, 255, 255, 0.15))
+        };
         let mut content = div().relative().w(px(256.)).h(px(74.)).whitespace_nowrap();
         for (i, v) in parts.iter().enumerate() {
             content = content.child(
@@ -254,7 +280,9 @@ impl R<'_> {
                         .text_size(px(26.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(digits)
-                        .child(format!("{v:02}")),
+                        .relative()
+                        .child(format!("{v:02}"))
+                        .child(wash()),
                 )
                 .child(div().mt(px(4.)).text_size(px(13.)).line_height(px(20.)).text_color(label).child(crate::settings::text(UNITS[i]))),
             );
@@ -276,19 +304,6 @@ impl R<'_> {
                     .child(":"),
             );
         }
-        // `.wave-wrapper`: a white 15% wash over the boxes, its top falling
-        // from above the boxes (all the time left) to their foot (none).
-        let top = 49. - 60. * progress;
-        content = content.child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(px(52.))
-                .overflow_hidden()
-                .child(div().absolute().left_0().right_0().top(px(top)).bottom_0().bg(theme::rgbaf(255, 255, 255, 0.15))),
-        );
 
         let touch = crate::ui::document_touch_layout();
         let tools = !self.ghost && !ed.read_only && !crate::ui::touch_editor_controls() && (ed.cd.hover == Some(id) || ed.cd.palette == Some(id));
@@ -320,7 +335,7 @@ impl R<'_> {
         let picker = (tools && ed.cd.palette == Some(id)).then(|| {
             let mut row = div().mt(px(8.)).flex();
             for (i, hexs) in COUNTDOWN_COLORS.iter().enumerate() {
-                let sw = hex(hexs);
+                let sw = self::tile(hexs);
                 let active = c.color.eq_ignore_ascii_case(hexs);
                 row = row.child(
                     // Colour chips: radius 6; the chosen one in an
@@ -334,7 +349,7 @@ impl R<'_> {
                         .justify_center()
                         .border_2()
                         .rounded(px(6.))
-                        .cursor_pointer()
+                        .cursor_control()
                         .when(active, |d| d.border_color(accent()).bg(crate::theme::raised(gpui::white())))
                         .when(!active, |d| d.border_color(sw).bg(sw).hover(|s| s.border_color(rim_hover()).bg(crate::theme::raised(gpui::white()))))
                         .child(div().size(px(16.)).rounded(px(4.)).bg(sw))
@@ -436,11 +451,13 @@ impl Editor {
 
     /// Redraws on-screen countdowns when a digit changes, and shows
     /// 倒计时已结束 when one reaches zero.
-    fn tick_countdowns(&mut self, cx: &mut Context<Self>) {
+    /// False once no countdown was drawn for a while: the tick stops until one is drawn again.
+    fn tick_countdowns(&mut self, cx: &mut Context<Self>) -> bool {
         let now = crate::time::now_ms();
         let recent: Vec<BlockId> = {
             let mut drawn = self.cd.drawn.borrow_mut();
             drawn.retain(|_, t| t.elapsed() < Duration::from_secs(5));
+            if drawn.is_empty() { return false }
             drawn.iter().filter(|(_, t)| t.elapsed() < Duration::from_millis(1500)).map(|(id, _)| *id).collect()
         };
         let (mut dirty, mut ended) = (false, false);
@@ -464,6 +481,7 @@ impl Editor {
         if dirty {
             cx.notify();
         }
+        true
     }
 
     // ---- 倒计时设置
@@ -654,7 +672,7 @@ impl Editor {
                 .border_1()
                 .border_color(if active { accent() } else { Theme::line_border() })
                 .rounded(px(10.))
-                .when(!active, |d| d.cursor_pointer().hover(|s| s.border_color(rim_hover())))
+                .when(!active, |d| d.cursor_control().hover(|s| s.border_color(rim_hover())))
         };
         let title = |on: bool, label: &'static str| {
             div().flex().items_center().child(Radio::new(on)).child(div().ml(px(8.)).line_height(px(22.)).child(label))
@@ -673,7 +691,7 @@ impl Editor {
                 .relative()
                 .w(px(50.))
                 .overflow_hidden()
-                .cursor_pointer()
+                .cursor_control()
                 .child(div().w_full().child(self.cd.fields[i].clone()))
                 .child(track(bounds, key))
                 .when(by_date, |d| {
@@ -722,7 +740,7 @@ impl Editor {
             .disabled(!by_date)
             .relative()
             .w(px(278.))
-            .cursor_pointer()
+            .cursor_control()
             .child(track(bounds, "cd-stamp"))
             .child(
                 div()
@@ -769,7 +787,7 @@ impl Editor {
                     .id("cd-notify")
                     .flex()
                     .items_center()
-                    .cursor_pointer()
+                    .cursor_control()
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|e, _, _, cx| {
@@ -897,7 +915,9 @@ impl Editor {
         pick: impl Fn(&mut Editor, u32, &mut Window, &mut Context<Editor>) + Clone + 'static,
         cx: &mut Context<Self>,
     ) -> Popover {
-        let mut col = div().id(("cd-list", ix)).h(px(LIST_H)).py(px(LIST_PAD / 2.)).overflow_y_scroll().track_scroll(&self.cd.lists[ix]);
+        // the shared scrollbar in its own lane beside the menu rows (their 4 from the side)
+        let key = ["cd-list-0", "cd-list-1", "cd-list-2"][ix.min(2)];
+        let mut col = crate::design::scroll::make_room(div().id(("cd-list", ix)).h(px(LIST_H)).py(px(LIST_PAD / 2.)).overflow_y_scroll().track_scroll(&self.cd.lists[ix]), key, dmenu::PAD);
         for v in 0..n {
             let on = cur == Some(v);
             let pick = pick.clone();
@@ -909,7 +929,7 @@ impl Editor {
                     .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| pick(e, v, window, cx))),
             );
         }
-        list_box(("cd-list-box", ix)).child(col)
+        list_box(("cd-list-box", ix)).child(col.child(crate::design::scroll::bar(key, &self.cd.lists[ix], crate::design::geo().menu_r)))
     }
 
     fn cd_calendar(&self, d: &Dialog, cx: &mut Context<Self>) -> impl IntoElement {
@@ -966,7 +986,7 @@ impl Editor {
                         .justify_center()
                         .rounded(px(8.))
                         .text_size(px(13.))
-                        .cursor_pointer()
+                        .cursor_control()
                         .text_color(if sel {
                             gpui::white()
                         } else if today {

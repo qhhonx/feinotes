@@ -663,7 +663,7 @@ impl Workspace {
             let Some(mut store) = cx.try_global::<SharedStore>().cloned() else { return false; };
             personal_entries = Some(store.list());
         }
-        let entries = personal_entries.as_deref().unwrap_or(&self.entries);
+        let entries = personal_entries.as_deref().map(Vec::as_slice).unwrap_or(&self.entries);
         entries.iter().any(|entry| entry.id == id && !entry.meta.local() && entry.meta.folder.is_none())
             && shared::original::owner_room(entries, id).is_none()
     }

@@ -159,7 +159,8 @@ impl Workspace {
                     self.expanded.insert(folder);
                 }
                 self.sort();
-                self.sync_peers(cx, &self.entries, None);
+                let entries = self.store.list();
+                self.sync_peers(cx, &entries, None);
                 self.open(&id, window, cx);
                 self.show_toast_kind(ToastKind::Info, toast(result), cx);
                 serde_json::json!({"ok": true, "id": id, "result": result.as_str()})

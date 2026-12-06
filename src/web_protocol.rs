@@ -461,12 +461,12 @@ impl Journal {
             let meta = self.meta(id).ok()?;
             let doc = self.docs.get(id).and_then(|body| content::render(body).ok());
             let folder = meta.folder.is_some();
-            let (title, icon) = match meta.folder {
-                Some(title) => (title, None),
+            let (title, icon) = match &meta.folder {
+                Some(title) => (title.clone(), None),
                 None => doc.map_or_else(|| (content::value(&titles, id).unwrap_or_default(), None),
                     |doc| (doc.title.text, doc.icon)),
             };
-            Some(TrashEntry { id: id.clone(), title, icon, deleted: *deleted, folder, share_root: meta.share_root, parent: meta.parent })
+            Some(TrashEntry { id: id.clone(), title, icon, deleted: *deleted, folder, share_root: meta.share_root.clone(), parent: meta.parent.clone(), meta })
         }).collect();
         rows.sort_by(|a, b| b.deleted.cmp(&a.deleted).then_with(|| a.id.cmp(&b.id)));
         rows

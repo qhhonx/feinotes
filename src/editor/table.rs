@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 use web_time::Instant;
+use crate::design::Pointer;
 
 /// Width of the row bar / height of the column bar.
 const BAR: f32 = if cfg!(target_os = "ios") { 24. } else { 10. };
@@ -49,8 +50,8 @@ pub struct TableUi {
 pub type Stuck = Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>;
 
 pub enum Drag {
-    /// Dragging the right border of column `col`.
-    Resize { table: BlockId, col: usize, x0: f32, w0: f32, live: f32 },
+    /// Dragging the right border of column `col`, the table drawn in a text column `avail` wide.
+    Resize { table: BlockId, col: usize, x0: f32, w0: f32, live: f32, avail: f32 },
     /// Extending a row / column selection along its bar.
     Bars { table: BlockId, cols: bool },
     /// Moving the selected lines `a..=b`, pressed on line `line`. It starts
@@ -76,9 +77,10 @@ impl Drag {
 }
 
 impl Editor {
-    /// Column widths a table is drawn with (live while one is dragged).
-    pub(super) fn table_widths(&self, id: BlockId, t: &Table) -> Vec<f32> {
-        let mut w = t.col_widths.clone();
+    /// Column widths a table is drawn with in a text column `avail` wide (`Table::widths_in`;
+    /// live while one is dragged).
+    pub(super) fn table_widths(&self, id: BlockId, t: &Table, avail: f32) -> Vec<f32> {
+        let mut w = if cfg!(target_os = "ios") { t.col_widths.clone() } else { t.widths_in(avail) };
         #[cfg(target_os = "ios")]
         if let Some((table,col,width)) = self.mobile_width_preview() && table == id && let Some(x) = w.get_mut(col) {
             *x = width;
@@ -337,7 +339,7 @@ impl Editor {
         let Some(d) = self.tables.drag.take() else { return };
         self.tables.scrolled = None;
         match d {
-            Drag::Resize { table, col, live, .. } if self.core.table_set_width(table, col, live) => {
+            Drag::Resize { table, col, live, avail, .. } if self.core.table_set_width(table, col, live, avail) => {
                 self.changed_preserving_viewport(window, cx);
             }
             Drag::Move { started: true, drop, .. } => {
@@ -499,11 +501,12 @@ impl Element for Sticky {
 }
 
 impl R<'_> {
-    pub(super) fn table(&self, b: &Block, t: &Table, root: bool, cx: &mut Context<Editor>) -> AnyElement {
+    /// Table `t` in a text column `avail` wide.
+    pub(super) fn table(&self, b: &Block, t: &Table, root: bool, avail: f32, cx: &mut Context<Editor>) -> AnyElement {
         let ed = self.ed;
         let id = b.id;
         let env = Env { depth: 0, cell: true, table_header: false, color: None, in_callout: false, root: false, column: false, quote: false, width: 0. };
-        let widths = ed.table_widths(id, t);
+        let widths = ed.table_widths(id, t, avail);
         let n = widths.len();
         let nrows = t.rows.len();
         let total: f32 = widths.iter().sum();
@@ -525,7 +528,6 @@ impl R<'_> {
             Some(Drag::Move { table, cols, started: true, drop, .. }) if *table == id => Some((*cols, *drop)),
             _ => None,
         };
-        #[cfg(not(target_os = "ios"))]
         let caret_in = !ed.core.in_block_mode() && ed.core.cell_of(ed.core.sel.head.block).is_some_and(|c| c.0 == id);
         // The whole table selected as a block (or inside a text range).
         let whole = self.selected.contains(&id)
@@ -535,7 +537,7 @@ impl R<'_> {
         #[cfg(target_os = "ios")]
         let active = !self.ghost && ed.can_touch_table(id, cx) && (self.focused || sel.is_some() || busy);
         #[cfg(target_os = "ios")]
-        use super::touch::{TablePart, TableControl, table_control};
+        use super::touch_native::{TablePart, TableControl, table_control};
         let key = |kind: u64, i: usize| id.0.wrapping_mul(8192).wrapping_add(kind * 2048 + i as u64);
         let x_of = |c: usize| widths[..c].iter().sum::<f32>();
 
@@ -710,7 +712,7 @@ impl R<'_> {
                                 if let Some(w0) = e.core.table(id).and_then(|t| t.col_widths.get(c)).copied() {
                                     window.prevent_default();
                                     cx.stop_propagation();
-                                    e.tables.drag = Some(Drag::Resize { table: id, col: c, x0: ev.position.x.into(), w0, live: w0 });
+                                    e.tables.drag = Some(Drag::Resize { table: id, col: c, x0: ev.position.x.into(), w0, live: w0, avail: 0. });
                                     cx.notify();
                                 }
                             })) );
@@ -720,7 +722,7 @@ impl R<'_> {
                     let bx = if k == c { 0. } else { widths[c] };
                     let hovered = insert == Some((id, true, k));
                     let dl = if k == 0 { 0.5 } else { bx - 2.5 };
-                    let zone = div().id(("tcol-ins", key(1, k))).absolute().cursor_pointer();
+                    let zone = div().id(("tcol-ins", key(1, k))).absolute().cursor_control();
                     // Dot zone 15 × 16 over T−24..T−8 (the segment top is T−10);
                     // hovered, it grows to the 22 × 24 pin at T−25.4.
                     let zone = if hovered {
@@ -765,7 +767,7 @@ impl R<'_> {
                 for &k in ks {
                     let below = k > r;
                     let hovered = insert == Some((id, false, k));
-                    let zone = div().id(("trow-ins", key(3, k))).absolute().cursor_pointer();
+                    let zone = div().id(("trow-ins", key(3, k))).absolute().cursor_control();
                     // Dot zone 19 × 15 centred on the dot at L−17.5; hovered, the
                     // 24 × 22 pin at L−25.5.
                     let zone = if hovered {
@@ -831,7 +833,7 @@ impl R<'_> {
                         MouseButton::Left,
                         cx.listener(move |e, ev: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            e.tables.drag = Some(Drag::Resize { table: id, col: c, x0: f32::from(ev.position.x), w0, live: w0 });
+                            e.tables.drag = Some(Drag::Resize { table: id, col: c, x0: f32::from(ev.position.x), w0, live: w0, avail });
                             cx.notify();
                         }),
                     ),
@@ -869,7 +871,7 @@ impl R<'_> {
             if bottom <= top { return }
             let h = bottom - top;
             #[cfg(target_os = "ios")]
-            super::touch::record_horizontal_viewport(super::touch::HorizontalScroll::Table,
+            super::touch_native::record_horizontal_viewport(super::touch_native::HorizontalScroll::Table,
                 Bounds::new(point(b.left(), top), size(b.size.width, h)), &touch_scroll, window);
             // The edge shade deepens in the dark, as the other shadows do.
             let edge = if crate::theme::dark() { 0.35 } else { 0.05 };
@@ -883,6 +885,34 @@ impl R<'_> {
                 window.paint_quad(fill(Bounds::new(point(b.right() - px(1.), top), size(px(1.), h)), Theme::table_line()));
             }
         });
+        // 表注: one centred line above the table, as wide as the grid, like an
+        // image description under its image. Inline formulas render unless the
+        // field is being typed in. An empty one only shows while the table is
+        // selected or its caption edited, so it never outshines the table.
+        let caption_text = t.caption.as_deref().unwrap_or_default();
+        let caption_active = !ed.read_only && (whole || caret_in || sel.is_some() || ed.caption_is_editing(id));
+        let show_caption = root && (!caption_text.trim().is_empty() || caption_active);
+        let caption_row = (show_caption && !self.ghost)
+            .then(|| ed.caption_field(id))
+            .flatten()
+            .map(|_| {
+                div()
+                    .id(("table-caption", id.0))
+                    .w_full()
+                    .flex()
+                    .mb(px(6.))
+                    .font_family(theme::DOC_UI_FONT)
+                    .child(ed.caption_view(id, super::caption::CaptionKind::Table, BAR + total, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|e, _, _, cx| {
+                            cx.stop_propagation();
+                            e.core.clear_block_sel();
+                            e.menu = None;
+                            cx.notify();
+                        }),
+                    )
+            });
         #[cfg(target_os = "ios")]
         let actions = bar_sel.filter(|kind| active && matches!(kind, CellSelKind::Rows | CellSelKind::Cols)).map(|kind| {
             use crate::settings::tr;
@@ -926,7 +956,7 @@ impl R<'_> {
                             .pb(px(12.))
                             .overflow_x_scroll().map(|d| { #[cfg(target_os="ios")] let d=d.restrict_scroll_to_axis(); d })
                             .track_scroll(&scroll)
-                            .child(grid),
+                            .child(div().flex().flex_col().w(px(BAR + total)).when_some(caption_row, |d, c| d.child(c)).child(grid)),
                     )
                     .child(edges.absolute().top_0().left_0().size_full())
                     // Below the cells, under the text column; touch gets a full hit area.

@@ -121,7 +121,7 @@ Other builds were running on the machine during measurement. Differences were wi
 
 ### 5. Smaller thumbnails (adopted)
 
-Home cards decode at 0.75 times their drawn size (`THUMB` in `home.rs`). The slightly softer result was indistinguishable on the cards. With experiment 2 already releasing CPU copies, the savings on macOS were about 3 MB of GPU textures.
+Home cards decode at 0.75 times their drawn size (`THUMB` in `folder_page.rs`). The slightly softer result was indistinguishable on the cards. With experiment 2 already releasing CPU copies, the savings on macOS were about 3 MB of GPU textures.
 
 ### 6. Downsample PNGs during decoding (adopted)
 
@@ -137,6 +137,90 @@ Previously `image` decoded the whole PNG before `thumbnail_exact`. A 3000×1600 
 
 - **Two swap-chain images instead of three.** Saves 16 MB at 2560×1600. At 120 Hz the CPU may have to wait for a drawable while encoding the next frame, potentially dropping frames. Offscreen harness timings cannot measure that effect. A physical display test would be needed.
 - **Small malloc blocks.** About 40 MB at guide library startup. Grouping by call stack found 82 MB in live allocations overall, largely one-time window, font and menu structures plus GPUI's per-frame text layout cache. No individual app-level owner stood out. The 40 MB “keyboard layout” in malloc_history was actually an mmap of ICU data (clean pages excluded from footprint).
+
+## Large libraries (大库内存)
+
+The idle-CPU work (docs/performance/idle-497.md) left two windows on a folder of 15,000 notes at about 935 MiB. Measured 2026-12-01 on the Mac mini (16 GB, 1× display, devtools builds with `runtime_shaders`) with [flat.txt](../tools/perf/mem/flat.txt): the 15,000 notes of `gen_library.py --vault 15000` in one folder `Notes/` with the vault's `attachments/`, plus a folder `Other/` of 37 of them. Each run starts from a fresh copy. Total footprint in MB; two runs each, three for v0.1.14:
+
+| Step | v0.1.14 | v0.2.0 | main `980dafa5` | Branch |
+|---|---:|---:|---:|---:|
+| 30 s after launch | 145–155 | 219–256 | 216–226 | 223–262 |
+| `Notes` open, grid | 173–179 | 243–295 | 255–263 | 262–299 |
+| List view | 979–980 | 1410–1424 | 257–265 | 264–301 |
+| A note in a second window | 1009–1015 | 1970–1972 | 846–961 | 317–348 |
+| Both windows idle 60 s | 1010–1015 | 1569–1970 | 849–962 | 321–343 |
+| Folder to folder three times | 1012–1017 | 1592–1974 | 853–967 | 326–352 |
+
+The branch changes nothing before the second window opens: the single-window differences between main and the branch are the run-to-run spread of `small`.
+
+- **v0.2.0** built a row for every note in the list view (fixed on main by 88cacae7) and kept what that frame took.
+- **main** built every sidebar row once in the second window. A window's first frame has no list bounds from an earlier frame, and the sidebar took everything as visible: 15,000 rows in one frame. GPUI's element arena grows 1 MiB at a time and never shrank, so it stayed at about 270 MB (`Arena::allocate_next_chunk` from `doc_row`, found by logging every block over 1 MiB with its backtrace in `big_alloc.rs`). The frame's other buffers (hitboxes, dispatch nodes, layout) added about 150 MB of malloc's small blocks.
+- **v0.1.14** also built every row in its list view (979–980 MB); its second window added about 35 MB. It opened the library as FORMAT 4 and has no `row` steps or list/grid menu, so it ran a script of coordinates with the same steps; its folder rows came in a different order on some launches, and those runs, whose shots showed the wrong folder, were dropped.
+
+The branch makes two changes:
+
+1. **The sidebar leaves out rows below the window on its first frame** (`render_folder_rows`): until the list has been laid out, rows further down than the window's height plus what is scrolled away cannot show, and are skipped as later frames skip rows out of view. This is the whole difference between main and the branch above. With only this change: 348 MB for two windows.
+2. **The arena gives back chunks** ([vendor patch 0089](../vendor/PATCHES.md)): every 16 clears it frees the chunks past the most any of them used. Built on main without change 1, two windows were still at 944–966 MB after the 60 s idle (idle windows draw too few frames for a round of 16) and at 678–702 MB after switching folders, against 853–967 on main: the arena's 270 MB went back, the frame's other buffers (about 250 MB of mmapped blocks, and the small blocks) did not. It is a safety net, so that another frame building a huge tree does not keep the arena's part for good; change 1 is the fix.
+
+The new windows' sidebars (the top, scrolled, a deep row opened in a third window) are pixel-identical to main's. Frame times with `FDL_FRAMES` (grid, list and sidebar scrolled 60 steps, the sidebar hovered, the folder opened, the second window scrolled; two runs each) stayed within the runs' spread: grid scroll p50 15.7–17.7 ms on main and 15.5–16.0 ms on the branch, sidebar scroll 12.3–13.6 against 12.5–14.7, hover 9.1–13.7 against 8.8–12.7.
+
+### What the rest is
+
+With the branch, two windows idle at about 330 MB: malloc's small region about 210 MB (148 MB live in 1.4 million blocks, the rest fragments), mmapped blocks about 83 MB, GPU and the windows' surfaces about 37 MB. By call stack (MallocStackLogging, `malloc_history -allBySize`), the live data that grows with the number of notes:
+
+| Owner | MB for 15,000 notes |
+|---|---:|
+| Store: merged metadata (`meta::Merged`, a `BTreeMap` of fields per note) | 25 |
+| Store: `seen`, what the metadata files said (`meta::by_id`, a `BTreeMap` of JSON values per note) | 20 |
+| Store: bodies for search and previews (`Parsed`, shared as `Arc<str>` with every list) | 20 |
+| Store: the index (`Meta` by id) and its copy in `synced` | 11 + 11 |
+| Store: the files' inodes (`file_ids`) | 4 |
+| Per window: `Workspace::entries` (432-byte `Entry` and its strings) | about 11 |
+| Per window: sidebar rows (`drag_rows`, a body-less `Entry` per row) | about 11 |
+| Per window: the folder page's entries (`level_entries`, the same) | about 5 |
+| `SharedStore`'s entries | about 11 |
+
+Not changed here:
+
+- **The windows' lists could share one copy** (an `Arc<Vec<Entry>>` copied on write, rows holding indices): about 25 MB a window at 15,000 notes. Every list change goes through `Entries::set` / `edit` already, but `SharedStore`, `sync_peers` and the sidebar's leaving and closing rows hold entries of their own; it touches `app.rs` and `shared_store.rs`.
+- **The store's metadata** keeps each note's fields twice in a `BTreeMap` of its own (merged and `seen`), one node of 1.3–1.5 KB a note, mostly empty slots for its handful of fields; a sorted `Vec` would hold only those. The index is kept a second time in `synced`. This is the sync code (`meta.rs`, `store.rs`) and was left to it.
+- **Text layout and fonts** (CoreText lines, glyph rasters) and GPUI's per-window frame buffers are the bulk of what does not grow with the number of notes.
+
+### 版本对比 (0.2.0, 0.2.1, 0.2.3)
+
+A report of about 330 MB for 0.2.1 against 266 MB for 0.2.0 on this library was a single reading of each, taken a few seconds after launch. It was remeasured on 2026-12-06 with the launch harness ([baseline-0.2.3.md](performance/baseline-0.2.3.md), `launch-flat-15k` and `launch-flat-15k-3s`). Each run was one window on the flat 15,000-note library, a fresh copy, `footprint -p` at 3 s and at 30 s after launch, and five runs of each build alternating. Shipped profile (`dist`) builds. Rule: within 10% of 0.2.0 counts as no regression.
+
+| MiB, median (range) | 0.2.0 | 0.2.1 | 0.2.3 |
+|---|---:|---:|---:|
+| 3 s after launch | 292 (260–293) | 265 (257–266) | 313 (291–320) |
+| 30 s after launch | 238 (225–277) | 241 (220–260) | 263 (248–302) |
+
+By category (median), 30 s after launch:
+
+| MiB | 0.2.0 | 0.2.1 | 0.2.3 |
+|---|---:|---:|---:|
+| Malloc small | 133 | 129 | 144 |
+| Untagged (malloc's large blocks, mmapped) | 39 | 44 | 46 |
+| IOSurface (the window's surfaces) | 48 | 48 | 48 |
+| IOAccelerator | 8 | 8 | 8 |
+
+At 3 s, malloc small was 181, 149 and 193; the rest is as at 30 s.
+
+- **0.2.1 against 0.2.0: no regression** (−9% at 3 s, +1% at 30 s). The 330/266 MB pair came from the spread of single readings while the library was still being listed.
+- **0.2.3 against 0.2.0:** +7% at 3 s, which is no regression. At 30 s it is +10.5%: 25 MB, on the line, and inside the ranges, which overlap.
+  - All of it is malloc: 11 MB in small blocks and 7 MB in large ones. The graphics are identical.
+  - The store accounts for about 4 MB a version (`crates/core/examples/store_mem.rs`: live heap after `open_top_folder` and `list` on this library).
+  - The shipped 0.2.3 binary has no symbols, so the remainder was not attributed by call stack.
+  - Next: a devtools build of `v0.2.3` with `run.py --malloc-stacks`, against 0.2.0's, and `heap_owners.py`.
+
+### Reproducing the large-library runs
+
+```sh
+python3 tools/perf/gen_library.py --vault 15000 $TMPDIR/big/vault
+mkdir -p $TMPDIR/big/flat/Notes && find $TMPDIR/big/vault -name '*.md' -not -path '*/.*' -exec cp -p {} $TMPDIR/big/flat/Notes/ \;
+cp -R $TMPDIR/big/vault/attachments $TMPDIR/big/flat/   # then a few notes into $TMPDIR/big/flat/Other/
+python3 tools/perf/mem_probe.py tools/perf/mem/flat.txt $TMPDIR/big/flat $TMPDIR/big/run branch
+```
 
 ## Windows measurements
 

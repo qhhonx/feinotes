@@ -299,8 +299,7 @@ impl Editor {
         }
     }
 
-    /// The open board's view (the harness drops files on it).
-    #[cfg(any(feature = "devtools", target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
+    /// The open board's view (the harness drops files on it; `holds_focus` asks whether it has the keys).
     pub fn board_view(&self) -> Option<Entity<BoardView>> { self.boards.open.as_ref().map(|o| o.1.clone()) }
 
     /// The open board, filling the note pane under the app's header.

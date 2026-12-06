@@ -72,7 +72,7 @@ fn other_name(family: &str, cx: &App) -> bool {
 /// resolves to the same fallback face as any other it does not have.
 fn resolves(family: &str, cx: &App) -> bool {
     let ts = cx.text_system();
-    ts.resolve_font(&gpui::font(family.to_string())) != ts.resolve_font(&gpui::font("Quiet.md: no such family"))
+    ts.resolve_font(&gpui::font(family.to_string())) != ts.resolve_font(&gpui::font("Quiet: no such family"))
 }
 
 static CJK_PUNCT_MISSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -82,8 +82,9 @@ static CJK_PUNCT_MISSING: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 pub fn check_cjk_punct(cx: &App) {
     use std::sync::atomic::Ordering;
     static CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    // The browser draws CJK through canvas and cannot resolve a native fallback probe.
-    if cfg!(any(target_os = "macos", target_os = "ios", target_family = "wasm")) || CHECKED.swap(true, Ordering::Relaxed) { return }
+    if cfg!(any(target_os = "macos", target_os = "ios")) || CHECKED.swap(true, Ordering::Relaxed) { return }
+    // The browser has no families to ask for (asking panics): its Chinese comes from canvas text.
+    if cfg!(target_family = "wasm") { CJK_PUNCT_MISSING.store(true, Ordering::Relaxed); return }
     CJK_PUNCT_MISSING.store(!resolves(crate::editor_ui::CJK_PUNCT_FONT, cx), Ordering::Relaxed);
 }
 

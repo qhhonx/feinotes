@@ -207,7 +207,7 @@ impl Editor {
                 actions.push(control("equalize",tr("均分栏宽","Equal widths"),false));
                 (tr("分栏","Columns"),vec![group("layout","",false,actions)])
             }
-            Some(BlockKind::Callout {bg,border,text_color,emoji}) => {
+            Some(BlockKind::Callout {bg,border,text_color,emoji,..}) => {
                 let names=&crate::theme::CALLOUT_BG_COLORS;
                 let hues=theme::FONT_COLORS.map(|(n,_)|n);
                 let colors=|key:&str,title:&str,value:Option<&ColorName>,names:&[Option<&str>],fill:fn(&str)->Option<Hsla>| {
@@ -448,7 +448,7 @@ impl Editor {
         };
         if !selected && matches!(action,BlockAct::Indent | BlockAct::Outdent) {
             let cells = self.core.cell_sel;
-            self.apply_block_menu_action(id,action,cx);
+            self.apply_block_menu_action(id,action,window,cx);
             self.core.clear_block_sel();
             self.core.cell_sel = cells;
             self.changed(window,cx);

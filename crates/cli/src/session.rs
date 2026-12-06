@@ -6,25 +6,26 @@
 //! Every operation is `call(op, args)` with JSON in and out, so the shell
 //! commands and the script API are the same code.
 //!
-//! The library is every top-level folder the app has open (主页)
-//! (`Home`, the same list in the same order), each a library of its
+//! The library is every top-level folder the app has open
+//! (`TopFolders`, the same list in the same order), each a library of its
 //! own. Documents are found across them; ids are unique across top-level folders (W14).
-//! Paths start at 主页: a top-level folder's name, then the path in it.
+//! Paths start with a top-level folder's name, then the path in it.
 //! `--library DIR` works on that folder alone, paths starting in it.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use fdl_core::editor::core::{Core, DropPlace};
-use fdl_core::model::{Block, BlockId, BlockKind, Document, RichText};
+use fdl_core::model::{Align, Block, BlockId, BlockKind, ColorName, Document, RichText};
 use fdl_core::store::{DocKind, Entry, Store};
-use fdl_core::home::{TopFolderEntry, Home};
+use fdl_core::top_folders::{TopFolderEntry, TopFolders};
 use serde_json::{Value, json};
 
 use crate::blocks;
 use crate::fail::{R, fail};
 
 pub struct Session {
-    pub ws: Home,
+    pub tops: TopFolders,
     /// Every document and folder of every open top-level folder, each with its folder's key.
     pub(crate) entries: Vec<Entry>,
     /// The same, for `[[…]]` (`find_linked`).
@@ -37,7 +38,12 @@ pub struct Session {
     pub(crate) assets: Vec<(PathBuf, PathBuf)>,
     /// In `quiet run`: nothing outside the library (no `import`, no local pictures).
     pub sandbox: bool,
-    /// `--library DIR`: that folder on its own; paths start in it, not at 主页.
+    /// What the last commit did with each folder's Git history: recorded (the commit), or not (a hint).
+    pub history: Vec<Value>,
+    /// What each save wrote, by id: the agent's commit records these bytes, not the file read again
+    /// later (the app may have merged its own edit in meanwhile, which is the user's, not the agent's).
+    wrote: HashMap<String, Vec<u8>>,
+    /// `--library DIR`: that folder on its own; paths start in it, not with a top-level folder.
     pub(crate) alone: bool,
 }
 
@@ -47,7 +53,7 @@ pub(crate) struct Open {
     pub(crate) top: String,
     /// None: created in this session, written at commit.
     pub(crate) id: Option<String>,
-    /// From 主页: the top-level folder's name, then the path in it.
+    /// The top-level folder's name, then the path in it.
     pub(crate) path: String,
     pub(crate) title: String,
     pub(crate) kind: &'static str,
@@ -63,27 +69,52 @@ pub(crate) struct Open {
 
 pub(crate) enum Pending {
     /// A document, Markdown file or board opened in this run (`key`).
-    Create { key: String, folder: Option<String> },
+    Create { key: String, folder: Option<String>, child_of: Option<String> },
     CreateTable { top: String, title: String, folder: Option<String>, csv: String },
     Mkdir { top: String, name: String, folder: Option<String> },
     Rename { id: String, title: String },
-    Move { id: String, folder: Option<String> },
+    /// Into `folder` of top-level folder `top` (another one: the files go over), before
+    /// sibling `before` (None: last); `placed`: a place was asked for.
+    Move { id: String, top: String, folder: Option<String>, before: Option<String>, placed: bool },
     Trash { id: String },
+    /// 添加到「置顶」/ 从「置顶」移除: the index only, the file stays.
+    Pin { id: String, on: bool },
+    /// 创建副本: beside it, under `title`.
+    Duplicate { id: String, title: String },
     Untrash { top: String, id: String, title: String },
     Import { top: String, path: PathBuf, folder: Option<String> },
+    /// 导入最新的开始指南: this build's guides as a new folder at `top`'s top.
+    ImportGuides { top: String, chinese: bool },
     RestoreTable { id: String, version: String },
+    /// 彻底删除 from the 回收站 of `top`.
+    Purge { top: String, id: String, title: String },
+    /// Settings › 文档库 of top-level folder `top`.
+    Settings { top: String, trash_days: Option<u64>, history_limit: Option<u32> },
+    Version { id: String, what: VersionOp },
+    /// 清理未使用的资源 of `top`: these files out of its `.assets/`.
+    CleanAssets { top: String, names: Vec<String> },
+    /// What the index keeps of a document's look: 页宽, 阅读模式, 引用列表, 目录, 文档信息 row.
+    Props { id: String, width: Option<fdl_core::store::PageWidth>, reading: Option<bool>, refs: Option<bool>, outline: Option<bool>, info: Option<fdl_core::store::InfoRow> },
+    /// 转换为 Markdown (`markdown`) / 转换为 Quiet 文档.
+    Convert { id: String, markdown: bool },
 }
+
+/// What a `Pending::Version` does to a document's 版本历史.
+pub(crate) enum VersionOp { Save(Option<String>), Label(String, Option<String>), Delete(String), Copy(String, String) }
 
 pub(crate) fn date_ms(ms: u64) -> String { date(ms / 1000) }
 
 pub fn rev_of(bytes: &[u8]) -> String { sha1_smol::Sha1::from(bytes).digest().to_string()[..12].to_string() }
 
-fn date(secs: u64) -> String { let (y, m, d, h, mi) = fdl_core::time::civil(secs); format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}") }
+pub(crate) fn date(secs: u64) -> String { let (y, m, d, h, mi) = fdl_core::time::civil(secs); format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}") }
 
-fn kind_of(e: &Entry) -> &'static str {
+pub(crate) fn kind_of(e: &Entry) -> &'static str {
     if e.meta.folder.is_some() { return "folder"; }
     match e.meta.kind { DocKind::Doc if e.meta.markdown => "md", DocKind::Doc => "doc", DocKind::Board => "board", DocKind::Table => "table" }
 }
+
+/// `s` with Windows' backslashes as `/`, which library paths use; elsewhere as it is.
+fn slashes(s: &str) -> String { if cfg!(windows) { s.replace('\\', "/") } else { s.to_string() } }
 
 pub(crate) fn arg<'a>(a: &'a Value, k: &str) -> Option<&'a str> { a.get(k).and_then(Value::as_str) }
 pub(crate) fn need<'a>(a: &'a Value, k: &str) -> R<&'a str> { arg(a, k).ok_or_else(|| fail("bad_args", format!("missing `{k}`"))) }
@@ -116,16 +147,16 @@ fn folders_named<'a>(list: &'a [Entry], s: &str) -> Vec<&'a Entry> {
 
 /// A top-level folder's library as it is: one whose folder is gone is an error, never
 /// made anew, and copies a crash left stay for the app to restore and report.
-fn open_top(e: &TopFolderEntry) -> anyhow::Result<Store> {
+pub(crate) fn open_top(e: &TopFolderEntry) -> anyhow::Result<Store> {
     anyhow::ensure!(e.path.is_dir(), "the folder is not there");
-    anyhow::ensure!(!Store::flat_at(&e.path), "it still has the old layout: open it in Quiet.md once");
+    anyhow::ensure!(!Store::flat_at(&e.path), "it still has the old layout: open it in Quiet once");
     Store::open_for_tools_as(e.path.clone(), &e.key)
 }
 
 /// Top-level folder `key`'s library, made the one image and 数据表 paths resolve
 /// against (as the app does for the document in front).
-fn lib_in<'a>(ws: &'a mut Home, key: &str) -> R<&'a mut Store> {
-    let r = ws.folders.iter_mut().find(|r| r.key == key).ok_or_else(|| fail("no_folder", "that folder is no longer open"))?;
+fn lib_in<'a>(tops: &'a mut TopFolders, key: &str) -> R<&'a mut Store> {
+    let r = tops.folders.iter_mut().find(|r| r.key == key).ok_or_else(|| fail("no_folder", "that folder is no longer open"))?;
     let (path, store) = (&r.path, r.store.as_mut());
     let s = store.ok_or_else(|| fail("unavailable", format!("{} cannot be opened", path.display())))?;
     Store::set_active_dir(path);
@@ -134,40 +165,44 @@ fn lib_in<'a>(ws: &'a mut Home, key: &str) -> R<&'a mut Store> {
 
 impl Session {
     /// `library`: that folder alone; else the top-level folders the app has
-    /// open here (`QUIET_MD_HOME`: that folder alone). Paths start at 主页:
+    /// open here (`QUIET_MD_HOME`: that folder alone). Paths start with a top-level folder's name:
     /// the top-level folder's name first.
     pub fn open(library: Option<&str>) -> R<Session> {
-        let ws = match library {
+        let tops = match library {
             Some(dir) => {
                 let dir = PathBuf::from(dir);
-                if !Store::is_library(&dir) {
-                    return Err(fail("no_library", format!("{} is not a Quiet.md library", dir.display())).hint("pass a folder Quiet.md has open, or leave out --library to use every folder it has open"));
+                // A `.quiet` folder without its format file is a library Quiet
+                // began and never wrote into (an earlier version stopped at its
+                // first-launch pages): the app opens it, so does the CLI. A plain
+                // folder is no library, and the CLI never makes one of it.
+                if !Store::is_library(&dir) && !dir.join(fdl_core::store::INTERNAL).is_dir() {
+                    return Err(fail("no_library", format!("{} is not a Quiet library", dir.display())).hint("pass a folder Quiet has open, or leave out --library to use every folder it has open"));
                 }
                 if Store::flat_at(&dir) {
-                    return Err(fail("old_library", "this library still has the old layout").hint("open it in Quiet.md once to move it to real folders"));
+                    return Err(fail("old_library", "this library still has the old layout").hint("open it in Quiet once to move it to real folders"));
                 }
-                Home::open_with(vec![TopFolderEntry { key: "library".into(), path: dir, bookmark: None, added: 0 }], true, open_top)
+                TopFolders::open_with(vec![TopFolderEntry { key: "library".into(), path: dir, bookmark: None, added: 0 }], true, open_top)
             }
             // `fixed`: folders.json stays the app's to write.
-            None => Home::open_with(Home::entries().0, true, open_top),
+            None => TopFolders::open_with(TopFolders::entries().0, true, open_top),
         };
-        if ws.folders.is_empty() {
-            return Err(fail("no_library", "Quiet.md has no folders open on this computer")).map_err(|f| f.hint("add a folder in Quiet.md (the + beside the sidebar's folders), or pass --library DIR"));
+        if tops.folders.is_empty() {
+            return Err(fail("no_library", "Quiet has no folders open on this computer")).map_err(|f| f.hint("`quiet folders add PATH` adds the folder your notes are in (as 添加文件夹 in Quiet does), or pass --library DIR"));
         }
-        let mut s = Session { ws, entries: vec![], all: vec![], docs: vec![], tables: vec![], pending: vec![], assets: vec![], sandbox: false, alone: library.is_some() };
+        let mut s = Session { tops, entries: vec![], all: vec![], docs: vec![], tables: vec![], pending: vec![], assets: vec![], sandbox: false, alone: library.is_some(), history: vec![], wrote: HashMap::new() };
         s.refresh();
         Ok(s)
     }
 
-    /// A path from 主页 split at its first segment, when that names a
+    /// A path split at its first segment, when that names a
     /// top-level folder (its name, any case, or its key): (key, the rest).
     /// An absolute path on disk inside one is taken too. Two folders of
     /// that name: `ambiguous`, with how to tell them apart.
-    fn split_home(&self, spec: &str) -> R<Option<(String, String)>> {
+    fn split_top(&self, spec: &str) -> R<Option<(String, String)>> {
         let raw = spec.trim();
         // `--library DIR`: one folder, and paths start in it.
         if self.alone {
-            let Some(r) = self.ws.folders.first() else { return Ok(None) };
+            let Some(r) = self.tops.folders.first() else { return Ok(None) };
             let disk = PathBuf::from(raw);
             let rest = if disk.is_absolute() { disk.strip_prefix(&r.path).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default() } else { raw.trim_start_matches("./").trim_matches('/').to_string() };
             return Ok(Some((r.key.clone(), rest)));
@@ -176,7 +211,7 @@ impl Session {
         if disk.is_absolute() {
             let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
             let d = canon(&disk);
-            if let Some(r) = self.ws.folders.iter().find(|r| d.starts_with(canon(&r.path))) {
+            if let Some(r) = self.tops.folders.iter().find(|r| d.starts_with(canon(&r.path))) {
                 let rest = d.strip_prefix(canon(&r.path)).unwrap_or(Path::new("")).to_string_lossy().replace('\\', "/");
                 return self.usable(r).map(|k| Some((k, rest)));
             }
@@ -184,8 +219,8 @@ impl Session {
         let s = raw.trim_start_matches("./").trim_matches('/');
         let (first, rest) = s.split_once('/').unwrap_or((s, ""));
         if first.is_empty() { return Ok(None); }
-        let mut hits: Vec<&fdl_core::home::TopFolder> = self.ws.folders.iter().filter(|r| r.key == first).collect();
-        if hits.is_empty() { hits = self.ws.folders.iter().filter(|r| r.name().to_lowercase() == first.to_lowercase()).collect(); }
+        let mut hits: Vec<&fdl_core::top_folders::TopFolder> = self.tops.folders.iter().filter(|r| r.key == first).collect();
+        if hits.is_empty() { hits = self.tops.folders.iter().filter(|r| r.name().to_lowercase() == first.to_lowercase()).collect(); }
         match hits.as_slice() {
             [] => Ok(None),
             [r] => self.usable(r).map(|k| Some((k, rest.to_string()))),
@@ -195,74 +230,75 @@ impl Session {
     }
 
     /// `r`'s key, when it opens.
-    fn usable(&self, r: &fdl_core::home::TopFolder) -> R<String> {
+    fn usable(&self, r: &fdl_core::top_folders::TopFolder) -> R<String> {
         if let Some(e) = &r.error { return Err(fail("unavailable", format!("{} ({}) cannot be opened: {e}", r.name(), r.path.display())).hint("`quiet ls` shows every top-level folder and whether it opens")); }
         Ok(r.key.clone())
     }
 
-    /// Path `rel` in top-level folder `top`, as from 主页.
-    pub(crate) fn home_path(&self, top: &str, rel: &str) -> String {
+    /// Path `rel` in top-level folder `top`, its name first.
+    pub(crate) fn full_path(&self, top: &str, rel: &str) -> String {
         let rel = rel.trim_matches('/');
         if self.alone { return rel.to_string(); }
         let name = self.top_name(top);
         if rel.is_empty() { name } else { format!("{name}/{rel}") }
     }
 
-    /// Where folder `spec` (a path from 主页) is: `None` for 主页 itself,
+    /// Where folder `spec` (a path, its top-level folder first) is: `None` for none,
     /// else its top-level folder and the folder in it (`None`: its top).
     /// A path whose first segment names no top-level folder is looked up in
     /// all of them, as a path or a name.
     pub(crate) fn locate(&self, spec: Option<&str>) -> R<Option<(String, Option<String>)>> {
-        let s = spec.unwrap_or("").trim().trim_matches('/');
+        let spec = spec.map(slashes);
+        let s = spec.as_deref().unwrap_or("").trim().trim_matches('/');
         if s.is_empty() { return Ok(None); }
-        if let Some((k, rest)) = self.split_home(s)? {
+        if let Some((k, rest)) = self.split_top(s)? {
             if rest.is_empty() { return Ok(Some((k, None))); }
             return self.folder_in(&k, &rest).and_then(|f| f.map(|id| Some((k.clone(), Some(id)))).ok_or_else(|| fail("not_found", format!("no folder {s:?}"))));
         }
         let named = folders_named(&self.entries, s);
         match named.as_slice() {
             [e] => Ok(Some((e.top.clone(), Some(e.id.clone())))),
-            [] => Err(fail("not_found", format!("no folder {s:?}")).hint("paths start at 主页: `quiet ls` lists the top-level folders, `quiet ls -r --kind folder` every folder")),
+            [] => Err(fail("not_found", format!("no folder {s:?}")).hint("paths start with a top-level folder: `quiet ls` lists the top-level folders, `quiet ls -r --kind folder` every folder")),
             _ => Err(self.ambiguous("folders", s, &named)),
         }
     }
 
     pub(crate) fn refresh(&mut self) {
-        self.all = self.ws.list();
+        self.all = self.tops.list();
         self.entries = self.all.clone();
     }
 
     /// What the sidebar calls top-level folder `key`.
-    pub(crate) fn top_name(&self, key: &str) -> String { self.ws.folder(key).map(|r| r.name()).unwrap_or_default() }
+    pub(crate) fn top_name(&self, key: &str) -> String { self.tops.folder(key).map(|r| r.name()).unwrap_or_default() }
 
     /// Top-level folder `key` on disk.
-    pub(crate) fn top_dir(&self, key: &str) -> PathBuf { self.ws.folder(key).map(|r| r.path.clone()).unwrap_or_default() }
+    pub(crate) fn top_dir(&self, key: &str) -> PathBuf { self.tops.folder(key).map(|r| r.path.clone()).unwrap_or_default() }
 
     /// The top-level folder that document or folder `id` is in.
     pub(crate) fn top_of(&self, id: &str) -> R<String> {
         self.entry_by_id(id).map(|e| e.top.clone()).ok_or_else(|| fail("not_found", format!("no document or folder {id}")))
     }
 
-    pub(crate) fn lib(&mut self, key: &str) -> R<&mut Store> { lib_in(&mut self.ws, key) }
+    pub(crate) fn lib(&mut self, key: &str) -> R<&mut Store> { lib_in(&mut self.tops, key) }
 
     /// The library `id` is in.
     pub(crate) fn lib_of(&mut self, id: &str) -> R<&mut Store> { let k = self.top_of(id)?; self.lib(&k) }
 
-    /// Where something new goes: into folder `spec` (a path from 主页) when
+    /// Where something new goes: into folder `spec` (a path, its top-level folder first) when
     /// given, else the first top-level folder that opens, as in the app.
     pub(crate) fn landing(&self, spec: Option<&str>) -> R<(String, Option<String>)> {
         if let Some(t) = self.locate(spec)? { return Ok(t); }
-        let key = self.ws.first().map(|r| r.key.clone());
-        Ok((key.ok_or_else(|| fail("no_library", "none of Quiet.md's folders opens")).map_err(|f| f.hint("`quiet ls` says why; or pass --library DIR"))?, None))
+        let key = self.tops.first().map(|r| r.key.clone());
+        Ok((key.ok_or_else(|| fail("no_library", "none of Quiet's folders opens")).map_err(|f| f.hint("`quiet ls` says why; or pass --library DIR"))?, None))
     }
 
-    /// Entry `e`'s path from 主页.
-    pub(crate) fn label(&self, e: &Entry) -> String { self.home_path(&e.top, &e.meta.rel) }
+    /// Entry `e`'s path, its top-level folder first.
+    pub(crate) fn label(&self, e: &Entry) -> String { self.full_path(&e.top, &e.meta.rel) }
 
-    /// `ambiguous` for several entries matching `s`, each by its path from 主页.
+    /// `ambiguous` for several entries matching `s`, each by its path (its top-level folder first).
     fn ambiguous(&self, what: &str, s: &str, many: &[&Entry]) -> crate::fail::Fail {
         let list = many.iter().map(|e| self.label(e)).collect::<Vec<_>>().join(", ");
-        fail("ambiguous", format!("{} {what} match {s:?}: {list}", many.len())).hint("pass the path from 主页 (the top-level folder first), or the document's id")
+        fail("ambiguous", format!("{} {what} match {s:?}: {list}", many.len())).hint("pass the full path (the top-level folder first), or the document's id")
     }
 
     fn docs_list(&self) -> impl Iterator<Item = &Entry> + Clone { self.entries.iter().filter(|e| e.meta.folder.is_none() && !e.meta.local()) }
@@ -271,11 +307,13 @@ impl Session {
 
     /// A document by path (`工作/周报.xml`, with or without the extension) or title.
     pub(crate) fn find_entry(&self, spec: &str) -> R<String> {
+        // A path copied on Windows (复制相对路径 there writes backslashes).
+        let spec = &slashes(spec);
         let s = spec.trim().trim_start_matches("./").trim_start_matches('/');
         // An id finds its document in whichever top-level folder it is (W14).
         if let Some(e) = self.docs_list().find(|e| e.id == s) { return Ok(e.id.clone()); }
-        // A path from 主页: in that top-level folder.
-        if let Some((k, rest)) = self.split_home(spec)? {
+        // A full path: in that top-level folder.
+        if let Some((k, rest)) = self.split_top(spec)? {
             if rest.is_empty() { return Err(fail("not_a_document", format!("{s:?} is a top-level folder")).hint(format!("`quiet ls {s}` lists what is in it"))); }
             match match_docs(self.docs_list().filter(|e| e.top == k), &rest) {
                 Ok(Some(e)) => return Ok(e.id.clone()),
@@ -304,8 +342,8 @@ impl Session {
         let s = spec.trim().trim_start_matches("./").trim_start_matches('/');
         let docs = || self.all.iter().filter(|e| e.meta.folder.is_none() && !e.meta.local());
         if let Some(e) = docs().find(|e| e.id == s) { return Ok(e.id.clone()); }
-        // A path from 主页 names its top-level folder.
-        if let Ok(Some((k, rest))) = self.split_home(s) && !rest.is_empty() && let Ok(Some(e)) = match_docs(docs().filter(|e| e.top == k), &rest) { return Ok(e.id.clone()); }
+        // A full path names its top-level folder.
+        if let Ok(Some((k, rest))) = self.split_top(s) && !rest.is_empty() && let Ok(Some(e)) = match_docs(docs().filter(|e| e.top == k), &rest) { return Ok(e.id.clone()); }
         match match_docs(docs().filter(|e| e.top == top), s) {
             Ok(Some(e)) => return Ok(e.id.clone()),
             Err(many) => return Err(self.ambiguous("documents", s, &many)),
@@ -314,7 +352,7 @@ impl Session {
         // Each other top-level folder on its own: a match in more than one is ambiguous,
         // however closely each matches.
         let mut hits: Vec<&Entry> = vec![];
-        for r in self.ws.folders.iter().filter(|r| r.key != top) {
+        for r in self.tops.folders.iter().filter(|r| r.key != top) {
             match match_docs(docs().filter(|e| e.top == r.key), s) { Ok(Some(e)) => hits.push(e), Err(many) => hits.extend(many), Ok(None) => {} }
         }
         match hits.as_slice() {
@@ -347,14 +385,25 @@ impl Session {
         named.retain(|e| e.top == top);
         match named.len() {
             1 => Ok(Some(named[0].id.clone())),
-            0 => Err(fail("not_found", format!("no folder {:?}", self.home_path(top, s))).hint("`quiet ls -r --kind folder` lists folders; `quiet mkdir` makes one")),
+            0 => Err(fail("not_found", format!("no folder {:?}", self.full_path(top, s))).hint("`quiet ls -r --kind folder` lists folders; `quiet mkdir` makes one")),
             _ => Err(self.ambiguous("folders", s, &named)),
         }
+    }
+
+    /// The documents (DocxXML and Markdown) in a folder and its folders, the library's without one: their paths.
+    pub(crate) fn doc_paths_in(&self, folder: Option<&str>) -> R<Vec<String>> {
+        let at = self.locate(folder)?;
+        let (in_top, base) = match &at { Some((k, f)) => (Some(k.clone()), self.folder_rel(f.as_deref())), None => (None, String::new()) };
+        let under = |rel: &str| base.is_empty() || rel.starts_with(&format!("{base}/"));
+        Ok(self.entries.iter().filter(|e| !e.meta.local() && in_top.as_ref().is_none_or(|r| &e.top == r) && under(e.meta.rel.trim_end_matches('/')))
+            .filter(|e| matches!(kind_of(e), "doc" | "md")).map(|e| self.label(e)).collect())
     }
 
     pub(crate) fn folder_rel(&self, id: Option<&str>) -> String { id.and_then(|i| self.entry_by_id(i)).map(|e| e.meta.rel.trim_end_matches('/').to_string()).unwrap_or_default() }
 
     /// The open document a spec names (its session key, its path, its title), read in on first use.
+    pub(crate) fn doc_index(&mut self, spec: &str) -> R<usize> { self.doc(spec) }
+
     fn doc(&mut self, spec: &str) -> R<usize> {
         // A document made in this run is known by its path until commit.
         if let Some(i) = self.docs.iter().position(|d| d.key == spec || d.path == spec.trim_matches('/')) { return Ok(i); }
@@ -393,7 +442,7 @@ impl Session {
     }
 
     /// Run `f` on the document through the editing core, as one edit.
-    fn edit<T>(&mut self, i: usize, f: impl FnOnce(&mut Core) -> R<T>) -> R<T> {
+    pub(crate) fn edit<T>(&mut self, i: usize, f: impl FnOnce(&mut Core) -> R<T>) -> R<T> {
         self.editable(i)?;
         let mut core = Core::new(std::mem::take(&mut self.docs[i].doc));
         let r = f(&mut core);
@@ -450,7 +499,7 @@ impl Session {
     /// A command line's `DOC#REF`: the whole of it if a document is called
     /// that, else split at the `#` (from the right) after which the rest
     /// names a document; `ref_is_after`: insert's ref is where to insert.
-    fn split_doc(&self, a: &Value) -> R<Value> {
+    pub(crate) fn split_doc(&self, a: &Value) -> R<Value> {
         let mut a = a.clone();
         let spec = need(&a, "doc")?.to_string();
         let o = a.as_object_mut().unwrap();
@@ -474,7 +523,9 @@ impl Session {
         match op {
             "ls" => self.ls(a),
             "find" => self.find(a),
-            "open" => { let i = self.doc_arg(a)?; Ok(self.info(i)) }
+            "load" => { let i = self.doc_arg(a)?; Ok(self.info(i)) }
+            // `open` until 0.3: `quiet open` is now showing a document in the app.
+            "open" => { eprintln!("quiet: operation \"open\" is now \"load\" (open will stop working in a later version)"); self.call("load", a) }
             "outline" => self.outline(a),
             "read" => self.read(a),
             "blocks" => self.blocks(a),
@@ -485,32 +536,51 @@ impl Session {
             "set" => self.set(a),
             "create" => self.create(a),
             "mkdir" => self.mkdir(a),
-            "rename" => { let i = self.doc_arg(a)?; let id = self.saved_id(i)?; self.pending.push(Pending::Rename { id, title: need(a, "title")?.to_string() }); Ok(json!({ "path": self.docs[i].path, "rename": need(a, "title")? })) }
-            "mv" => {
-                let i = self.doc_arg(a)?;
-                let id = self.saved_id(i)?;
-                let top = self.docs[i].top.clone();
-                // Within its top-level folder: each is a library of its own (its 回收站, its versions).
-                let folder = match self.locate(arg(a, "folder"))? {
-                    None => return Err(fail("bad_args", "a document goes in a top-level folder, not on 主页 itself").hint(format!("move it to its top: `quiet mv … {}`", self.top_name(&top)))),
-                    Some((k, f)) if k == top => f,
-                    Some(_) => return Err(fail("cross_folder", format!("{} is in {}; that folder is in another top-level folder", self.docs[i].path, self.top_name(&top))).hint("moving between top-level folders is not supported yet: create the document there (`quiet read` then `quiet new --in`) and `quiet rm` this one")),
-                };
-                self.pending.push(Pending::Move { id, folder });
-                Ok(json!({ "path": self.docs[i].path, "to": arg(a, "folder").unwrap_or("/") }))
-            }
-            "trash" => { let i = self.doc_arg(a)?; let id = self.saved_id(i)?; self.pending.push(Pending::Trash { id }); Ok(json!({ "path": self.docs[i].path, "trash": true })) }
+            "rename" | "mv" | "trash" | "pin" | "unpin" | "duplicate" => self.entry_op(op, a),
             "links" => self.links(a),
+            "path" => self.disk_path(a),
             "table" => self.table(a),
             "check" => self.check(),
             "history" => self.history(a),
             "restore" => self.restore(a),
             "trash_list" => self.trash_list(),
+            "trash_purge" => self.trash_purge(a),
+            "settings" => self.settings(a),
+            "version_save" | "version_label" | "version_delete" | "version_copy" => self.version_op(op, a),
+            "assets" => { let l = self.unused_assets()?; Ok(json!({ "unused": l.iter().map(|(k, n, size)| json!({ "path": self.full_path(k, &format!("{}/{n}", fdl_core::store::ASSETS)), "name": n, "size": size })).collect::<Vec<_>>() })) }
+            "assets_clean" => self.assets_clean(a),
+            "info" => self.doc_info(a),
+            "props" => self.props(a),
+            "convert" => self.convert(a),
+            "export" => self.export(a),
+            "replace_text" => self.replace_text(a),
+            "comments" => self.comments_list(a),
+            "comment_add" => self.comment_add(a),
+            "comment_reply" | "comment_edit" | "comment_react" | "comment_solve" | "comment_reopen" | "comment_delete" => self.comment_act(op, a),
+            "tidy_spacing" => { let i = self.doc_arg(a)?; let n = self.edit(i, |core| Ok(core.space_document()))?; Ok(json!({ "path": self.docs[i].path, "spaces": n })) }
             "untrash" => self.untrash(a),
             "import" => self.import(a),
+            "guide_import" => self.guide_import(a),
             "table_add" => self.table_add(a),
             "table_update" => self.table_update(a),
             "table_delete" => self.table_delete(a),
+            "table_duplicate" => self.table_duplicate(a),
+            "board_act" => self.board_act(a),
+            "board_set" => self.board_set(a),
+            "table_move" => self.table_move(a),
+            "table_field_duplicate" => self.table_field_duplicate(a),
+            "table_field_add" => self.table_field_add(a),
+            "table_field_change" => self.table_field_change(a),
+            "table_field_delete" => self.table_field_delete(a),
+            "table_views" => self.table_views(a),
+            "table_view_add" => self.table_view_add(a),
+            "table_view_set" => self.table_view_set(a),
+            "table_view_rename" => self.table_view_rename(a),
+            "table_view_delete" => self.table_view_delete(a),
+            "table_new" => self.table_new(a),
+            "table_rename" => self.table_rename(a),
+            "table_remove" => self.table_remove(a),
+            "table_import" => self.table_import(a),
             "board" => self.board(a),
             "board_add" => self.board_add(a),
             "board_remove" => self.board_remove(a),
@@ -518,17 +588,43 @@ impl Session {
         }
     }
 
+    /// `quiet path`: where a document, folder or top-level folder is on disk, as Quiet's
+    /// 复制路径 copies it (#549): a document's own file (a folder with a 正文: that file),
+    /// a folder itself; and its path from its top-level folder (复制相对路径).
+    fn disk_path(&mut self, a: &Value) -> R<Value> {
+        let spec = need(a, "doc")?;
+        let (top, id) = match self.find_entry(spec) {
+            Ok(id) => (self.top_of(&id)?, Some(id)),
+            Err(e) => match self.locate(Some(spec)) { Ok(Some((k, f))) => (k, f), _ => return Err(e) },
+        };
+        let (label, rel) = match id.as_deref().and_then(|i| self.entry_by_id(i)) {
+            Some(e) => (self.label(e), e.meta.rel.trim_end_matches('/').to_string()),
+            None => (self.full_path(&top, ""), String::new()),
+        };
+        let file = match &id {
+            Some(id) => { let s = self.lib(&top)?; s.file_path(id).or_else(|| s.folder_dir(Some(id))) }
+            None => Some(self.top_dir(&top)),
+        }.ok_or_else(|| fail("not_found", spec.to_string()))?;
+        let file = file.display().to_string();
+        let mut v = json!({ "path": label, "file": if cfg!(windows) { file.replace('/', "\\") } else { file }, "relative": rel });
+        // `--relative`: the text output prints that one
+        if flag(a, "relative") { v["print"] = json!("relative"); }
+        Ok(v)
+    }
+
     pub(crate) fn saved_id(&self, i: usize) -> R<String> { self.docs[i].id.clone().ok_or_else(|| fail("not_yet", "this document is created when the script ends; move or rename it in the next run")) }
 
-    /// A folder's contents by their paths from 主页; no folder (or `/`):
-    /// the top-level folders on 主页, whether they open or not.
+    /// A folder's contents by their full paths; no folder (or `/`):
+    /// the top-level folders, whether they open or not.
     fn ls(&mut self, a: &Value) -> R<Value> {
         let (deep, kind) = (flag(a, "recursive"), arg(a, "kind"));
+        let sort = arg(a, "sort").unwrap_or("path");
+        if !matches!(sort, "path" | "place" | "modified" | "created" | "title") { return Err(fail("bad_args", format!("sort: {sort:?}; use path, place (the sidebar's order), modified, created or title"))); }
         let at = self.locate(arg(a, "folder"))?;
         let mut tops: Vec<Value> = vec![];
         if at.is_none() && !self.alone && kind.is_none_or(|k| k == "folder") {
-            let first = self.ws.first().map(|r| r.key.clone());
-            for r in self.ws.folders.iter_mut() {
+            let first = self.tops.first().map(|r| r.key.clone());
+            for r in self.tops.folders.iter_mut() {
                 let docs = r.store.as_mut().map(|s| s.list().iter().filter(|e| e.meta.folder.is_none() && !e.meta.local()).count());
                 let mut v = json!({ "path": r.name(), "kind": "folder", "top": true, "dir": r.path.display().to_string(), "key": r.key, "available": r.store.is_some() });
                 match (docs, &r.error) {
@@ -545,16 +641,27 @@ impl Session {
             .filter(|e| { let rel = e.meta.rel.trim_end_matches('/'); let rest = if base.is_empty() { Some(rel) } else { rel.strip_prefix(&format!("{base}/")) }; rest.is_some_and(|r| !r.is_empty() && (deep || !r.contains('/'))) })
             .filter(|e| kind.is_none_or(|k| k == kind_of(e))).collect();
         // One top-level folder after another, in the sidebar's order.
-        let order = |e: &Entry| self.ws.folders.iter().position(|r| r.key == e.top).unwrap_or(0);
-        out.sort_by(|a, b| (order(a), a.meta.folder.is_none(), &a.meta.rel).cmp(&(order(b), b.meta.folder.is_none(), &b.meta.rel)));
+        let order = |e: &Entry| self.tops.folders.iter().position(|r| r.key == e.top).unwrap_or(0);
+        match sort {
+            // As the sidebar lists them: each folder's children by `Meta::place`, a folder's before what follows it.
+            "place" => {
+                let by_id: std::collections::HashMap<&str, &Entry> = self.entries.iter().map(|e| (e.id.as_str(), e)).collect();
+                let key = |e: &Entry| { let mut chain = vec![]; let mut at = Some(e); while let Some(x) = at { chain.push((x.meta.place(), x.id.clone())); at = x.meta.parent.as_deref().and_then(|p| by_id.get(p).copied()); } chain.reverse(); chain };
+                out.sort_by_cached_key(|e| (order(e), key(e)));
+            }
+            "modified" => out.sort_by(|a, b| b.meta.modified.cmp(&a.meta.modified).then_with(|| a.meta.rel.cmp(&b.meta.rel))),
+            "created" => out.sort_by(|a, b| b.meta.created.cmp(&a.meta.created).then_with(|| a.meta.rel.cmp(&b.meta.rel))),
+            "title" => out.sort_by(|a, b| fdl_core::natural::cmp(&a.title, &b.title).then_with(|| a.meta.rel.cmp(&b.meta.rel))),
+            _ => out.sort_by(|a, b| (order(a), a.meta.folder.is_none(), &a.meta.rel).cmp(&(order(b), b.meta.folder.is_none(), &b.meta.rel))),
+        }
         let mut list = tops;
         list.extend(out.iter().map(|e| {
-            let mut v = json!({ "path": self.label(e), "id": e.id, "title": e.title, "kind": kind_of(e), "modified": date(e.meta.modified) });
-            if e.meta.starred > 0 { v["starred"] = json!(true); }
+            let mut v = json!({ "path": self.label(e), "id": e.id, "title": e.title, "kind": kind_of(e), "modified": date(e.meta.modified), "created": date(e.meta.created) });
             if e.meta.pinned { v["pinned"] = json!(true); }
+            if let Some(i) = &e.icon { v["icon"] = json!(i); }
             v
         }));
-        if deep && at.is_none() { list.sort_by(|a, b| s_of(a, "path").cmp(s_of(b, "path"))); }
+        if deep && at.is_none() && sort == "path" { list.sort_by(|a, b| s_of(a, "path").cmp(s_of(b, "path"))); }
         Ok(json!(list))
     }
 
@@ -612,8 +719,9 @@ impl Session {
         let all = blocks::items(doc);
         let heads: Vec<Value> = all.iter().filter_map(|it| {
             let level = blocks::heading_level(it.block)?;
+            let seq_auto = matches!(it.block.kind, BlockKind::Heading { seq_auto: true, .. });
             let chars: usize = blocks::section(doc, it.block.id).iter().filter_map(|id| blocks::find(doc, *id)).map(sub_chars).sum();
-            Some(json!({ "ref": blocks::pin(it), "level": level, "text": blocks::text_of(it.block), "chars": chars }))
+            Some(json!({ "ref": blocks::pin(it), "level": level, "seq_auto": seq_auto, "text": blocks::text_of(it.block), "chars": chars }))
         }).collect();
         let mut v = self.info(i);
         v["chars"] = json!(doc.blocks.iter().map(sub_chars).sum::<usize>());
@@ -759,6 +867,16 @@ impl Session {
         Ok(json!({ "path": self.docs[i].path, "moved": self.refs(i, &ids) }))
     }
 
+    /// 查找和替换 › 全部替换: every hit in the title and text lines, one step.
+    fn replace_text(&mut self, a: &Value) -> R<Value> {
+        let i = self.doc_arg(a)?;
+        let (q, with, regex) = (need(a, "find")?.to_string(), arg(a, "with").unwrap_or("").to_string(), flag(a, "regex"));
+        if q.is_empty() { return Err(fail("bad_args", "nothing to find")); }
+        if self.docs[i].kind == "board" || self.docs[i].kind == "table" { return Err(fail("bad_kind", format!("{} is a {}: replace text in a document", self.docs[i].path, self.docs[i].kind))); }
+        let n = self.edit(i, |core| fdl_core::find::replace_all(core, &q, &with, regex).map_err(|e| fail("bad_args", format!("{q:?} is no regular expression: {e}"))))?;
+        Ok(json!({ "path": self.docs[i].path, "replaced": n }))
+    }
+
     fn set(&mut self, a: &Value) -> R<Value> {
         let i = self.doc_arg(a)?;
         let id = blocks::resolve(&self.docs[i].doc, need(a, "at")?)?;
@@ -767,13 +885,53 @@ impl Session {
             None => None,
         };
         let done = a.get("done").and_then(Value::as_bool);
-        let kind = match arg(a, "kind") { Some(k) => Some(blocks::parse_kind(k).ok_or_else(|| fail("bad_args", format!("kind {k:?}: use text, h1…h6, bullet, ordered, todo, quote, code")))?), None => None };
-        if text.is_none() && done.is_none() && kind.is_none() { return Err(fail("bad_args", "set needs text, done or kind")); }
+        let seq_auto = match a.get("seq_auto") {
+            None => None,
+            Some(Value::Bool(on)) => Some(*on),
+            Some(v) => return Err(fail("bad_args", format!("seq_auto takes true or false, not {v}"))),
+        };
+        let kind = match arg(a, "kind") { Some(k) => Some(blocks::parse_kind(k).ok_or_else(|| fail("bad_args", format!("kind {k:?}: use text, h1…h9, bullet, ordered, todo, quote, code")))?), None => None };
+        // 块菜单's 对齐 and 颜色: the block's fill, its text's color and highlight.
+        let align = match arg(a, "align") { None => None, Some("left") => Some(Align::Left), Some("center" | "centre") => Some(Align::Center), Some("right") => Some(Align::Right), Some(x) => return Err(fail("bad_args", format!("align {x:?}: left, center or right"))) };
+        let color = |k: &str, from: &[Option<&str>]| -> R<Option<Option<ColorName>>> {
+            match arg(a, k) {
+                None => Ok(None),
+                Some("none" | "default" | "") => Ok(Some(None)),
+                Some(c) if from.contains(&Some(c)) => Ok(Some(Some(ColorName(c.to_string())))),
+                Some(c) => Err(fail("bad_args", format!("{k} {c:?}: one of none, {}", from.iter().flatten().copied().collect::<Vec<_>>().join(", ")))),
+            }
+        };
+        let fonts: Vec<Option<&str>> = fdl_core::palette::FONT_COLORS.iter().map(|(n, _)| *n).collect();
+        let (bg, fg, mark) = (color("bg", &fdl_core::palette::CELL_BG_COLORS)?, color("color", &fonts)?, color("highlight", &fdl_core::palette::BG_COLORS)?);
+        let looks = align.is_some() || bg.is_some() || fg.is_some() || mark.is_some();
+        if looks && self.docs[i].kind == "md" { return Err(fail("bad_kind", "a Markdown file keeps no colors or alignment").hint("convert it first: quiet convert DOC --to doc")); }
+        if text.is_none() && done.is_none() && kind.is_none() && seq_auto.is_none() && !looks { return Err(fail("bad_args", "set needs text, done, kind, seq_auto, align, bg, color or highlight")); }
+        if seq_auto.is_some() && self.docs[i].kind == "md" {
+            return Err(fail("bad_kind", format!("{} is a Markdown page, which cannot keep heading auto-numbering", self.docs[i].path)).hint("auto-numbering is stored in DocxXML documents only"));
+        }
         self.edit(i, |core| {
+            if let Some(al) = align { core.set_align(&[id], al); }
+            if let Some(c) = &bg {
+                if !core.block(id).unwrap().kind.takes_bg() { return Err(fail("bad_kind", format!("a {} block takes no fill", blocks::kind_name(&core.block(id).unwrap().kind)))); }
+                core.set_block_bg(&[id], c.clone());
+            }
+            if fg.is_some() || mark.is_some() {
+                let (fg, mark) = (&fg, &mark);
+                core.apply_marks_to_blocks(&[id], move |m| {
+                    if let Some(c) = fg { m.text_color = c.clone(); }
+                    if let Some(c) = mark { m.bg_color = c.clone(); }
+                });
+            }
             if let Some(k) = kind {
                 let b = core.block(id).unwrap();
                 if !b.kind.has_text() { return Err(fail("bad_kind", format!("a {} block cannot be turned into another kind", blocks::kind_name(&b.kind)))); }
                 core.turn_into(&[id], k);
+            }
+            if let Some(want) = seq_auto {
+                match &mut core.block_mut(id).unwrap().kind {
+                    BlockKind::Heading { seq_auto, .. } => *seq_auto = want,
+                    k => return Err(fail("bad_kind", format!("only headings have auto-numbering; this is a {}", blocks::kind_name(k))).hint("turn it into one first: --kind h1…h9")),
+                }
             }
             if let Some((raw, linked)) = &text {
                 let b = core.block_mut(id).unwrap();
@@ -801,13 +959,21 @@ impl Session {
             Some(k) => return Err(fail("bad_args", format!("kind {k:?}: a new file is a doc, md, board or table"))),
         };
         // A folder made earlier in this run exists only by its path until commit.
-        let made = self.pending.iter().find_map(|p| match p { Pending::Mkdir { top, name, folder: f } if folder.as_deref().map(|s| s.trim_matches('/')) == Some(&self.home_path(top, &join(&self.folder_rel(f.as_deref()), name))) => Some((top.clone(), join(&self.folder_rel(f.as_deref()), name))), _ => None });
-        let (top, base) = match made {
-            Some((top, rel)) => (top, rel),
-            None => { let (top, f) = self.landing(folder.as_deref())?; let base = self.folder_rel(f.as_deref()); (top, base) }
+        let made = self.pending.iter().find_map(|p| match p { Pending::Mkdir { top, name, folder: f } if folder.as_deref().map(|s| s.trim_matches('/')) == Some(&self.full_path(top, &join(&self.folder_rel(f.as_deref()), name))) => Some((top.clone(), join(&self.folder_rel(f.as_deref()), name))), _ => None });
+        // 新建子文档: under a document (or a folder with a 正文); it lands in that folder, made at commit.
+        let child_of = match arg(a, "child_of") {
+            Some(_) if folder.is_some() => return Err(fail("usage", "--child-of and --in both say where; pass one")),
+            Some(_) if kind != "doc" => return Err(fail("bad_args", "a child page is a Quiet document (not --kind md, board or table)")),
+            Some(p) => Some(self.child_parent(p)?),
+            None => None,
+        };
+        let (top, base) = match (made, &child_of) {
+            (_, Some((top, id))) => { let e = self.entry_by_id(id); let rel = e.map(|e| if e.meta.folder.is_some() { e.meta.rel.trim_end_matches('/').to_string() } else { e.meta.rel.rsplit_once('.').map_or(e.meta.rel.clone(), |(s, _)| s.to_string()) }).unwrap_or_default(); (top.clone(), rel) }
+            (Some((top, rel)), None) => (top, rel),
+            (None, None) => { let (top, f) = self.landing(folder.as_deref())?; let base = self.folder_rel(f.as_deref()); (top, base) }
         };
         let ext = match kind { "md" => "md", "board" => "excalidraw", "table" => "sqlite", _ => "xml" };
-        let path = self.home_path(&top, &join(&base, &format!("{}.{ext}", fdl_core::store::file_name_for(&title))));
+        let path = self.full_path(&top, &join(&base, &format!("{}.{ext}", fdl_core::store::file_name_for(&title))));
         let folder = Some(base).filter(|b| !b.is_empty());
         if kind == "table" {
             // Columns from a CSV (its first row names them), or just their names.
@@ -815,7 +981,7 @@ impl Session {
                 (Some(c), _) => c.to_string(),
                 (None, Some(Value::Array(l))) => l.iter().filter_map(Value::as_str).map(|f| if f.contains([',', '"']) { format!("{:?}", f) } else { f.to_string() }).collect::<Vec<_>>().join(",") + "\n",
                 (None, Some(Value::String(f))) => format!("{f}\n"),
-                _ => return Err(fail("bad_args", "a new 数据表 needs its columns: csv (with a header row) or fields")),
+                _ => return Err(fail("bad_args", "a new 数据库 needs its columns: csv (with a header row) or fields")),
             };
             self.pending.push(Pending::CreateTable { top, title, folder, csv });
             return Ok(json!({ "path": path, "kind": "table", "new": true }));
@@ -827,14 +993,14 @@ impl Session {
         };
         let key = format!("d{}", self.docs.len() + 1);
         self.docs.push(Open { key: key.clone(), top, id: None, path, title, kind, orig: Document::default(), doc, disk: vec![], rev: String::new(), dirty: true, keep_version: false });
-        self.pending.push(Pending::Create { key, folder });
+        self.pending.push(Pending::Create { key, folder, child_of: child_of.map(|(_, id)| id) });
         Ok(self.info(self.docs.len() - 1))
     }
 
     fn mkdir(&mut self, a: &Value) -> R<Value> {
         let name = need(a, "name")?.trim().to_string();
         let (top, f) = self.landing(arg(a, "folder"))?;
-        let path = self.home_path(&top, &join(&self.folder_rel(f.as_deref()), &fdl_core::store::file_name_for(&name)));
+        let path = self.full_path(&top, &join(&self.folder_rel(f.as_deref()), &fdl_core::store::file_name_for(&name)));
         self.pending.push(Pending::Mkdir { top, name, folder: f });
         Ok(json!({ "path": path, "mkdir": true }))
     }
@@ -860,6 +1026,29 @@ impl Session {
         Ok(json!({ "path": self.docs[i].path, "out": out, "back": back }))
     }
 
+    /// Every top-level folder's pictures and files no document uses: (its key, the file's name, its size).
+    pub(crate) fn unused_assets(&mut self) -> R<Vec<(String, String, u64)>> {
+        let mut out = vec![];
+        for (top, live) in self.live_assets()? {
+            let list = Store::unused_assets_at(self.top_dir(&top), live, vec![]).map_err(|e| fail("io", format!("{}: {e:#}", self.top_name(&top))))?;
+            out.extend(list.into_iter().map(|(n, size)| (top.clone(), n, size)));
+        }
+        Ok(out)
+    }
+
+    /// What each top-level folder's documents use of its assets.
+    fn live_assets(&mut self) -> R<Vec<(String, Vec<String>)>> {
+        let mut live: Vec<(String, Vec<String>)> = self.tops.folders.iter().filter(|r| r.store.is_some()).map(|r| (r.key.clone(), vec![])).collect();
+        let ids: Vec<(String, String)> = self.docs_list().map(|e| (e.id.clone(), e.top.clone())).collect();
+        for (id, top) in ids {
+            let Ok(doc) = self.lib(&top)?.load(&id) else { continue };
+            let Some((_, l)) = live.iter_mut().find(|(k, _)| *k == top) else { continue };
+            l.extend(doc.asset_sources());
+            doc.for_each_block(|b| if let BlockKind::DataTable(t) = &b.kind { l.push(t.src.clone()) });
+        }
+        Ok(live)
+    }
+
     /// Whole-library health: files that do not parse, broken @mentions, empty pages, unused assets.
     fn check(&mut self) -> R<Value> {
         let mut issues = vec![];
@@ -879,9 +1068,9 @@ impl Session {
             }
         }
         // Each top-level folder's assets against its own documents.
-        let tops: Vec<String> = self.ws.folders.iter().filter(|r| r.store.is_some()).map(|r| r.key.clone()).collect();
+        let tops: Vec<String> = self.tops.folders.iter().filter(|r| r.store.is_some()).map(|r| r.key.clone()).collect();
         for top in tops {
-            let assets = self.home_path(&top, fdl_core::store::ASSETS);
+            let assets = self.full_path(&top, fdl_core::store::ASSETS);
             match Store::unused_assets_at(self.top_dir(&top), live.remove(&top).unwrap_or_default(), vec![]) {
                 Ok(list) => for (name, size) in list { issues.push(json!({ "path": format!("{assets}/{name}"), "code": "unused_asset", "message": format!("not used by any document ({size} bytes)") })); },
                 Err(e) => issues.push(json!({ "path": assets, "code": "assets_unchecked", "message": format!("{e:#}") })),
@@ -894,10 +1083,108 @@ impl Session {
 
     /// Write what changed: documents first, then creations, folders, renames,
     /// moves and trashing in the order asked. `dry`: only say what would happen.
+    /// Write everything held, then record it in Git (docs/design/agent-safety-net.md),
+    /// in each folder this run writes to that keeps a history: the files about to
+    /// be written first, as they are now, if they changed outside the history
+    /// (the user's, 「你」); then this run's files as one commit by the agent.
+    /// Only the files written are read (`commit_paths`); a folder no history was
+    /// asked for gets nothing, not even a `.git`.
     pub fn commit(&mut self, dry: bool) -> R<Value> {
+        if dry { return self.write_all(true) }
+        let (ids, full) = self.touched();
+        let tops: std::collections::BTreeSet<String> = ids.iter().map(|(t, _)| t.clone()).collect();
+        let author = fdl_core::git_history::author_of(&fdl_core::provenance::actor());
+        let before = self.paths_of(&ids);
+        // The documents written, by their key in this run: one made now has its id only after.
+        let keys: Vec<String> = self.docs.iter().filter(|d| d.dirty).map(|d| d.key.clone()).collect();
+        let mut histories = vec![];
+        let mut asked = vec![];
+        for r in self.tops.folders.iter().filter(|r| r.store.is_some() && tops.contains(&r.key)) {
+            let id = r.store.as_ref().map(|s| s.library_id()).unwrap_or_default();
+            if id.is_empty() { continue }
+            match fdl_core::git_history::decide(&r.path, &id, false) {
+                Ok(fdl_core::git_history::Decision::Record(h)) => {
+                    let mine: Vec<String> = before.iter().filter(|(t, _)| *t == r.key).map(|(_, p)| p.clone()).collect();
+                    let _ = if full { h.commit("你", &fdl_core::git_history::outside_message()) } else { h.commit_paths("你", &fdl_core::git_history::outside_message(), &mine) };
+                    histories.push((r.key.clone(), h));
+                }
+                Ok(fdl_core::git_history::Decision::Ask) => { let _ = fdl_core::git_history::Choices::agent_wrote(&id, &author); asked.push(r.key.clone()) }
+                Ok(fdl_core::git_history::Decision::Skip) => {}
+                Err(e) => eprintln!("warning: Git history of {}: {e:#}", r.path.display()),
+            }
+        }
+        let report = self.write_all(false)?;
+        let Value::Array(list) = report else { return Ok(report) };
+        if histories.is_empty() && asked.is_empty() { return Ok(Value::Array(list)) }
+        self.refresh();
+        let ids_after: Vec<(String, String)> = self.docs.iter().filter(|d| keys.contains(&d.key)).filter_map(|d| d.id.clone().map(|id| (d.top.clone(), id))).collect();
+        let mut paths = before.clone();
+        paths.extend(self.paths_of(&ids.iter().chain(ids_after.iter()).cloned().collect::<Vec<_>>()));
+        paths.sort();
+        paths.dedup();
+        let wrote: Vec<((String, String), Vec<u8>)> = std::mem::take(&mut self.wrote).into_iter()
+            .filter_map(|(id, bytes)| self.paths_of(&[(String::new(), id)]).pop().map(|p| (p, bytes))).collect();
+        // each folder's commit names its own files, as they are in that folder
+        for (key, h) in &histories {
+            let mine: Vec<String> = paths.iter().filter(|(t, _)| t == key).map(|(_, p)| p.clone()).collect();
+            let message = fdl_core::git_history::edit_message(&mine);
+            let written: std::collections::BTreeMap<String, Vec<u8>> = wrote.iter().filter(|((t, _), _)| t == key).map(|((_, p), b)| (p.clone(), b.clone())).collect();
+            let done = if full { h.commit(&author, &message) } else { h.commit_written(&author, &message, &mine, &written) };
+            match done {
+                Ok(Some(c)) => self.history.push(json!({ "folder": self.top_name(key), "commit": c, "undo": format!("quiet revert {}", &c[..8]) })),
+                Ok(None) => {}
+                Err(e) => eprintln!("warning: Git history (recorded with the next change): {e:#}"),
+            }
+        }
+        for key in asked {
+            self.history.push(json!({ "folder": self.top_name(&key), "commit": null, "hint": "not recorded: this folder keeps no Git history yet (`quiet git on`, or Quiet's prompt, records and undoes agents' changes)" }));
+        }
+        Ok(Value::Array(list))
+    }
+
+    /// What this run is about to write, by (top-level folder, id); `true` when it
+    /// also writes files no id names (an import, a duplicate, a new 数据库, cleaned
+    /// assets), which takes a look at the whole folder.
+    fn touched(&self) -> (Vec<(String, String)>, bool) {
+        let mut out: Vec<(String, String)> = vec![];
+        let mut full = false;
+        let top_of = |id: &str| self.entry_by_id(id).map(|e| e.top.to_string());
+        for d in self.docs.iter().filter(|d| d.dirty) {
+            if let Some(id) = &d.id { out.push((d.top.clone(), id.clone())); } else { out.push((d.top.clone(), String::new())); }
+        }
+        for p in &self.pending {
+            match p {
+                Pending::Create { key, .. } => if let Some(d) = self.docs.iter().find(|d| &d.key == key) { out.push((d.top.clone(), d.id.clone().unwrap_or_default())); },
+                Pending::Rename { id, .. } | Pending::Trash { id } | Pending::Convert { id, .. } | Pending::RestoreTable { id, .. } | Pending::Version { id, .. } =>
+                    if let Some(t) = top_of(id) { out.push((t, id.clone())); },
+                Pending::Move { id, top, .. } => { if let Some(t) = top_of(id) { out.push((t, id.clone())); } out.push((top.clone(), id.clone())); }
+                Pending::Untrash { top, id, .. } => out.push((top.clone(), id.clone())),
+                Pending::CreateTable { top, .. } | Pending::Import { top, .. } | Pending::ImportGuides { top, .. } | Pending::CleanAssets { top, .. } => { out.push((top.clone(), String::new())); full = true; }
+                Pending::Duplicate { id, .. } => if let Some(t) = top_of(id) { out.push((t, id.clone())); full = true; },
+                Pending::Mkdir { .. } | Pending::Pin { .. } | Pending::Purge { .. } | Pending::Settings { .. } | Pending::Props { .. } => {}
+            }
+        }
+        // A document made in this run has no id until it is written: `commit` asks again after.
+        (out, full)
+    }
+
+    /// The paths (inside their top-level folder) of `ids` as they are now.
+    fn paths_of(&self, ids: &[(String, String)]) -> Vec<(String, String)> {
+        ids.iter().filter(|(_, id)| !id.is_empty()).filter_map(|(_, id)| self.entry_by_id(id).map(|e| (e.top.to_string(), e.meta.rel.trim_end_matches('/').to_string()))).collect()
+    }
+
+    /// The top-level folder a document is in and its path inside it.
+    pub(crate) fn top_and_rel(&self, spec: &str) -> R<(String, String)> {
+        let id = self.find_entry(spec)?;
+        let e = self.entry_by_id(&id).ok_or_else(|| fail("not_found", spec.to_string()))?;
+        Ok((e.top.to_string(), e.meta.rel.clone()))
+    }
+
+
+    fn write_all(&mut self, dry: bool) -> R<Value> {
         let mut report = vec![];
         for d in self.docs.iter().filter(|d| d.dirty && d.id.is_some()) {
-            let file = lib_in(&mut self.ws, &d.top)?.file_path(d.id.as_deref().unwrap()).ok_or_else(|| fail("conflict", format!("{} is gone", d.path)))?;
+            let file = lib_in(&mut self.tops, &d.top)?.file_path(d.id.as_deref().unwrap()).ok_or_else(|| fail("conflict", format!("{} is gone", d.path)))?;
             if std::fs::read(&file).ok().as_deref() != Some(&d.disk[..]) {
                 return Err(fail("conflict", format!("{} changed on disk while this ran; nothing was written", d.path)).hint("read it again and redo the edit"));
             }
@@ -920,10 +1207,12 @@ impl Session {
         for i in 0..self.docs.len() {
             if !(self.docs[i].dirty && self.docs[i].id.is_some()) { continue; }
             let id = self.docs[i].id.clone().unwrap();
-            let store = lib_in(&mut self.ws, &self.docs[i].top)?;
+            let store = lib_in(&mut self.tops, &self.docs[i].top)?;
             if self.docs[i].keep_version { let _ = store.save_version_now(&id); }
-            store.save(&id, &self.docs[i].doc).map_err(|e| fail("io", format!("{}: {e:#}", self.docs[i].path)))?;
+            // changed since it was read (the app saved meanwhile): the two are merged, neither written over
+            store.save_editor(&id, &self.docs[i].doc).map_err(|e| fail("io", format!("{}: {e:#}", self.docs[i].path)))?;
             let disk = store.file_path(&id).and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
+            self.wrote.insert(id.clone(), disk.clone());
             let d = &mut self.docs[i];
             let before = std::mem::replace(&mut d.rev, rev_of(&disk));
             (d.disk, d.dirty, d.orig) = (disk, false, d.doc.clone());
@@ -932,15 +1221,16 @@ impl Session {
         report.extend(self.save_tables()?);
         for p in std::mem::take(&mut self.pending) {
             match p {
-                Pending::Create { key, folder } => {
+                Pending::Create { key, folder, child_of } => {
                     let i = self.docs.iter().position(|d| d.key == key).unwrap();
                     let top = self.docs[i].top.clone();
-                    let parent = self.folder_in(&top, folder.as_deref().unwrap_or(""))?;
+                    let parent = if child_of.is_some() { None } else { self.folder_in(&top, folder.as_deref().unwrap_or(""))? };
                     let d = &self.docs[i];
-                    let store = lib_in(&mut self.ws, &top)?;
-                    let id = match d.kind {
-                        "md" => store.create_markdown_in(&d.doc, "", parent.as_deref()),
-                        "board" => store.create_board_in(&d.title, fdl_core::whiteboard::board_of(&d.doc).unwrap_or(&Default::default()), parent.as_deref()),
+                    let store = lib_in(&mut self.tops, &top)?;
+                    let id = match (d.kind, &child_of) {
+                        (_, Some(p)) => store.create_child(p, &d.doc),
+                        ("md", _) => store.create_markdown_in(&d.doc, "", parent.as_deref()),
+                        ("board", _) => store.create_board_in(&d.title, fdl_core::whiteboard::board_of(&d.doc).unwrap_or(&Default::default()), parent.as_deref()),
                         _ => store.create_from_in(&d.doc, parent.as_deref()),
                     }.map_err(|e| fail("io", format!("{e:#}")))?;
                     let disk = store.file_path(&id).and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
@@ -964,25 +1254,48 @@ impl Session {
                 Pending::Mkdir { top, name, folder } => {
                     let id = self.lib(&top)?.create_folder(&name, folder.as_deref())?;
                     self.refresh();
-                    report.push(json!({ "path": self.home_path(&top, &self.folder_rel(Some(&id))), "action": "folder created" }));
+                    report.push(json!({ "path": self.full_path(&top, &self.folder_rel(Some(&id))), "action": "folder created" }));
                 }
                 Pending::Rename { id, title } => {
-                    let from = self.entry_by_id(&id).map(|e| e.meta.rel.clone()).unwrap_or_default();
-                    let m = self.lib_of(&id)?.rename(&id, &title)?;
+                    let from = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
+                    self.lib_of(&id)?.rename(&id, &title)?;
                     self.refresh();
-                    report.push(json!({ "path": m.rel, "action": "renamed", "from": from }));
+                    let path = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
+                    report.push(json!({ "path": path, "action": "renamed", "from": from }));
                 }
-                Pending::Move { id, folder } => {
-                    let from = self.entry_by_id(&id).map(|e| e.meta.rel.clone()).unwrap_or_default();
-                    let m = self.lib_of(&id)?.set_parent(&id, folder.as_deref())?;
+                Pending::Move { id, top, folder, before, placed } => {
+                    let from = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
+                    let src = self.top_of(&id)?;
+                    if src == top { self.lib(&top)?.move_in_tree(&id, folder.as_deref(), before.as_deref())?; } else {
+                        let (a, b) = self.tops.pair(&src, &top).ok_or_else(|| fail("unavailable", "one of the two top-level folders cannot be opened"))?;
+                        a.move_across(b, &id, folder.as_deref(), fdl_core::store::Place::Before(before))?;
+                        self.tops.forget_owners();
+                    }
                     self.refresh();
-                    report.push(json!({ "path": m.rel, "action": "moved", "from": from }));
+                    let path = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
+                    let mut r = json!({ "path": path, "action": if src != top { "moved across" } else if placed && path == from { "placed" } else { "moved" } });
+                    if path != from { r["from"] = json!(from); }
+                    report.push(r);
                 }
                 Pending::Trash { id } => {
-                    let from = self.entry_by_id(&id).map(|e| e.meta.rel.clone()).unwrap_or_default();
+                    let from = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
                     self.lib_of(&id)?.delete(&id, None)?;
                     self.refresh();
                     report.push(json!({ "path": from, "action": "moved to trash" }));
+                }
+                Pending::Pin { id, on } => {
+                    let path = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
+                    // on top of 置顶, as the app pins (`fdl_core::pins`)
+                    let pin = on.then(|| Some(fdl_core::pins::top_key(&fdl_core::pins::sorted(&self.entries))));
+                    self.lib_of(&id)?.set_pin(&id, pin).map_err(|e| fail("io", format!("{e:#}")))?;
+                    self.refresh();
+                    report.push(json!({ "path": path, "action": if on { "pinned" } else { "unpinned" } }));
+                }
+                Pending::Duplicate { id, title } => {
+                    let from = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
+                    let made = self.lib_of(&id)?.duplicate(&id, &title).map_err(|e| fail("io", format!("{e:#}")))?;
+                    self.refresh();
+                    report.push(json!({ "path": self.entry_by_id(&made).map(|e| self.label(e)).unwrap_or(title), "action": "duplicated", "source": from }));
                 }
                 Pending::Untrash { top, id, title } => {
                     self.lib(&top)?.restore(&id).map_err(|e| fail("not_found", format!("{title}: {e:#}")))?;
@@ -993,10 +1306,83 @@ impl Session {
                 Pending::Import { top, path, folder } => {
                     let parent = self.folder_in(&top, folder.as_deref().unwrap_or(""))?;
                     let dir = self.top_dir(&top);
-                    let id = crate::library::import_file(self.lib(&top)?, &dir, &path, parent.as_deref())?;
+                    let (id, more) = crate::library::import_any(self.lib(&top)?, &dir, &path, parent.as_deref())?;
                     self.refresh();
-                    let rel = self.entry_by_id(&id).map(|e| e.meta.rel.clone()).unwrap_or_default();
-                    report.push(json!({ "path": self.home_path(&top, &rel), "action": "imported", "source": path.display().to_string() }));
+                    let mut r = json!({ "path": self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default(), "action": "imported", "source": path.display().to_string() });
+                    if let (Some(r), Some(m)) = (r.as_object_mut(), more.as_object()) { r.extend(m.clone()); }
+                    report.push(r);
+                }
+                Pending::ImportGuides { top, chinese } => {
+                    let files: Vec<_> = fdl_core::guides::files(chinese).into_iter().map(|(n, b)| (n, std::borrow::Cow::Borrowed(b))).collect();
+                    let id = self.lib(&top)?.import_guides(&files, fdl_core::guides::folder_name(chinese)).map_err(|e| fail("io", format!("{e:#}")))?;
+                    self.refresh();
+                    report.push(json!({ "path": self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default(), "action": "imported the guide" }));
+                }
+                Pending::Purge { top, id, title } => {
+                    self.lib(&top)?.purge(&id).map_err(|e| fail("io", format!("{title}: {e:#}")))?;
+                    report.push(json!({ "path": self.full_path(&top, &title), "action": "deleted for good", "id": id }));
+                }
+                Pending::Settings { top, trash_days, history_limit } => {
+                    let store = self.lib(&top)?;
+                    let mut st = store.settings();
+                    if let Some(d) = trash_days { st.set_trash_days(d); }
+                    if let Some(n) = history_limit { st.set_history_limit(n); }
+                    store.save_settings(&st).map_err(|e| fail("io", format!("{e:#}")))?;
+                    report.push(json!({ "path": self.top_name(&top), "action": "settings saved", "changes": [format!("trash days {}, versions kept {}", st.trash_days(), st.history_limit())] }));
+                }
+                Pending::Version { id, what } => {
+                    let path = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
+                    let store = self.lib_of(&id)?;
+                    let io = |e: anyhow::Error| fail("io", format!("{e:#}"));
+                    match what {
+                        VersionOp::Save(label) => {
+                            let made = store.save_version_now(&id).map_err(io)?;
+                            // The newest is the one just kept (or, nothing changed, the one that holds this text).
+                            if let Some(l) = &label && let Some(v) = store.versions(&id).first() { store.set_version_label(&id, &v.name, Some(l)).map_err(io)?; }
+                            let v = store.versions(&id).first().map(|v| v.name.clone());
+                            report.push(json!({ "path": path, "action": if made { "version saved" } else { "version unchanged" }, "to": v }));
+                        }
+                        VersionOp::Label(name, label) => { store.set_version_label(&id, &name, label.as_deref()).map_err(io)?; report.push(json!({ "path": path, "action": "version named", "to": format!("{name} “{}”", label.unwrap_or_default()) })); }
+                        VersionOp::Delete(name) => { store.delete_version(&id, &name).map_err(io)?; report.push(json!({ "path": path, "action": "version deleted", "to": name })); }
+                        VersionOp::Copy(name, title) => {
+                            // 另存副本: a 数据库's snapshot beside it; a document's at its top-level folder's top, as the app does.
+                            let made = if store.kind(&id) == DocKind::Table { store.copy_table_version(&id, &name, &title).map_err(io)? } else {
+                                let mut doc = store.version_document(&id, &name).map_err(io)?;
+                                doc.title = RichText::plain(&title);
+                                if store.is_markdown(&id) { store.create_markdown_in(&doc, "", None) } else { store.create_from_in(&doc, None) }.map_err(io)?
+                            };
+                            self.refresh();
+                            report.push(json!({ "path": self.entry_by_id(&made).map(|e| self.label(e)).unwrap_or(title), "action": "created from version", "source": format!("{path} {name}") }));
+                        }
+                    }
+                }
+                Pending::CleanAssets { top, names } => {
+                    // Still unused now (as the app sweeps again before it moves anything).
+                    let live = self.live_assets()?.into_iter().find(|(k, _)| *k == top).map(|(_, l)| l).unwrap_or_default();
+                    let still = Store::unused_assets_at(self.top_dir(&top), live, vec![]).map_err(|e| fail("io", format!("{e:#}")))?;
+                    let names: Vec<String> = names.into_iter().filter(|n| still.iter().any(|(s, _)| s == n)).collect();
+                    let moved = Store::remove_unused_assets(&self.top_dir(&top), &names);
+                    report.push(json!({ "path": self.full_path(&top, fdl_core::store::ASSETS), "action": format!("moved {moved} unused file(s) out") }));
+                }
+                Pending::Props { id, width, reading, refs, outline, info } => {
+                    let path = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
+                    let store = self.lib_of(&id)?;
+                    if let Some(w) = width { store.set_width(&id, w)?; }
+                    if let Some(o) = outline { store.set_catalogue(&id, o)?; }
+                    if reading.is_some() || refs.is_some() || info.is_some() {
+                        store.update_meta(&id, |m| {
+                            if let Some(r) = reading { m.reading = r; }
+                            if let Some(r) = refs { m.refs_hidden = !r; }
+                            if let Some(i) = info { m.info = i; }
+                        })?;
+                    }
+                    report.push(json!({ "path": path, "action": "settings saved" }));
+                }
+                Pending::Convert { id, markdown } => {
+                    let from = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
+                    self.lib_of(&id)?.convert(&id, markdown).map_err(|e| fail("io", format!("{from}: {e:#}")))?;
+                    self.refresh();
+                    report.push(json!({ "path": self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default(), "action": if markdown { "converted to Markdown" } else { "converted to a Quiet document" }, "from": from }));
                 }
                 Pending::RestoreTable { id, version } => {
                     self.lib_of(&id)?.restore_version(&id, &version).map_err(|e| fail("io", format!("{e:#}")))?;
@@ -1010,8 +1396,8 @@ impl Session {
 
     /// `path` inside one of the top-level folders, as that top-level folder sees it.
     fn in_top(&self, path: &Path) -> String {
-        match self.ws.folders.iter().find_map(|r| path.strip_prefix(&r.path).ok().map(|p| (r.key.clone(), p))) {
-            Some((k, p)) => self.home_path(&k, &p.to_string_lossy().replace('\\', "/")),
+        match self.tops.folders.iter().find_map(|r| path.strip_prefix(&r.path).ok().map(|p| (r.key.clone(), p))) {
+            Some((k, p)) => self.full_path(&k, &p.to_string_lossy().replace('\\', "/")),
             None => path.to_string_lossy().replace('\\', "/"),
         }
     }
@@ -1020,14 +1406,32 @@ impl Session {
         let rel = |id: &str| self.entry_by_id(id).map(|e| self.label(e)).unwrap_or_default();
         Some(match p {
             Pending::Create { .. } => return None,
-            Pending::CreateTable { top, title, folder, .. } => json!({ "path": self.home_path(top, &join(folder.as_deref().unwrap_or(""), title)), "action": "would create 数据表" }),
-            Pending::Mkdir { top, name, folder } => json!({ "path": self.home_path(top, &join(&self.folder_rel(folder.as_deref()), name)), "action": "would create folder" }),
+            Pending::CreateTable { top, title, folder, .. } => json!({ "path": self.full_path(top, &join(folder.as_deref().unwrap_or(""), title)), "action": "would create 数据库" }),
+            Pending::Mkdir { top, name, folder } => json!({ "path": self.full_path(top, &join(&self.folder_rel(folder.as_deref()), name)), "action": "would create folder" }),
             Pending::Rename { id, title } => json!({ "path": rel(id), "action": "would rename", "to": title }),
-            Pending::Move { id, folder } => json!({ "path": rel(id), "action": "would move", "to": self.entry_by_id(id).map(|e| self.home_path(&e.top, &self.folder_rel(folder.as_deref()))).unwrap_or_default() }),
+            Pending::Move { id, top, folder, before, .. } => {
+                let mut v = json!({ "path": rel(id), "action": "would move", "to": self.full_path(top, &self.folder_rel(folder.as_deref())) });
+                if let Some(b) = before { v["before"] = json!(rel(b)); }
+                v
+            }
             Pending::Trash { id } => json!({ "path": rel(id), "action": "would move to trash" }),
             Pending::Untrash { title, .. } => json!({ "path": title, "action": "would restore from trash" }),
-            Pending::Import { top, path, folder } => json!({ "path": path.display().to_string(), "action": "would import", "to": self.home_path(top, folder.as_deref().unwrap_or("")) }),
+            Pending::Pin { id, on } => json!({ "path": rel(id), "action": if *on { "would pin" } else { "would unpin" } }),
+            Pending::Duplicate { id, title } => json!({ "path": rel(id), "action": "would duplicate", "to": title }),
+            Pending::Import { top, path, folder } => json!({ "path": path.display().to_string(), "action": "would import", "to": self.full_path(top, folder.as_deref().unwrap_or("")) }),
+            Pending::ImportGuides { top, chinese } => json!({ "path": self.full_path(top, fdl_core::guides::folder_name(*chinese)), "action": "would import the guide" }),
             Pending::RestoreTable { id, version } => json!({ "path": rel(id), "action": "would restore version", "to": version }),
+            Pending::Purge { top, title, .. } => json!({ "path": self.full_path(top, title), "action": "would delete for good" }),
+            Pending::Settings { top, trash_days, history_limit } => json!({ "path": self.top_name(top), "action": "would save settings", "changes": ([trash_days.map(|d| format!("trash days {d}")), history_limit.map(|n| format!("versions kept {n}"))].into_iter().flatten().collect::<Vec<_>>()) }),
+            Pending::Version { id, what } => match what {
+                VersionOp::Save(l) => json!({ "path": rel(id), "action": "would save a version", "to": l }),
+                VersionOp::Label(n, l) => json!({ "path": rel(id), "action": "would name version", "to": format!("{n} “{}”", l.clone().unwrap_or_default()) }),
+                VersionOp::Delete(n) => json!({ "path": rel(id), "action": "would delete version", "to": n }),
+                VersionOp::Copy(n, t) => json!({ "path": t, "action": "would create from version", "source": format!("{} {n}", rel(id)) }),
+            },
+            Pending::Props { id, .. } => json!({ "path": rel(id), "action": "would save settings" }),
+            Pending::Convert { id, markdown } => json!({ "path": rel(id), "action": if *markdown { "would convert to Markdown" } else { "would convert to a Quiet document" } }),
+            Pending::CleanAssets { top, names } => json!({ "path": self.full_path(top, fdl_core::store::ASSETS), "action": format!("would move {} unused file(s) out", names.len()), "changes": names }),
         })
     }
 }

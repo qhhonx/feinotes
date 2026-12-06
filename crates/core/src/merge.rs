@@ -32,19 +32,42 @@ impl Merge {
 }
 
 /// Where the merged document kept ours over a different change of theirs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Conflict {
     Title,
     Icon,
     Cover,
     Theme,
+    /// 属性 both changed, the same one differently (`props::merge3`).
+    Props,
     /// `len` blocks from `start` among the children of the block at `parent`
     /// (indices from the top; empty: the document's own blocks), in the merged
-    /// document. `len` is 0 where ours removed what theirs changed.
-    Blocks { parent: Vec<usize>, start: usize, len: usize },
+    /// document. `len` is 0 where ours removed what theirs changed. `theirs`:
+    /// their blocks there, which lost (what "use theirs" puts back).
+    Blocks { parent: Vec<usize>, start: usize, len: usize, theirs: Vec<Block> },
 }
 
 pub fn merge3(base: &Document, ours: &Document, theirs: &Document) -> Merge {
+    // 评论: anchors come off as quotes so that a comment added on one side and
+    // the words edited on the other are not a clash; they go back on the merged
+    // text, ours first (comments.md 4).
+    let commented = |d: &Document| !d.comments.is_empty() || !crate::comments::anchored(d).is_empty();
+    if commented(base) || commented(ours) || commented(theirs) {
+        let bare = |d: &Document| { let mut d = d.clone(); crate::comments::strip(&mut d, |_| true); d.comments.clear(); d };
+        let (q_ours, q_theirs) = (crate::comments::extract(ours), crate::comments::extract(theirs));
+        let threads = crate::comments::merge3(&base.comments, &ours.comments, &theirs.comments);
+        let put_back = |doc: &mut Document| {
+            let live: std::collections::HashSet<&str> = threads.iter().map(|t| t.id.as_str()).collect();
+            let mut quotes: Vec<(String, crate::comments::Quote)> = q_ours.iter().filter(|(id, _)| live.contains(id.as_str())).cloned().collect();
+            quotes.extend(q_theirs.iter().filter(|(id, _)| live.contains(id.as_str()) && !q_ours.iter().any(|(o, _)| o == id)).cloned());
+            crate::comments::apply(doc, &quotes);
+            doc.comments = threads.clone();
+        };
+        return match merge3(&bare(base), &bare(ours), &bare(theirs)) {
+            Merge::Clean(mut d) => { put_back(&mut d); Merge::Clean(d) }
+            Merge::Conflicts { mut merged, regions } => { put_back(&mut merged); Merge::Conflicts { merged, regions } }
+        };
+    }
     let mut regions = vec![];
     let title = field(&base.title, &ours.title, &theirs.title, Conflict::Title, &mut regions);
     let icon = field(&base.icon, &ours.icon, &theirs.icon, Conflict::Icon, &mut regions);
@@ -52,9 +75,18 @@ pub fn merge3(base: &Document, ours: &Document, theirs: &Document) -> Merge {
     let mut blocks = seq(&base.blocks, &ours.blocks, &theirs.blocks, &[], &mut regions);
     if blocks.is_empty() { blocks.push(Block::text("")) }
     let theme = field(&base.theme, &ours.theme, &theirs.theme, Conflict::Theme, &mut regions);
-    let mut comments = (*ours.comments).clone();
-    comments.extend(theirs.comments.iter().map(|(id, event)| (id.clone(), event.clone())));
-    let merged = Document { title, icon, cover, theme, blocks, comments: comments.into() };
+    let mut fei_comments = (*ours.fei_comments).clone();
+    fei_comments.extend(theirs.fei_comments.iter().map(|(id, event)| (id.clone(), event.clone())));
+    let props = match (&base.props, &ours.props, &theirs.props) {
+        (b, o, t) if o == b => t.clone(),
+        (b, o, t) if t == b || t == o => o.clone(),
+        (b, o, t) => {
+            let (yaml, clash) = crate::props::merge3(b.as_deref().unwrap_or(""), o.as_deref().unwrap_or(""), t.as_deref().unwrap_or(""));
+            if clash { regions.push(Conflict::Props) }
+            Some(yaml)
+        }
+    };
+    let merged = Document { title, icon, cover, theme, blocks, props, fei_comments: fei_comments.into(), comments: vec![] };
     if regions.is_empty() { Merge::Clean(merged) } else { Merge::Conflicts { merged, regions } }
 }
 
@@ -65,13 +97,20 @@ fn field<T: PartialEq + Clone>(b: &T, o: &T, t: &T, c: Conflict, regions: &mut V
     o.clone()
 }
 
+/// For each block of `base`, its counterpart in `side`, aligned as a merge aligns them
+/// (Feishu's diff, `remote::feishu::engine`, finds what a side kept, edited and dropped so).
+pub(crate) fn pair(base: &[Block], side: &[Block]) -> Vec<Option<usize>> {
+    let (bk, sk): (Vec<String>, Vec<String>) = (base.iter().map(key).collect(), side.iter().map(key).collect());
+    align(base, side, &bk, &sk)
+}
+
 /// A block's content without its ids: what it would be written as.
-fn key(b: &Block) -> String {
-    serialize(&Document { title: Default::default(), icon: None, cover: None, blocks: vec![b.clone()], ..Default::default() })
+pub(crate) fn key(b: &Block) -> String {
+    serialize(&Document { blocks: vec![b.clone()], ..Default::default() })
 }
 
 /// The block without its children: its own text, kind and attributes.
-fn head(b: &Block) -> String {
+pub(crate) fn head(b: &Block) -> String {
     let mut h = b.clone();
     h.children.clear();
     key(&h)
@@ -175,7 +214,7 @@ fn seq(base: &[Block], ours: &[Block], theirs: &[Block], parent: &[usize], regio
         else if same(&tk[gt.clone()], &bk[gb.clone()]) || same(&ok[go.clone()], &tk[gt.clone()]) { out.extend_from_slice(&ours[go]) }
         else if gb.is_empty() { out.extend_from_slice(&ours[go]); out.extend_from_slice(&theirs[gt]) }
         else {
-            regions.push(Conflict::Blocks { parent: parent.to_vec(), start: out.len(), len: go.len() });
+            regions.push(Conflict::Blocks { parent: parent.to_vec(), start: out.len(), len: go.len(), theirs: theirs[gt].to_vec() });
             out.extend_from_slice(&ours[go]);
         }
         if i == base.len() { break }
@@ -192,7 +231,7 @@ fn block(b: &Block, o: &Block, t: &Block, (bk, ok, tk): (&str, &str, &str), path
     if ok == bk { return t.clone() }
     let (hb, ho, ht) = (head(b), head(o), head(t));
     let mut r = if ho == hb { t.clone() } else { o.clone() };
-    let one = |r: &mut Vec<Conflict>| r.push(Conflict::Blocks { parent: path[..path.len() - 1].to_vec(), start: path[path.len() - 1], len: 1 });
+    let one = |r: &mut Vec<Conflict>| r.push(Conflict::Blocks { parent: path[..path.len() - 1].to_vec(), start: path[path.len() - 1], len: 1, theirs: vec![t.clone()] });
     let mut nested = vec![];
     let children = seq(&b.children, &o.children, &t.children, path, &mut nested);
     if !children.is_empty() && !(r.kind.nests() || r.kind.is_container()) {

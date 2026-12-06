@@ -132,6 +132,43 @@ pub fn lift(c: Hsla, min: f32) -> Hsla {
     srgb(0.98, oa, ob, a)
 }
 
+/// WCAG contrast of two opaque colours.
+fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// `fg` raised in OKLab lightness (hue and chroma kept) until it reads `min` times against `bg`,
+/// with `lift`'s margin for antialiasing: coloured labels on their own tinted chip in the dark.
+pub fn lift_on(fg: Hsla, bg: Hsla, min: f32) -> Hsla {
+    if contrast(fg, bg) >= min { return fg }
+    let Rgba { r, g, b, a } = Rgba::from(fg);
+    let [l, oa, ob] = oklab(r, g, b);
+    let mut up = l;
+    while up < 0.98 {
+        up = (up + 0.01).min(0.98);
+        let x = srgb(up, oa, ob, a);
+        if contrast(x, bg) >= min * 1.15 { return x }
+    }
+    srgb(0.98, oa, ob, a)
+}
+
+/// A literal fill lowered in OKLab lightness until white on it reads `min` times: a vivid swatch
+/// that carries white figures (the countdown's tiles) without being mirrored light in the dark.
+pub fn under_white(fill: Hsla, min: f32) -> Hsla {
+    let w: Hsla = gpui::white();
+    if contrast(fill, w) >= min { return fill }
+    let Rgba { r, g, b, a } = Rgba::from(fill);
+    let [l, oa, ob] = oklab(r, g, b);
+    let mut down = l;
+    while down > 0.2 {
+        down -= 0.01;
+        let x = srgb(down, oa, ob, a);
+        if contrast(x, w) >= min * 1.1 { return x }
+    }
+    srgb(0.2, oa, ob, a)
+}
+
 /// The text highlight to draw for light-look highlight `c` (a marker colour at its strength, 35% or
 /// 65%): in dark mode a deep tint of the same hue laid into the page, opaque, so the highlight reads
 /// as a highlight without lighting up like a lamp (it used to be the light page's pale colour, a
@@ -332,25 +369,16 @@ pub fn shadow_sheet() -> Vec<BoxShadow> {
     vec![shadow(0.035, 8., 22., -2.)]
 }
 
-/// The note plane's left edge over the sidebar: a faint shade cast leftward, so the
-/// two read as layers. The plane meets the window's other edges, where nothing shows.
-pub fn shadow_note() -> Vec<BoxShadow> {
-    let mut v = vec![shadow(0.012, 0., 1., 0.), shadow(0.014, 0., 6., 0.)];
-    v[1].offset.x = px(-1.);
-    v
-}
-
 /// Header buttons and other white pills on a white panel (back / share).
 pub fn shadow_button() -> Vec<BoxShadow> {
     vec![shadow(0.05, 1., 1.5, 0.)]
 }
 
 /// The platform's sans: the interface's family unless 外观 › 界面字体 says
-/// otherwise, and the document's when its theme names no family.
-#[cfg(any(target_vendor = "apple", target_os = "windows"))]
+/// otherwise, and the document's when its theme names no family. On Linux
+/// fontconfig's sans-serif (`gpui_linux::system_ui_font_family`, #452).
+#[cfg(not(target_family = "wasm"))]
 pub const SYSTEM_FONT: &str = ".SystemUIFont";
-#[cfg(not(any(target_vendor = "apple", target_os = "windows", target_family = "wasm")))]
-pub const SYSTEM_FONT: &str = "Noto Sans";
 /// The web build brings its own fonts (src/web.rs).
 #[cfg(target_family = "wasm")]
 pub const SYSTEM_FONT: &str = "Inter";
@@ -369,8 +397,8 @@ pub struct Theme;
 
 impl Theme {
     pub fn text() -> Hsla { c(craft::N900) }
-    /// Secondary text: dates, meta, captions of controls.
-    pub fn text_caption() -> Hsla { c(craft::N600) }
+    /// Secondary text: dates, meta, captions of controls. Dark: shadcn's `muted-foreground`.
+    pub fn text_caption() -> Hsla { if dark() { crate::design::color::muted_foreground() } else { c(craft::N600) } }
     pub fn text_placeholder() -> Hsla { c(craft::N500) }
     /// Empty-block hints: placeholders are text at ~25%.
     pub fn block_placeholder() -> Hsla { ca(craft::N900, 0.25) }
@@ -392,7 +420,7 @@ impl Theme {
     pub fn bg_overlay() -> Hsla { c(craft::N100) }
     pub fn line_divider() -> Hsla { ca(craft::N1000, 0.06) }
     pub fn line_border() -> Hsla { ca(craft::N1000, 0.08) }
-    /// The 0.5pt edge of a 主页 document card, and the ring around it under the pointer.
+    /// The 0.5pt edge of a folder page's document card, and the ring around it under the pointer.
     pub fn line_sheet() -> Hsla { ca(craft::N1000, 0.14) }
     pub fn ring_sheet() -> Hsla { ca(craft::N1000, 0.07) }
     pub fn fill_hover() -> Hsla { ca(craft::N1000, 0.045) }
@@ -416,7 +444,6 @@ impl Theme {
     pub fn block_bg_area() -> Hsla { ca(craft::N1000, 0.03) }
     /// Done to-do text: faded to alpha 0.5.
     pub fn todo_done() -> Hsla { ca(craft::N900, 0.5) }
-    pub fn scrollbar_thumb() -> Hsla { ca(craft::N1000, 0.22) }
     pub fn shadow() -> Hsla { ca(craft::N1000, 0.08) }
     /// Ring of a code block / callout whose handle menu is open.
     pub fn code_hover_ring() -> Hsla { ca(craft::B500, 0.35) }
@@ -434,8 +461,12 @@ impl Theme {
     pub fn danger_bar() -> Hsla { c(craft::R350) }
     pub fn danger_cell() -> Hsla { c(craft::R50) }
     pub fn danger() -> Hsla { c(craft::R500) }
+    /// 拼写检查's wavy line under a misspelled word: red, as macOS and Word draw it.
+    pub fn spelling() -> Hsla { c(craft::R400) }
+    /// The one under a grammar issue: green, as macOS draws it.
+    pub fn grammar() -> Hsla { c(craft::old::G500) }
 
-    // ---- Quiet.md shell
+    // ---- Quiet shell
     /// A light gray tint separates the sidebar from the white page while keeping wallpaper colors quiet.
     /// The document pane paints its own opaque white surface.
     pub fn window() -> Hsla {
@@ -448,8 +479,10 @@ impl Theme {
         if crate::native_header::supported() { ca(craft::WINDOW, if dark() { 0.82 } else { 0. }) } else if crate::theme::glass() { ca(craft::WINDOW, 0.84) } else { ca(craft::WINDOW, 1.) }
     }
 
-    /// Sidebar row label: text at 85%.
-    pub fn sidebar_text() -> Hsla { ca(craft::N900, 0.85) }
+    /// Sidebar row label: text at 85%; dark: shadcn's `sidebar-foreground` (`foreground`), the
+    /// adapted ink at 85% read faint on the dark glass (2026-11-26).
+    pub fn sidebar_text() -> Hsla { if dark() { crate::design::color::foreground() } else { ca(craft::N900, 0.85) } }
+    /// A selected or receiving sidebar row's label: the text; dark: `sidebar-foreground` as every row.
     pub fn sidebar_hover() -> Hsla { ca(craft::N1000, 0.045) }
     /// Selected sidebar row (measured #DEDEDF).
     pub fn sidebar_selected() -> Hsla { ca(craft::N1000, 0.072) }
@@ -461,17 +494,29 @@ impl Theme {
     pub fn sidebar_field_edge() -> Hsla { ca(craft::B500, 0.6) }
     pub fn sidebar_field_ring() -> Hsla { ca(craft::B500, 0.16) }
     pub fn sidebar_landed() -> Hsla { ca(craft::N1000, 0.07) }
-    /// Section headers on the sidebar.
-    pub fn sidebar_section() -> Hsla { c(0x333739) }
-    /// Normal monochrome icons: #191919 measured from the supplied Claude Code screenshot.
-    /// Keep the existing adaptive tint in dark mode.
-    pub fn icon() -> Hsla { if dark() { ca(craft::N900, 0.6) } else { rgb(0x191919).into() } }
+    /// The fold chevron beside a top-level folder's heading: a caption in the light; dark:
+    /// `sidebar-foreground`, as a 12pt stroke in `muted-foreground` antialiases to about 3:1 on the glass.
+    pub fn sidebar_chevron() -> Hsla { if dark() { crate::design::color::foreground() } else { Theme::text_caption() } }
+    /// Section headers on the sidebar; dark: `sidebar-foreground`.
+    pub fn sidebar_section() -> Hsla { if dark() { crate::design::color::foreground() } else { c(0x333739) } }
+    /// Normal monochrome icons: #191919 measured from the supplied Claude Code screenshot; dark:
+    /// `foreground`, as the design system's buttons (the old 60% ink, ≈#919396, read faint).
+    pub fn icon() -> Hsla { if dark() { crate::design::color::foreground() } else { rgb(0x191919).into() } }
+    /// Secondary glyphs (disclosure chevrons, a field's type, a breadcrumb's separator): as `icon` in
+    /// the light; dark: `muted-foreground`.
+    pub fn icon_muted() -> Hsla { if dark() { crate::design::color::muted_foreground() } else { rgb(0x191919).into() } }
     /// Line above the sidebar footer (1pt, black 3.5%, #E8E8E9 on the sidebar).
     /// Line under the page title.
     /// White pill buttons on the note (back / + / share): hairline.
     pub fn button_border() -> Hsla { ca(craft::N1000, 0.075) }
     /// Inline code chip: #F8F8F8 in a #E2E3E3 rim (measured).
     pub fn code_chip() -> Hsla { c(0xf8f8f8) }
+
+    /// 评论's marker (comments.md 5): 飞书's UD Y500 #FFC60A, faint under commented text, deeper
+    /// under the selected thread's, solid in the line beneath.
+    pub fn comment_bg() -> Hsla { ca(0xffc60a, if dark() { 0.16 } else { 0.2 }) }
+    pub fn comment_bg_active() -> Hsla { ca(0xffc60a, if dark() { 0.34 } else { 0.42 }) }
+    pub fn comment_line() -> Hsla { ca(0xffc60a, if dark() { 0.7 } else { 0.95 }) }
     pub fn code_chip_border() -> Hsla { c(0xe2e3e3) }
     /// Code block surfaces.
     pub fn code_bg() -> Hsla { c(0xfbfbfb) }
@@ -497,6 +542,8 @@ impl Theme {
 /// 外观 › 界面字号: the sidebar and the settings page scale together.
 /// Module level on purpose — callers reach it as `theme::ui_font()`.
 pub fn ui_font() -> f32 {
+    // Touch: the HIG's 17pt body, whatever the desktop size is set to.
+    if !crate::FEI_NOTES && crate::design::touch() { return crate::phone::text(17.) }
     crate::settings::interface_font_size()
 }
 
@@ -631,6 +678,9 @@ pub fn callout_border_swatch(name: &str) -> Option<Hsla> {
 
 /// The sidebar is 273pt wide plus its 7pt inset; the sunken
 /// sidebar keeps that footprint.
+/// A phone-sized pane on iOS: the page drops its wide margins and the top bar
+/// shows only the title. Desktop windows never count, however narrow.
+pub fn compact(width: f32) -> bool { cfg!(mobile) && width < 600. }
 pub const SIDEBAR_WIDTH: f32 = 280.0;
 pub const SIDEBAR_MIN: f32 = 240.0;
 pub const SIDEBAR_MAX: f32 = 800.0;
@@ -640,6 +690,11 @@ pub const SIDEBAR_MIN_CONTENT: f32 = 540.0;
 // On PC, 12pt padding + 4pt margin + half the 28pt button aligns with the sidebar icon at 30pt.
 // The web demo is framed as a macOS window, its traffic lights drawn by the page.
 pub const TRAFFIC_LIGHTS_W: f32 = if cfg!(target_os = "macos") || (cfg!(target_family = "wasm") && !crate::WEB_LIBRARY) { 92.0 } else { 12.0 };
+// The web demo is framed as a macOS window, its traffic lights drawn by the page; the web client
+// (app.quiet.md) fills the browser tab and has none, so its controls sit at the left as on Windows.
+/// Whether the window has traffic lights at its top left (macOS, and the web demo's drawn ones).
+pub fn traffic_lights() -> bool { cfg!(target_os = "macos") || (cfg!(target_family = "wasm") && !crate::WEB_LIBRARY && !crate::cloud::web_client()) }
+pub fn traffic_lights_w() -> f32 { if traffic_lights() { 92.0 } else { 12.0 } }
 
 /// (font size, line height, margin top, margin bottom) per block.
 pub struct BlockMetrics {
@@ -676,7 +731,24 @@ pub fn heading_weight(level: u8) -> gpui::FontWeight {
     if level <= 2 { gpui::FontWeight::BOLD } else { gpui::FontWeight::SEMIBOLD }
 }
 
-/// Page title: Quiet.md uses 34 / 55.25 Bold, larger than the 21pt
+/// Page title: Quiet uses 34 / 55.25 Bold, larger than the 21pt
 /// reference `.pageTitle`, to match preview typography; the larger title is
 /// an intentional deviation, not a measurement.
 pub const TITLE: BlockMetrics = BlockMetrics { size: 34.0, line_height: 55.25, mt: 0.0, mb: 0.0 };
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    /// `.SystemUIFont` loads, as the family fontconfig names for sans-serif.
+    #[test]
+    fn system_font_is_fontconfigs_sans() {
+        use gpui::PlatformTextSystem;
+        let family = gpui_linux::system_ui_font_family();
+        let ts = gpui_wgpu::CosmicTextSystem::new(&family);
+        // The two names load the face twice, under separate ids: compare the faces.
+        let face = |name: &str| {
+            let id = ts.font_id(&gpui::font(name.to_string())).unwrap_or_else(|e| panic!("{name} ({family}): {e}"));
+            (format!("{:?}", ts.font_metrics(id)), "Quiet 中".chars().map(|c| ts.glyph_for_char(id, c)).collect::<Vec<_>>())
+        };
+        assert_eq!(face(super::SYSTEM_FONT), face(&family), "{family}");
+    }
+}

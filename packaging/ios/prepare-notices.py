@@ -56,7 +56,6 @@ def generate():
         ("Lucide Interface Icons", "assets/icons/LICENSE-lucide"),
         ("Lucide Editor Icons", "assets/editor-icons/LICENSE-lucide"),
         ("KaTeX", "assets/fonts/katex/LICENSE"),
-        ("Mermaid", "assets/mermaid/LICENSE"),
     ]
     sections = ["Fei Notes / 飞记\nOpen Source Licenses / 开源许可"]
     catalogue = {"documents": {}, "entries": []}

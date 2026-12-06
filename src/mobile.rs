@@ -13,7 +13,7 @@ pub fn ui_font_small() -> f32 { crate::theme::ui_font_small() + if cfg!(target_o
 
 #[cfg(target_os="ios")]
 pub(crate) fn list_summary(body:&str, query:&str) -> String {
-    crate::search::snippet(body,query).map(|(text,_)|text).unwrap_or_else(||body.chars().take(512).collect()).split_whitespace().collect::<Vec<_>>().join(" ")
+    crate::search::snippet(body,query,crate::search::SearchOptions::default()).map(|(text,_)|text).unwrap_or_else(||body.chars().take(512).collect()).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(target_os="ios")]
@@ -265,15 +265,15 @@ mod shell {
                 .on_mouse_down(MouseButton::Left,|_,_,cx| cx.stop_propagation())).with_priority(30));
             #[cfg(feature = "cloudkit-sync")]
             let conflict_review = self.render_conflict_review(window, cx);
-            let theme_menu = self.render_theme_menu(cx);
-            let lang_menu = self.render_lang_menu(cx);
-            let pref_menu = self.render_pref_menu(cx);
+            let theme_menu = self.render_theme_menu(window, cx);
+            let lang_menu = self.render_lang_menu(window, cx);
+            let pref_menu = self.render_pref_menu(window, cx);
             let move_dialog = self.render_move_dialog(cx);
             div().id("mobile-workspace").key_context("Workspace").track_focus(&self.focus)
                 .size_full().flex().flex_col().bg(Theme::bg_body()).text_color(Theme::text()).font_family(theme::SYSTEM_FONT)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .map(|d| self.workspace_actions(d,cx))
-                .child(canvas(|_, _, _| (), |_, _, _, _| crate::editor::touch::clear_scroll_hitboxes()).absolute().size_full())
+                .child(canvas(|_, _, _| (), |_, _, _, _| crate::editor::touch_native::clear_scroll_hitboxes()).absolute().size_full())
                 .child(body).children(export).children(search).children(theme_menu).children(lang_menu).children(pref_menu).children(move_dialog).children(busy)
                 .map(|d| {
                     #[cfg(feature = "cloudkit-sync")]

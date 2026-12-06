@@ -182,7 +182,7 @@ impl Workspace {
             if self.home.tab == HomeTab::Starred && order == HomeSort::Manual { continue; }
             let g = SharedString::from(format!("home-order-{index}"));
             menu = menu.child(MenuItem::new(g).label(crate::settings::label(order.label())).checked(selected_order == order)
-                .on_click(cx.listener(move |w, _, _, cx| w.sort_by(order, cx))));
+                .on_click(cx.listener(move |w, _, _, cx| w.home_sort_by(order, cx))));
         }
         // 升序 / 降序 belongs to the automatic orders only.
         if selected_order.directional() {

@@ -9,6 +9,12 @@ use crate::ui::{ui_text};
 
 /// The text a cell's in-place editor starts with.
 pub(crate) fn edit_text(f: &Field, v: &Value) -> String {
+    // a number opens as the cell shows it (¥69.00, 1,040, 20%), so nothing in the cell moves as its
+    // editor opens; read back, that text must be the same number, else (rounded by the format) the bare one
+    if let Value::Number(n) = v && matches!(f.ty, FieldType::Number | FieldType::Currency | FieldType::Progress) {
+        let shown = field::format_number(*n, f);
+        if matches!(field::parse(f, &shown), Value::Number(m) if m == *n || (m - n).abs() <= n.abs() * 1e-12) { return shown }
+    }
     match v {
         Value::Number(n) if f.ty == FieldType::Progress || (f.ty == FieldType::Number && f.opts.style == NumberStyle::Percent) => field::plain_number((n * 100. * 1e9).round() / 1e9),
         Value::Number(n) => field::plain_number(*n),
@@ -55,6 +61,7 @@ pub(crate) fn aux_event(v: &mut TableView, ev: TextFieldEvent, window: &mut Wind
             back_to_options(v, window, cx);
         }
         (Some((_, Popup::Select { editing: Some(_), .. })), TextFieldEvent::Cancel) => back_to_options(v, window, cx),
+        (Some((_, Popup::NotePick { rec, field, new })), TextFieldEvent::Submit) => { let (cell, new) = ((*rec, *field), *new); super::notes::pick_first(v, cell, new, window, cx); }
         (Some(_), TextFieldEvent::Cancel) => v.close_popup(window, cx),
         _ => cx.notify(),
     }
@@ -134,7 +141,7 @@ pub(crate) fn select_popup(v: &TableView, t: &Table, rec: RecId, fid: FieldId, e
         let mut swatches = div().px(px(12.)).py(px(8.)).flex().flex_wrap().gap(px(8.));
         for slot in 0..SLOTS as u8 {
             let (bg, fg) = tag_colors(slot);
-            swatches = swatches.child(div().id(("tb-swatch", slot as usize)).size(px(20.)).rounded(px(4.)).bg(bg).flex().items_center().justify_center().cursor_pointer()
+            swatches = swatches.child(div().id(("tb-swatch", slot as usize)).size(px(20.)).rounded(px(4.)).bg(bg).flex().items_center().justify_center().cursor_control()
                 .when(opt.color == slot, |d| d.child(icon("check", 12., fg)))
                 .on_click(cx.listener(move |v, _, _, cx| edit_option(v, fid, cx, |o| if let Some(o) = o.iter_mut().find(|o| o.id == oid) { o.color = slot; }))));
         }
@@ -156,7 +163,7 @@ pub(crate) fn select_popup(v: &TableView, t: &Table, rec: RecId, fid: FieldId, e
             })))
             .into_any_element();
     }
-    let query = v.aux.read(cx).text.trim().to_lowercase();
+    let query = v.aux.read(cx).query().trim().to_lowercase();
     let shown: Vec<&SelectOption> = f.opts.options.iter().filter(|o| query.is_empty() || o.name.to_lowercase().contains(&query)).collect();
     let no_matches = shown.is_empty();
     let exact = f.opts.options.iter().any(|o| o.name.to_lowercase() == query);
@@ -279,13 +286,13 @@ pub(crate) fn links_popup(v: &TableView, base: &Base, t: &Table, rec: RecId, fid
     let (Some(f), Some(r)) = (t.field(fid), t.record(rec)) else { return div().into_any_element() };
     let Some(other) = f.opts.link_table.and_then(|id| base.table(id)) else { return div().into_any_element() };
     let linked: Vec<RecId> = match r.get(fid) { Value::Links(l) => l.clone(), _ => vec![] };
-    let query = v.aux.read(cx).text.trim().to_lowercase();
+    let query = v.aux.read(cx).query().trim().to_lowercase();
     let single = f.opts.single;
     let mut list = crate::design::scroll::make_room(div().id("tb-links-list").max_h(px(320.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-links-list")).flex().flex_col(), "tb-links-list", crate::design::menu::PAD);
     let mut shown = 0;
     for o in &other.records {
         let title = other.title(o);
-        if !query.is_empty() && !title.to_lowercase().contains(&query) { continue; }
+        if !query.is_empty() && !title.to_lowercase().contains(&query) && !fdl_core::spell::matches(&title, &query) { continue; }
         // a table can be long: the search narrows it
         shown += 1;
         if shown > 200 { break; }
@@ -313,6 +320,15 @@ pub(crate) fn links_popup(v: &TableView, base: &Base, t: &Table, rec: RecId, fid
         .into_any_element()
 }
 
+/// Attachment `rel` as a file in library `dir`, if it is one there: a relative path
+/// with no `..`, not leading out through a link either.
+fn attachment_in(dir: &std::path::Path, rel: &str) -> Option<std::path::PathBuf> {
+    use fdl_core::vfs::PathExt as _;
+    if rel.is_empty() || !std::path::Path::new(rel).components().all(|c| matches!(c, std::path::Component::Normal(_))) { return None; }
+    let abs = dir.join(rel).fs_canonicalize().ok()?;
+    abs.starts_with(dir.fs_canonicalize().ok()?).then_some(abs)
+}
+
 /// 附件's list: each file (click opens it), remove, and 添加附件.
 pub(crate) fn files_popup(v: &TableView, t: &Table, rec: RecId, fid: FieldId, cx: &Context<TableView>) -> AnyElement {
     let Some(r) = t.record(rec) else { return div().into_any_element() };
@@ -337,11 +353,12 @@ pub(crate) fn files_popup(v: &TableView, t: &Table, rec: RecId, fid: FieldId, cx
                     });
                 })))
             .on_click(cx.listener(move |_, _, _, cx| {
-                let Some(abs) = crate::store::export_path_in(&crate::store::Store::active_dir(), &path) else { return };
+                let Some(abs) = attachment_in(&crate::store::Store::active_dir(), &path) else { return };
                 #[cfg(target_os = "ios")]
                 crate::editor::file::quick_look(&abs);
                 #[cfg(not(target_os = "ios"))]
-                cx.open_url(&format!("file://{}", abs.display()));
+                if crate::local_files::runs_program(&abs) { cx.reveal_path(&abs); }
+                else { cx.open_url(&format!("file://{}", abs.display())); }
             })));
     }
     close_on_out(crate::design::Popover::new("tb-files").w(px(300.)).when(v.docked_picker(), |d| d.embedded().w_full()).py(px(6.)), v.docked_picker(), cx)
@@ -381,4 +398,50 @@ fn add_files(v: &mut TableView, rec: RecId, fid: FieldId, window: &mut Window, c
             });
         });
     }).detach();
+}
+
+#[cfg(test)]
+mod tests {
+    /// An attachment opens only as a file of the library.
+    #[test]
+    fn attachments_open_only_inside_the_library() {
+        let tmp = std::env::temp_dir().join(format!("quiet-attach-{}", uuid::Uuid::new_v4()));
+        let (lib, outside) = (tmp.join("lib"), tmp.join("outside"));
+        std::fs::create_dir_all(lib.join(".assets")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(lib.join(".assets/a.png"), b"a").unwrap();
+        std::fs::write(outside.join("b.command"), b"b").unwrap();
+        assert!(super::attachment_in(&lib, ".assets/a.png").is_some());
+        let far = outside.join("b.command").to_string_lossy().into_owned();
+        for bad in ["", "../outside/b.command", ".assets/../../outside/b.command", far.as_str(), ".assets/missing.png"] { assert!(super::attachment_in(&lib, bad).is_none(), "{bad}"); }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, lib.join(".assets/out")).unwrap();
+            assert!(super::attachment_in(&lib, ".assets/out/b.command").is_none());
+        }
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// An attachment that would run something is shown in the Finder, not opened.
+    #[test]
+    fn attachments_that_run_something_are_only_shown() {
+        let tmp = std::env::temp_dir().join(format!("quiet-attach-{}", uuid::Uuid::new_v4()));
+        let assets = tmp.join(".assets");
+        std::fs::create_dir_all(assets.join("工具.app/Contents")).unwrap();
+        for f in ["报告.pdf", "图.PNG", "run.command", "安装.pkg", "x.sh", "a.terminal", "流程.workflow", "setup.exe", "go.bat", "go.cmd", "p.ps1", "i.msi", "k.lnk", "a.desktop", "b.AppImage", "noext"] {
+            std::fs::write(assets.join(f), b"x").unwrap();
+        }
+        let runs = |rel: &str| crate::local_files::runs_program(&super::attachment_in(&tmp, rel).unwrap());
+        for ok in ["报告.pdf", "图.PNG"] { assert!(!runs(&format!(".assets/{ok}")), "{ok}"); }
+        for run in ["工具.app", "run.command", "安装.pkg", "x.sh", "a.terminal", "流程.workflow", "setup.exe", "go.bat", "go.cmd", "p.ps1", "i.msi", "k.lnk", "a.desktop", "b.AppImage", "noext"] {
+            assert!(runs(&format!(".assets/{run}")), "{run}");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(assets.join("报告.pdf"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(runs(".assets/报告.pdf"), "marked executable");
+        }
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
 }

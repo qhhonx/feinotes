@@ -9,7 +9,7 @@ impl TableView {
     pub(super) fn docked_picker(&self) -> bool {
         let Some(cell) = self.cell_dock.filter(|_| self.touch_grid()) else { return false };
         matches!(&self.popup, Some((_, Popup::Select { rec, field, .. } | Popup::Date { rec, field, .. }
-            | Popup::Links { rec, field } | Popup::Files { rec, field } | Popup::NotePick { rec, field })) if (*rec, *field) == cell)
+            | Popup::Links { rec, field } | Popup::Files { rec, field } | Popup::NotePick { rec, field, .. })) if (*rec, *field) == cell)
     }
 
     pub(super) fn leave_cell(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -77,7 +77,9 @@ pub(super) fn render(v: &TableView, base: &Base, t: &Table, window: &Window, cx:
         if let Value::Text(s) = value && matches!(field.ty, FieldType::Url | FieldType::Email) && !s.trim().is_empty() {
             let link = grid::href(field.ty, s.trim());
             let name = if field.ty == FieldType::Email { tr("发送邮件", "Send email") } else { tr("打开链接", "Open link") };
-            list = list.child(tool("tb-cell-link", "link", name).on_click(cx.listener(move |_, _, _, cx| crate::editor::open_link(cx, &link))));
+            list = list.child(tool("tb-cell-link", "link", name).on_click(cx.listener(move |_, _, _, cx| {
+                if !crate::editor::open_link(cx, &link) { cx.emit(TableEvent::Toast(crate::editor::link_not_opened())); }
+            })));
         }
         let values = list;
         let mut list = row().child(tool("tb-range", "expand", tr("区域选格", "Select range")).on_click(cx.listener(|v, _, window, cx| v.enter_touch_mode(TouchMode::Range, window, cx))))
@@ -100,7 +102,7 @@ pub(super) fn render(v: &TableView, base: &Base, t: &Table, window: &Window, cx:
             Popup::Date { year, month, .. } => editors::date_popup(v, t, cell.0, cell.1, *year, *month, cx),
             Popup::Links { .. } => editors::links_popup(v, base, t, cell.0, cell.1, cx),
             Popup::Files { .. } => editors::files_popup(v, t, cell.0, cell.1, cx),
-            Popup::NotePick { .. } => notes::pick_popup(v, cell.0, cell.1, cx),
+            Popup::NotePick { new, .. } => notes::pick_popup(v, cell.0, cell.1, *new, cx),
             _ => return None,
         }
     } else if v.editing == Some(cell) {
@@ -128,7 +130,7 @@ pub(super) fn render(v: &TableView, base: &Base, t: &Table, window: &Window, cx:
     } else if can_edit && field.ty == FieldType::Note && notes::allowed(v, cx) {
         div().flex().child(action(v, "tb-cell-note", "doc", tr("打开笔记", "Open note")).on_click(cx.listener(move |v, _, window, cx| {
             v.leave_cell(true, window, cx); notes::open_cell(v, cell, Point::default(), window, cx);
-        }))).child(action(v, "tb-cell-note-pick", "link", tr("关联笔记", "Link note")).on_click(cx.listener(move |v, _, window, cx| notes::open_pick(v, cell, Point::default(), window, cx)))).into_any_element()
+        }))).child(action(v, "tb-cell-note-pick", "link", tr("关联笔记", "Link note")).on_click(cx.listener(move |v, _, window, cx| notes::open_pick(v, cell, Point::default(), false, window, cx)))).into_any_element()
     } else {
         div().min_h(px(44.)).px(px(12.)).flex().items_center().child(div().flex_1().min_w_0().child(cell::value_view(base, field, value, true)))
             .when(can_edit && !matches!(field.ty, FieldType::Note), |d| d.child(action(v, "tb-cell-reopen", "pen-line", tr("编辑", "Edit"))

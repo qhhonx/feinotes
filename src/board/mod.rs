@@ -213,6 +213,7 @@ pub(crate) struct ScopeStamp { content: i64, items: Option<Vec<(String, i64, i64
 #[derive(Clone, Copy)]
 pub(crate) enum ContextMenuTarget {
     Pointer(Point<Pixels>, bool),
+    #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
     SelectionToolbar(Pixels),
 }
 

@@ -1,35 +1,52 @@
 //! Touch presentation for the same board tools, property controls and contextual actions.
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 use super::tip::ExTip;
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 use web_time::Instant;
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 use super::*;
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 use crate::board::action::{BoardAction, Tool};
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 use crate::settings::tr;
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TouchPanel {
+    #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
     Tools,
     Style,
 }
 
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 const EDGE: f32 = 8.;
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 pub(super) fn dock_width(board_width: Pixels) -> f32 {
     (f32::from(board_width) - 2. * EDGE).clamp(44., 408.)
 }
 
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 const ROW_HEIGHT: f32 = 48.;
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 const FOLDED_WIDTH: f32 = 36.;
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 const GRIP_WIDTH: f32 = 24.;
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 const IDLE_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub(crate) struct TouchDock {
+    #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
     drag: Option<DockDrag>,
+    #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
     settling: Cell<Option<DockSettle>>,
+    #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
     peek: Option<EdgePeek>,
 }
 
 // The persisted position stays folded until the user actually relocates or resets it.
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 struct EdgePeek {
     activity: Rc<Cell<Instant>>,
     _timer: Task<()>,
@@ -37,10 +54,12 @@ struct EdgePeek {
 
 impl TouchDock {
     pub(crate) fn note_input(&self) {
+        #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
         if let Some(peek) = &self.peek { peek.activity.set(Instant::now()); }
     }
 }
 
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 fn peek_from_edge(me: &mut BoardView, cx: &mut Context<BoardView>) {
     let activity = Rc::new(Cell::new(Instant::now()));
     let timer = cx.spawn(async move |board, cx| {
@@ -71,10 +90,13 @@ fn peek_from_edge(me: &mut BoardView, cx: &mut Context<BoardView>) {
 }
 
 #[derive(Clone, Copy)]
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 struct DockDrag {
+    #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
     start: Point<Pixels>,
     origin: Point<Pixels>,
     delta: Point<Pixels>,
+    #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
     moved: bool,
     width: f32,
     sample: Instant,
@@ -82,6 +104,7 @@ struct DockDrag {
 }
 
 #[derive(Clone, Copy)]
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 struct DockSettle {
     from: DockGeometry,
     velocity: Point<Pixels>,
@@ -89,14 +112,18 @@ struct DockSettle {
 }
 
 #[derive(Clone, Copy)]
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 struct DockGeometry {
     center: Point<Pixels>, // relative to the safe area
     area: Size<Pixels>,
     width: f32,
+    #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
     folded: bool,
+    #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
     right_edge: bool,
 }
 
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 impl DockGeometry {
     fn new(me: &BoardView) -> Self {
         let prefs = crate::settings::prefs();
@@ -113,8 +140,13 @@ impl DockGeometry {
             point(area.width / 2., area.height)
         };
         let width = me.touch_dock.drag.map_or(width, |d| d.width);
-        let right_edge = prefs.board_dock_center.is_some_and(|p| p[0] == 1.);
-        let mut g = Self { center, area, width, folded, right_edge };
+        let mut g = Self {
+            center, area, width,
+            #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
+            folded,
+            #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
+            right_edge: prefs.board_dock_center.is_some_and(|p| p[0] == 1.),
+        };
         g.clamp_to_area();
         if let Some(motion) = me.touch_dock.settling.get() {
             let spring = SpringConfig::new(460., 2. * 460_f32.sqrt(), 1.);
@@ -150,6 +182,7 @@ impl DockGeometry {
         self.center.y = self.center.y.clamp(inset_y, self.area.height - inset_y);
     }
 
+    #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
     fn panel_space(self) -> (bool, f32) {
         let above = self.center.y >= self.area.height / 2.;
         let space = if above { self.center.y } else { self.area.height - self.center.y };
@@ -157,6 +190,7 @@ impl DockGeometry {
     }
 }
 
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 pub(super) fn selection_menu_position(me: &BoardView, x: Pixels) -> (Point<Pixels>, bool, f32) {
     let g = DockGeometry::new(me);
     let (above, room) = g.panel_space();
@@ -164,6 +198,7 @@ pub(super) fn selection_menu_position(me: &BoardView, x: Pixels) -> (Point<Pixel
     (point(x, row_y + px(if above { -30. } else { 30. })), above, room)
 }
 
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 fn settle(me: &BoardView, from: DockGeometry, velocity: Point<Pixels>, cx: &Context<BoardView>) {
     #[cfg(target_os = "ios")]
     let reduce = {
@@ -179,6 +214,7 @@ fn settle(me: &BoardView, from: DockGeometry, velocity: Point<Pixels>, cx: &Cont
     let _ = cx;
 }
 
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 fn move_grip(me: &mut BoardView, pos: Point<Pixels>, phase: TouchPhase, cx: &mut Context<BoardView>) {
     let now = Instant::now();
     if phase == TouchPhase::Started {
@@ -239,6 +275,7 @@ fn move_grip(me: &mut BoardView, pos: Point<Pixels>, phase: TouchPhase, cx: &mut
     cx.notify();
 }
 
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 fn grip(me: &BoardView, geometry: DockGeometry, cx: &Context<BoardView>) -> Stateful<Div> {
     let board = cx.entity().downgrade();
     let activity = me.touch_dock.peek.as_ref().map(|peek| peek.activity.clone());
@@ -299,6 +336,7 @@ fn grip(me: &BoardView, geometry: DockGeometry, cx: &Context<BoardView>) -> Stat
         })).child(input)
 }
 
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 fn text_button(id: impl Into<ElementId>, label: &'static str, selected: bool) -> Stateful<Div> {
     tool_icon(id, 44., selected)
         .w_auto()
@@ -307,6 +345,7 @@ fn text_button(id: impl Into<ElementId>, label: &'static str, selected: bool) ->
         .child(label)
 }
 
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 fn tools_panel(me: &BoardView, cx: &mut Context<BoardView>) -> Stateful<Div> {
     let mut grid = div().id("board-tool-grid").grid().grid_cols(5).gap(px(4.));
     for tool in toolbar::MAIN.into_iter().chain(toolbar::EXTRA) {
@@ -328,6 +367,7 @@ fn tools_panel(me: &BoardView, cx: &mut Context<BoardView>) -> Stateful<Div> {
     )
 }
 
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 fn history(me: &BoardView, redo: bool, cx: &Context<BoardView>) -> Stateful<Div> {
     let (id, name, action, available) = if redo {
         ("board-touch-redo", "redo", BoardAction::Redo, me.can_redo())
@@ -350,6 +390,7 @@ fn history(me: &BoardView, redo: bool, cx: &Context<BoardView>) -> Stateful<Div>
         })
 }
 
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 pub(super) fn viewport_controls(me: &BoardView, cx: &Context<BoardView>) -> Div {
     let run = |action: BoardAction| {
         cx.listener(move |me: &mut BoardView, _, window, cx| me.run(action.clone(), window, cx))
@@ -377,6 +418,7 @@ pub(super) fn viewport_controls(me: &BoardView, cx: &Context<BoardView>) -> Div 
         )
 }
 
+#[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
 pub(super) fn render(me: &BoardView, window: &mut Window, cx: &mut Context<BoardView>) -> Div {
     let bounds = me.bounds.get().size;
     let g = DockGeometry::new(me);

@@ -344,7 +344,7 @@ impl Painter {
             }).collect();
             &scoped
         } else { files };
-        if self.xiaolai != crate::font_downloads::font(crate::font_downloads::XIAOLAI).is_some() { self.xiaolai = !self.xiaolai; self.clear(); }
+        if self.xiaolai != crate::font_downloads::available(crate::font_downloads::XIAOLAI) { self.xiaolai = !self.xiaolai; self.clear(); }
         let m = measure(window);
         let visible = { let a = view.to_scene(clip.origin); let b = view.to_scene(clip.bottom_right()); [a[0], a[1], b[0], b[1]] };
         let b = bucket(view.zoom);
@@ -936,11 +936,11 @@ pub fn paint_fit(painter: &mut Painter, board: &Board, bounds: Bounds<Pixels>, p
 }
 
 thread_local! {
-    /// 主页 cards: painters by board version, the last few.
+    /// Folder-page cards: painters by board version, the last few.
     static CARDS: std::cell::RefCell<Vec<(u64, Painter)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// `paint_fit` for a 主页 card, with a painter kept per board version.
+/// `paint_fit` for a folder page's card, with a painter kept per board version.
 pub fn paint_card(board: &Board, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     use std::hash::{Hash, Hasher};
     let mut key = rustc_hash::FxHasher::default();

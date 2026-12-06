@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare the pinned GPUI core image-cache extension from its verified crate."""
+"""Prepare the verified GPUI core with the image-cache and upstream UI patches."""
 import argparse
 import hashlib
 import json
@@ -18,12 +18,14 @@ args = parser.parse_args()
 base = Path(__file__).resolve().parent
 metadata = json.loads((base/'patches/gpui-pre-image-cache.json').read_text())
 patch = base/'patches/gpui-pre-image-cache.patch'
+ui_patch = base/'patches/gpui-pre-upstream-ui.patch'
 def sha(path): return hashlib.sha256(path.read_bytes()).hexdigest()
 def verify(root):
     actual = {str(p.relative_to(root)):sha(p) for p in root.rglob('*') if p.is_file()}
     if actual != metadata['prepared_tree_sha256']:
         raise SystemExit('Prepared GPUI core differs from the pinned source manifest.')
-assert sha(patch) == metadata['patch_sha256'], 'GPUI patch checksum changed'
+assert sha(patch) == metadata['patch_sha256'], 'GPUI image patch checksum changed'
+assert sha(ui_patch) == metadata['upstream_ui_patch_sha256'], 'GPUI upstream UI patch checksum changed'
 destination = args.output or base/'.gpui-core'
 if destination.exists():
     verify(destination)
@@ -55,7 +57,9 @@ with tempfile.TemporaryDirectory(prefix='fei-gpui-core-') as tmp:
     source = staging/'gpui-pre-0.3.10'
     subprocess.run(['git','apply','--check',str(patch)],cwd=source,check=True)
     subprocess.run(['git','apply',str(patch)],cwd=source,check=True)
+    subprocess.run(['git','apply','--check',str(ui_patch)],cwd=source,check=True)
+    subprocess.run(['git','apply',str(ui_patch)],cwd=source,check=True)
     verify(source)
     destination.parent.mkdir(parents=True,exist_ok=True)
     shutil.copytree(source,destination)
-print('Prepared and verified GPUI core 0.3.10 image-cache extension.')
+print('Prepared and verified GPUI core 0.3.10 with image-cache and upstream UI patches.')

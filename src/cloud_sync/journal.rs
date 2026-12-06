@@ -5,7 +5,7 @@
 
 use anyhow::{Context, Result, ensure};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
-use loro::{ExportMode, LoroDoc, VersionVector};
+use loro::{EncodedBlobMode, ExportMode, LoroDoc, VersionVector};
 use crate::cloud_checkpoint::{RECENT_VERSIONS, archive_frontiers};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use rusqlite::types::{Value, ValueRef};
@@ -178,7 +178,7 @@ fn put_state(db: &Connection, key: &str, data: &[u8]) -> Result<()> {
 }
 
 const CATALOGUE_PAUSED: &str = "catalogue_replay_paused";
-const CATALOGUE_REPLAY_UPGRADE: &str = "catalogue_replay_attempted_loro_1_18";
+const CATALOGUE_REPLAY_UPGRADE: &str = "catalogue_replay_attempted_covering_checkpoint";
 const DOCUMENT_REPLAY_UPGRADE: &str = "table_alias_projection_v2";
 const SHARED_BOARD: &str = "shared_standalone_board";
 
@@ -227,6 +227,36 @@ fn open_replay_snapshot(snapshot: &[u8]) -> Result<LoroDoc, ReplayFailure> {
     with_replay_candidate(doc, |doc| doc.import(snapshot)).map(|(doc, _)| doc)
 }
 
+fn replay_catalogue_from_checkpoint(
+    edits: &[Vec<u8>],
+    local: &VersionVector,
+    peer: u64,
+) -> Option<(LoroDoc, bool)> {
+    // Replaying an overlapping snapshot as an incremental edit can panic.
+    // Start from a complete checkpoint only if it contains every local change,
+    // including any edits staged for upload during this merge.
+    for (index, checkpoint) in edits.iter().enumerate() {
+        let Ok(meta) = LoroDoc::decode_import_blob_meta(checkpoint, true) else { continue };
+        if meta.mode != EncodedBlobMode::Snapshot || !meta.partial_end_vv.includes_vv(local) {
+            continue;
+        }
+        let replay = with_replay_candidate(LoroDoc::new(), |doc| {
+            if doc.import(checkpoint)?.pending.is_some() || !doc.oplog_vv().includes_vv(local) {
+                return Ok(None);
+            }
+            let remaining: Vec<_> = edits.iter().enumerate()
+                .filter(|(other, _)| *other != index)
+                .map(|(_, edit)| edit.clone())
+                .collect();
+            let pending = doc.import_batch(&remaining)?.pending.is_some();
+            doc.set_peer_id(peer)?;
+            Ok(Some(pending))
+        });
+        if let Ok((doc, Some(pending))) = replay { return Some((doc, pending)); }
+    }
+    None
+}
+
 fn stage_catalogue(db: &Connection, peer: u64, personal: bool, writable: bool, paused: bool,
     local: &catalogue::Catalogue, seen: &catalogue::Catalogue, awaiting_predecessor: &mut bool) -> Result<Option<(LoroDoc, VersionVector)>>
 {
@@ -251,15 +281,23 @@ fn stage_catalogue(db: &Connection, peer: u64, personal: bool, writable: bool, p
         return Ok(Some((catalogue, before)));
     }
     let snapshot = catalogue.export(ExportMode::Snapshot)?;
-    let (candidate, pending) = with_replay_candidate(LoroDoc::new(), |doc| {
+    let (candidate, pending, recovered_from_checkpoint) = match with_replay_candidate(LoroDoc::new(), |doc| {
         doc.import(&snapshot)?;
         let pending = doc.import_batch(&edits)?.pending.is_some();
         doc.set_peer_id(peer)?;
         Ok(pending)
-    })?;
+    }) {
+        Ok((candidate, pending)) => (candidate, pending, false),
+        Err(error) => {
+            let Some((candidate, pending)) = replay_catalogue_from_checkpoint(&edits, &catalogue.oplog_vv(), peer) else {
+                return Err(error.into());
+            };
+            (candidate, pending, true)
+        }
+    };
     if pending {
         *awaiting_predecessor = true;
-        if paused { return Ok(None); }
+        if paused && !recovered_from_checkpoint { return Ok(None); }
         // Keep records with missing history byte-for-byte. Persist the causally
         // complete changes from this batch with the catalogue projection so a
         // lone gap cannot prevent unrelated folders and lists from updating.
@@ -559,25 +597,25 @@ fn apply_document(db: &Connection, root: &Path, id: &str, room: Option<&shared::
             |row| row.get::<_, bool>(0)).optional()?;
         if let Some(trashed) = trashed {
             let (current, _, front) = Store::read_sync_body(db, id, trashed)?;
-            if let Some(room) = room && current.comments != doc.comments {
+            if let Some(room) = room && current.fei_comments != doc.fei_comments {
                 let local = super::author_evidence::identity(&room.note, account);
                 let evidence = crate::block_authors::compact(super::author_evidence::read(db, id)?);
                 let peers: HashSet<_> = evidence.iter().filter_map(|span| span.collaborator_peer(&local)).collect();
                 let events = loro.get_map("fei-comments");
-                activity::reconcile_replies(db, id, &doc.comments, |key| !current.comments.contains_key(key)
+                activity::reconcile_replies(db, id, &doc.fei_comments, |key| !current.fei_comments.contains_key(key)
                     && events.get_last_editor(key).is_some_and(|peer| peers.contains(&peer)))?;
                 #[cfg(any(test,target_os = "ios"))]
                 let own_author = crate::settings::prefs().comment_author;
                 #[cfg(any(test,target_os = "ios"))]
-                for thread in fdl_core::comments::threads(&doc.comments).into_iter().filter(|t| !t.resolved) {
+                for thread in fdl_core::fei_comments::threads(&doc.fei_comments).into_iter().filter(|t| !t.resolved) {
                     let identity = |key: &str| events.get_last_editor(key)
                         .and_then(|peer| evidence.iter().find_map(|span| span.author_for_peer(peer)));
                     let mine = identity(thread.id).map(|who| who.id == local).unwrap_or_else(|| {
                         // An existing personal annotation can predate its first CloudKit edit.
-                        !own_author.is_empty() && current.comments.get(thread.id).is_some_and(|root| root.author == own_author)
+                        !own_author.is_empty() && current.fei_comments.get(thread.id).is_some_and(|root| root.author == own_author)
                     });
                     if !mine { continue; }
-                    for reply in thread.messages.iter().skip(1).filter(|m| !current.comments.contains_key(m.id)) {
+                    for reply in thread.messages.iter().skip(1).filter(|m| !current.fei_comments.contains_key(m.id)) {
                         if let Some(who) = identity(reply.id).filter(|who| who.id != local) {
                             let preview: String = reply.text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
                             db.execute("INSERT OR IGNORE INTO shared_reply_alerts VALUES (?1,?2,?3,?4,?5,?6)",
@@ -840,7 +878,7 @@ impl Journal {
         let result = store.save_sqlite_with(id, doc, |tx, _| {
             let (seen, front) = revision(tx, id)?;
             if shared && !activity::unread_replies(tx, id)?.is_empty() {
-                activity::reconcile_replies(tx, id, &doc.comments, |_| false)?;
+                activity::reconcile_replies(tx, id, &doc.fei_comments, |_| false)?;
             }
             if let Some((old, history)) = active {
                 let before = history.doc.oplog_vv();
@@ -1440,7 +1478,7 @@ impl Journal {
         // decode the entire library index again just to fetch a CloudKit page.
         let version: i64 = self.db.pragma_query_value(None, "data_version", |row| row.get(0))?;
         let paused = self.catalogue_paused()?;
-        // Retry an existing pause once after the Loro upgrade. Keep the
+        // Retry an existing pause once with checkpoint recovery. Keep the
         // durable pause if its original records still cannot be applied.
         let upgraded = paused && get_state(&self.db, CATALOGUE_REPLAY_UPGRADE)?.is_none();
         let document_recovery_available = get_state(&self.db, DOCUMENT_REPLAY_UPGRADE)?.is_none();
@@ -2040,6 +2078,46 @@ fn stalled_apply_refetches_a_missing_predecessor_without_discarding_queues() -> 
 
 #[cfg(test)]
 #[test]
+fn covering_checkpoint_recovers_catalogue_without_discarding_pending_or_local_history() -> Result<()> {
+    let local = LoroDoc::new();
+    local.set_peer_id(50)?;
+    local.get_map("entries").insert("local", true)?;
+    local.get_map("purged-entries").insert("purged", true)?;
+    let local_version = local.oplog_vv();
+
+    let cloud = local.fork();
+    cloud.set_peer_id(51)?;
+    cloud.get_map("entries").insert("checkpoint", true)?;
+    let checkpoint = cloud.export(ExportMode::Snapshot)?;
+    let checkpoint_version = cloud.oplog_vv();
+    cloud.get_map("entries").insert("ready", true)?;
+    let ready = cloud.export(ExportMode::updates(&checkpoint_version))?;
+    let missing_version = cloud.oplog_vv();
+    cloud.get_map("entries").insert("predecessor", true)?;
+    let predecessor = cloud.export(ExportMode::updates(&missing_version))?;
+    let after_predecessor = cloud.oplog_vv();
+    cloud.get_map("entries").insert("pending", true)?;
+    let pending = cloud.export(ExportMode::updates(&after_predecessor))?;
+
+    let (recovered, awaiting) = replay_catalogue_from_checkpoint(
+        &[checkpoint.clone(), pending.clone(), ready], &local_version, 50,
+    ).context("Missing recovery from covering checkpoint")?;
+    assert!(awaiting);
+    assert!(recovered.oplog_vv().includes_vv(&local_version));
+    for entry in ["local", "checkpoint", "ready"] {
+        assert!(recovered.get_map("entries").get(entry).is_some());
+    }
+    assert!(recovered.get_map("purged-entries").get("purged").is_some());
+    recovered.import_batch(&[predecessor, pending])?;
+    assert_eq!(recovered.get_deep_value(), cloud.get_deep_value());
+
+    local.get_map("entries").insert("outbox-only", true)?;
+    assert!(replay_catalogue_from_checkpoint(&[checkpoint], &local.oplog_vv(), 50).is_none());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
 fn catalogue_continues_applying_independent_folders_while_a_predecessor_is_missing() -> Result<()> {
     let fixture = HistoryFixture::new()?;
     let remote = HistoryFixture::new()?;
@@ -2185,7 +2263,7 @@ fn restores_existing_xml_and_compressed_versions_from_the_same_library() -> Resu
 #[test]
 fn anchored_comments_survive_personal_and_shared_sync_and_history_compaction() -> Result<()> {
     use crate::model::CellRange;
-    use fdl_core::comments::{self, Anchor, Change, CommentEvent};
+    use fdl_core::fei_comments::{Anchor, Change, CommentEvent};
     for participant in [false, true] {
         let source = HistoryFixture::new()?;
         let destination = HistoryFixture::new()?;
@@ -2219,15 +2297,15 @@ fn anchored_comments_survive_personal_and_shared_sync_and_history_compaction() -
         let board_anchor = Anchor::on_block(&core, board, "Board".into(), true).unwrap();
         let cell_anchor = Anchor::on_cells(&core, table, emphasis, "A1".into(), true).unwrap();
         for (index, (key, anchor)) in [("board", board_anchor), ("cell", cell_anchor)].into_iter().enumerate() {
-            std::sync::Arc::make_mut(&mut core.doc.comments).insert(key.into(), CommentEvent {
+            std::sync::Arc::make_mut(&mut core.doc.fei_comments).insert(key.into(), CommentEvent {
                 thread: key.into(), order: index as u64 + 1, time: 1, author: "qa".into(),
                 change: Change::Start { anchor: vec![anchor], text: "Please review".into() },
             });
             journal.save(&mut store, &id, &core).with_context(|| format!("save {key} comment (shared={participant})"))?;
         }
-        let expected = core.doc.comments.clone();
+        let expected = core.doc.fei_comments.clone();
         let state = journal.text_state(&id)?.context("missing updated note")?;
-        assert_eq!(content::render(&state).context("render sender snapshot")?.comments, expected);
+        assert_eq!(content::render(&state).context("render sender snapshot")?.fei_comments, expected);
         let mut receiver = Journal::open(&destination.0, None)?;
         let initial_edit = Edit { id: uuid::Uuid::new_v4().to_string(), note: id.clone(),
             data: super::Bytes(initial.export(ExportMode::Snapshot)?), collaborator: false, author: None };
@@ -2238,23 +2316,23 @@ fn anchored_comments_survive_personal_and_shared_sync_and_history_compaction() -
             room_access: participant.then_some(Access::ReadOnly), upload_quota_exceeded: false, #[cfg(feature = "devtools")] cursor_replayed: false })?;
         receiver.merge(&Default::default()).context("merge received edits")?;
         let downloaded = receiver.text_state(&id)?.context("missing received note")?;
-        assert_eq!(content::render(&downloaded).context("render receiver snapshot")?.comments, expected);
+        assert_eq!(content::render(&downloaded).context("render receiver snapshot")?.fei_comments, expected);
         let compacted = retention::compact(&receiver.db, &id, &downloaded)?.context("missing checkpoint")?
             .snapshot.context("missing compacted data")?;
         let (_, bytes) = retention::unpack(&compacted.data.0)?;
         let restored = Core::new(content::render(&content::open(bytes)?).context("render retained checkpoint")?);
-        assert_eq!(restored.doc.comments, expected);
-        let cards = comments::threads(&restored.doc.comments);
+        assert_eq!(restored.doc.fei_comments, expected);
+        let cards = fdl_core::fei_comments::threads(&restored.doc.fei_comments);
         assert_eq!(cards[0].anchor[0].object_block(&restored), Some(board));
         assert_eq!(cards[1].anchor[0].object_block(&restored), Some(table));
         assert_eq!(cards[1].anchor[0].object_cells(restored.table(table).unwrap()), Some((vec![0], vec![0])));
         let version = archive(&receiver.db, &id, &restored.doc, "", true)?;
         let encoding: String = receiver.db.query_row("SELECT typeof(body) FROM sync_history WHERE sequence = ?1", [version], |r| r.get(0))?;
         assert_eq!(encoding, "blob");
-        assert_eq!(receiver.version(&id, version)?.0.comments, expected);
+        assert_eq!(receiver.version(&id, version)?.0.fei_comments, expected);
         if participant {
             journal.access = Some(Access::ReadOnly);
-            assert_eq!(store.load(&id)?.comments, expected);
+            assert_eq!(store.load(&id)?.fei_comments, expected);
             assert!(journal.save(&mut store, &id, &core).is_err());
         }
     }
@@ -2264,7 +2342,7 @@ fn anchored_comments_survive_personal_and_shared_sync_and_history_compaction() -
 #[cfg(test)]
 #[test]
 fn shared_reply_receipts_follow_visible_replies_and_survive_replay() -> Result<()> {
-    use fdl_core::comments::{Change, CommentEvent};
+    use fdl_core::fei_comments::{Change, CommentEvent};
     let fixture = HistoryFixture::new()?;
     let id = uuid::Uuid::new_v4().to_string();
     let room = shared::Room { scope: shared::Scope { note: id.clone(), owner: None, folder: false }, title: "Review".into() };
@@ -2273,7 +2351,7 @@ fn shared_reply_receipts_follow_visible_replies_and_survive_replay() -> Result<(
     let mut receiver = Journal::open(&fixture.0, None)?;
     let mut body = crate::docxml::parse("<title>Review</title><p>Document</p>")?;
     let add = |doc: &mut Document, key: &str, change, author: &str| {
-        let events = std::sync::Arc::make_mut(&mut doc.comments);
+        let events = std::sync::Arc::make_mut(&mut doc.fei_comments);
         events.insert(key.into(), CommentEvent { thread: "root".into(), time: 1, order: events.len() as u64,
             author: author.into(), change });
     };
@@ -2318,7 +2396,7 @@ fn shared_reply_receipts_follow_visible_replies_and_survive_replay() -> Result<(
 #[cfg(test)]
 #[test]
 fn reply_notification_is_directed_by_account_and_deduplicated() -> Result<()> {
-    use fdl_core::comments::{Change, CommentEvent};
+    use fdl_core::fei_comments::{Change, CommentEvent};
     let fixture = HistoryFixture::new()?;
     let note = uuid::Uuid::new_v4().to_string();
     let room = shared::Room { scope: shared::Scope { note:note.clone(),owner:None,folder:false },title:"Review".into() };
@@ -2331,7 +2409,7 @@ fn reply_notification_is_directed_by_account_and_deduplicated() -> Result<()> {
     let remote = "b".repeat(32);
     let mut add = |key:&str,thread:&str,change,peer:u64,identity:&str| -> Result<()> {
         let source = receiver.text_state(&note)?.unwrap();
-        let events = std::sync::Arc::make_mut(&mut doc.comments);
+        let events = std::sync::Arc::make_mut(&mut doc.fei_comments);
         events.insert(key.into(),CommentEvent {thread:thread.into(),order:events.len() as u64,time:1,author:format!("device-{peer}"),change});
         let edit = Edit {id:uuid::Uuid::new_v4().to_string(),note:note.clone(),collaborator:identity != me,
             author:Some(crate::block_authors::Identity {id:identity.into(),name:Some("Reviewer".into()),owner:false}),

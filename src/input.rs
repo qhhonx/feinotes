@@ -13,8 +13,15 @@ use unicode_segmentation::UnicodeSegmentation;
 
 actions!(
     field,
-    [Backspace, DeleteToHome, Delete, Left, Right, SelectLeft, SelectRight, WordLeft, WordRight, SelectWordLeft, SelectWordRight, Home, End, SelectAll, Copy, Cut, Paste, Submit, ShiftSubmit, Cancel, Up, Down, Swallow, Tab, ShiftTab]
+    [Backspace, DeleteToHome, Delete, Left, Right, SelectLeft, SelectRight, WordLeft, WordRight, SelectWordLeft, SelectWordRight, Home, End, SelectAll, Copy, Cut, Paste, Submit, ShiftSubmit, Cancel, Up, Down, Undo, Redo, Tab, ShiftTab]
 );
+
+/// `r` inside `s` on character boundaries: an input method's offsets can be stale (#505), and a
+/// slice past the end panics in the window procedure, which can't unwind.
+pub(crate) fn clamp_range(s: &str, r: Range<usize>) -> Range<usize> {
+    let e = s.floor_char_boundary(r.end);
+    s.floor_char_boundary(r.start).min(e)..e
+}
 
 pub fn bind_keys(cx: &mut App) {
     let c = Some("TextField");
@@ -48,8 +55,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-n", Down, c),
         KeyBinding::new("tab", Tab, c),
         KeyBinding::new("shift-tab", ShiftTab, c),
-        KeyBinding::new("cmd-z", Swallow, c),
-        KeyBinding::new("cmd-shift-z", Swallow, c),
+        // the field's own typing, as any native field (飞书's cell editor too); `undo`
+        KeyBinding::new("cmd-z", Undo, c),
+        KeyBinding::new("cmd-shift-z", Redo, c),
     ]);
 }
 
@@ -105,7 +113,7 @@ pub struct TextField {
     pub shift: Point<Pixels>,
     /// Longest text in chars (longer input is cut off).
     pub max_len: Option<usize>,
-    /// Only ASCII digits get in (number inputs).
+    /// Only digits get in, full-width ones as ASCII (number inputs, a sign-in code).
     pub digits: bool,
     /// Tab / Shift+Tab emit events instead of reaching the parent.
     pub tab_events: bool,
@@ -119,6 +127,43 @@ pub struct TextField {
     pointer_hidden: bool,
     /// Horizontal scroll of a single-line field, shared with its text element.
     scroll: Rc<Cell<Pixels>>,
+    /// What ⌘Z / ⌘⇧Z go back and forth through.
+    history: History,
+}
+
+/// The text and selection a field had before (or after) one step.
+#[derive(Clone, Debug, PartialEq)]
+struct Snapshot { text: String, sel: Range<usize>, reversed: bool }
+
+/// Steps a field remembers.
+const UNDO_DEPTH: usize = 100;
+
+/// A field's steps: the state before each, and those undone.
+#[derive(Default)]
+struct History {
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    /// Where the caret was left by typing: the next character typed there joins that step.
+    typing_at: Option<usize>,
+}
+
+impl History {
+    /// `now` is about to change at `at` (an insertion when `insert`): a new step, unless it carries on
+    /// the typing just before it.
+    fn remember(&mut self, now: Snapshot, at: usize, insert: bool) {
+        if insert && self.typing_at == Some(at) { return; }
+        self.undo.push(now);
+        if self.undo.len() > UNDO_DEPTH { self.undo.remove(0); }
+        self.redo.clear();
+    }
+
+    /// ⌘Z (`back`) or ⌘⇧Z from `now`: the state to show, none with nothing to go to.
+    fn step(&mut self, back: bool, now: Snapshot) -> Option<Snapshot> {
+        let to = if back { self.undo.pop() } else { self.redo.pop() }?;
+        if back { self.redo.push(now) } else { self.undo.push(now) }
+        self.typing_at = None;
+        Some(to)
+    }
 }
 
 impl EventEmitter<TextFieldEvent> for TextField {}
@@ -132,7 +177,7 @@ impl Focusable for TextField {
 impl TextField {
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         TextField {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             text: String::new(),
             sel: 0..0,
             reversed: false,
@@ -162,6 +207,7 @@ impl TextField {
             selecting: false,
             pointer_hidden: false,
             scroll: Rc::new(Cell::new(px(0.))),
+            history: History::default(),
         }
     }
 
@@ -170,16 +216,52 @@ impl TextField {
         cx.notify();
     }
 
+    /// New text from outside (a cell opened, a field reset): what was typed before is no longer undone.
     pub fn set_text(&mut self, s: &str, cx: &mut Context<Self>) {
         self.text = s.to_string();
         self.sel = self.text.len()..self.text.len();
         self.marked = None;
+        self.forget_history();
         cx.notify();
+    }
+
+    /// `text` as the field's start, then `typed` over all of it as typing: ⌘Z goes back to `text` (a cell
+    /// typed over without opening it first).
+    pub fn set_text_typed_over(&mut self, text: &str, typed: &str, cx: &mut Context<Self>) {
+        self.set_text(text, cx);
+        self.replace(0..self.text.len(), typed, cx);
+        self.history.typing_at = Some(self.sel.end);
+    }
+
+    fn forget_history(&mut self) { self.history = History::default(); }
+
+    fn snapshot(&self) -> Snapshot { Snapshot { text: self.text.clone(), sel: self.sel.clone(), reversed: self.reversed } }
+
+    fn remember(&mut self, at: usize, insert: bool) { let now = self.snapshot(); self.history.remember(now, at, insert); }
+
+    /// ⌘Z (`back`) or ⌘⇧Z: false with nothing to go to.
+    fn step(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
+        let now = self.snapshot();
+        let Some(to) = self.history.step(back, now) else { return false };
+        (self.text, self.sel, self.reversed) = (to.text, to.sel, to.reversed);
+        self.marked = None;
+        cx.emit(TextFieldEvent::Changed);
+        cx.notify();
+        true
     }
 
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
         self.sel = 0..self.text.len();
         self.reversed = false;
+        cx.notify();
+    }
+
+    /// Put the caret after the last character (a rendered caption opening its
+    /// source has no click position to map).
+    pub(crate) fn caret_to_end(&mut self, cx: &mut Context<Self>) {
+        self.sel = self.text.len()..self.text.len();
+        self.reversed = false;
+        self.marked = None;
         cx.notify();
     }
 
@@ -197,6 +279,11 @@ impl TextField {
     /// The selection (byte offsets; empty: the caret).
     pub fn selection(&self) -> Range<usize> { self.sel.clone() }
 
+    /// What is typed, without what an input method is still composing (the letters of 拼音
+    /// before a word is chosen): what a list filters by, so it holds still while a word is
+    /// picked (#563).
+    pub fn query(&self) -> std::borrow::Cow<'_, str> { without_marked(&self.text, self.marked8()) }
+
     pub fn is_focused(&self, window: &Window) -> bool {
         self.focus.is_focused(window)
     }
@@ -206,12 +293,14 @@ impl TextField {
     }
 
     fn move_to(&mut self, o: usize, cx: &mut Context<Self>) {
+        self.history.typing_at = None;
         self.sel = o..o;
         self.reversed = false;
         cx.notify();
     }
 
     fn select_to(&mut self, o: usize, cx: &mut Context<Self>) {
+        self.history.typing_at = None;
         if self.reversed {
             self.sel.start = o;
         } else {
@@ -232,12 +321,18 @@ impl TextField {
         self.text.grapheme_indices(true).find_map(|(i, _)| (i > o).then_some(i)).unwrap_or(self.text.len())
     }
 
-    fn replace(&mut self, range: Range<usize>, s: &str, cx: &mut Context<Self>) {
+    fn replace(&mut self, range: Range<usize>, s: &str, cx: &mut Context<Self>) { self.replace_as(range, s, true, cx) }
+
+    /// `replace`, a step of its own or joined to the typing before it; not `record`ed: a composition's
+    /// end (its start was).
+    fn replace_as(&mut self, range: Range<usize>, s: &str, record: bool, cx: &mut Context<Self>) {
         let range = clamp_range(&self.text, range);
-        self.marked = None;
+        let typed = range.is_empty() && !s.is_empty() && !s.contains(['\n', '\r']);
+        if record { self.remember(range.start, typed); }
         let mut s = if self.multiline { s.replace("\r\n", "\n").replace('\r', "\n") } else { s.replace(['\n', '\r'], " ") };
         if self.digits {
-            s.retain(|c| c.is_ascii_digit());
+            // full-width digits (a Chinese or Japanese input method) count as theirs
+            s = s.chars().filter_map(|c| match c { '0'..='9' => Some(c), '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32), _ => None }).collect();
         }
         if let Some(max) = self.max_len {
             let room = max.saturating_sub(self.text.chars().count() - self.text[range.clone()].chars().count());
@@ -245,10 +340,13 @@ impl TextField {
                 s.truncate(cut);
             }
         }
+        // a key's edit (Backspace, ⌘X, ⌘V…) ends a composition: its old range would outlive the text (#505)
+        if record { self.marked = None; }
         self.text.replace_range(range.clone(), &s);
         let o = range.start + s.len();
         self.sel = o..o;
         self.reversed = false;
+        self.history.typing_at = (typed || !record).then_some(o);
         cx.emit(TextFieldEvent::Changed);
         cx.notify();
     }
@@ -380,10 +478,14 @@ impl TextField {
         cx.emit(TextFieldEvent::ShiftSubmit);
     }
 
-    fn swallow(&mut self, _: &Swallow, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.multiline {
-            cx.propagate();
-        }
+    /// ⌘Z / ⌘⇧Z: the field's own steps. With none left a single-line field lets the keys go on (a table's
+    /// cell: nowhere, its table waits until the cell is left), a multi-line one keeps them.
+    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.step(true, cx) && !self.multiline { cx.propagate(); }
+    }
+
+    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.step(false, cx) && !self.multiline { cx.propagate(); }
     }
 
     fn tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
@@ -472,41 +574,56 @@ impl TextField {
         self.selecting = false;
     }
 
-    fn range16(&self, r: &Range<usize>) -> Range<usize> {
-        to16(&self.text, r.start)..to16(&self.text, r.end)
-    }
-
+    // utf16 helpers
+    fn to16(&self, o: usize) -> usize { to16(&self.text, o) }
+    fn range16(&self, r: &Range<usize>) -> Range<usize> { self.to16(r.start)..self.to16(r.end) }
     fn marked8(&self) -> Option<Range<usize>> { live_marked(&self.text, self.marked.clone()) }
 }
 
-/// A platform input method can retain offsets across ordinary key edits.
-pub(crate) fn clamp_range(text: &str, range: Range<usize>) -> Range<usize> {
-    let end = text.floor_char_boundary(range.end);
-    text.floor_char_boundary(range.start).min(end)..end
-}
+// What an input method's calls do to a field's text, apart from the field so tests drive them without a
+// window. Every offset from outside is clamped first: a slice past the end panics inside the window
+// procedure, which can't unwind, and the app is gone (#505).
 
-pub(crate) fn to16(text: &str, offset: usize) -> usize { text[..text.floor_char_boundary(offset)].encode_utf16().count() }
+pub(crate) fn to16(s: &str, o: usize) -> usize { s[..s.floor_char_boundary(o)].encode_utf16().count() }
 
-fn from16(text: &str, offset: usize) -> usize {
-    let mut units = 0;
-    for (i, ch) in text.char_indices() {
-        if units >= offset { return i; }
-        units += ch.len_utf16();
+pub(crate) fn from16(s: &str, o16: usize) -> usize {
+    let mut n = 0;
+    for (i, ch) in s.char_indices() {
+        if n >= o16 {
+            return i;
+        }
+        n += ch.len_utf16();
     }
-    text.len()
+    s.len()
 }
 
-pub(crate) fn range8(text: &str, range: Range<usize>) -> Range<usize> {
-    let end = from16(text, range.end);
-    from16(text, range.start).min(end)..end
+pub(crate) fn range8(s: &str, r: Range<usize>) -> Range<usize> {
+    let e = from16(s, r.end);
+    from16(s, r.start).min(e)..e
 }
 
-pub(crate) fn live_marked(text: &str, marked: Option<Range<usize>>) -> Option<Range<usize>> {
-    marked.filter(|r| clamp_range(text, r.clone()) == *r)
+/// `s` without the composition `marked` (live, from `live_marked`).
+fn without_marked(s: &str, marked: Option<Range<usize>>) -> std::borrow::Cow<'_, str> {
+    match marked { Some(r) if !r.is_empty() => format!("{}{}", &s[..r.start], &s[r.end..]).into(), _ => s.into() }
 }
 
-fn composition_range(text: &str, selection: &Range<usize>, marked: Option<Range<usize>>, range: Option<Range<usize>>) -> Range<usize> {
-    range.map(|r| range8(text, r)).or_else(|| live_marked(text, marked)).unwrap_or_else(|| clamp_range(text, selection.clone()))
+/// The composition still in the text: a stale one (the text changed under it) reads as none.
+pub(crate) fn live_marked(s: &str, marked: Option<Range<usize>>) -> Option<Range<usize>> { marked.filter(|r| clamp_range(s, r.clone()) == *r) }
+
+/// What a composition replaces: `range16` (UTF-16, the platform's), or the composition so far, or the selection.
+fn compose_range(s: &str, sel: &Range<usize>, marked: Option<Range<usize>>, range16: Option<Range<usize>>) -> Range<usize> {
+    clamp_range(s, range16.map(|r| range8(s, r)).or(live_marked(s, marked)).unwrap_or(sel.clone()))
+}
+
+/// `replace_and_mark_text_in_range`: `s` in place of `compose_range`, the composition from now on;
+/// the new selection (`new_sel16` within `s`, else after it) and composition.
+fn compose(text: &mut String, sel: &Range<usize>, marked: Option<Range<usize>>, range16: Option<Range<usize>>, s: &str, new_sel16: Option<Range<usize>>) -> (Range<usize>, Option<Range<usize>>) {
+    let r = compose_range(text, sel, marked, range16);
+    text.replace_range(r.clone(), s);
+    let marked = (!s.is_empty()).then(|| r.start..r.start + s.len());
+    let end = r.start + s.len();
+    let sel = new_sel16.map(|ns| { let base = to16(text, r.start); range8(text, base.saturating_add(ns.start)..base.saturating_add(ns.end)) }).unwrap_or(end..end);
+    (sel, marked)
 }
 
 impl EntityInputHandler for TextField {
@@ -538,9 +655,11 @@ impl EntityInputHandler for TextField {
 
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, s: &str, _: &mut Window, cx: &mut Context<Self>) {
         self.pointer_hidden = true;
-        let r = composition_range(&self.text, &self.sel, self.marked.clone(), range);
+        let r = compose_range(&self.text, &self.sel, self.marked.clone(), range);
+        // a composition ends: its step began with it
+        let composed = self.marked8().is_some();
         self.marked = None;
-        self.replace(r, s, cx);
+        self.replace_as(r, s, !composed, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -552,16 +671,13 @@ impl EntityInputHandler for TextField {
         cx: &mut Context<Self>,
     ) {
         self.pointer_hidden = true;
-        let r = composition_range(&self.text, &self.sel, self.marked.clone(), range);
-        self.text.replace_range(r.clone(), s);
-        self.marked = (!s.is_empty()).then(|| r.start..r.start + s.len());
-        let sel = new_sel
-            .map(|ns| {
-                let base = to16(&self.text, r.start);
-                range8(&self.text, base.saturating_add(ns.start)..base.saturating_add(ns.end))
-            })
-            .unwrap_or(r.start + s.len()..r.start + s.len());
-        self.sel = sel;
+        // a composition begins: one step for all of it
+        if self.marked8().is_none() {
+            let r = compose_range(&self.text, &self.sel, self.marked.clone(), range.clone());
+            self.remember(r.start, r.is_empty());
+        }
+        let (sel, marked) = compose(&mut self.text, &self.sel, self.marked.clone(), range, s, new_sel);
+        (self.sel, self.marked) = (sel, marked);
         self.reversed = false;
         cx.emit(TextFieldEvent::Changed);
         cx.notify();
@@ -617,12 +733,17 @@ impl Render for TextField {
             caret: Some(self.cursor()),
             caret_row_end: false,
             fit_content: false,
+            inert: false,
             marked: self.marked8(),
             cache: self.cache.clone(),
             show_caret: focused && !self.hide_caret && self.sel.is_empty(),
+            block_caret: false,
+            line_select: false,
             highlight: None,
             found: vec![],
+            spelling: vec![],
             comments: vec![],
+            fei_comments: vec![],
             author_marks: vec![],
             eq_counter: 0,
             button_edit: None,
@@ -662,7 +783,8 @@ impl Render for TextField {
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::up))
             .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::swallow))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::tab))
             .on_action(cx.listener(Self::shift_tab))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_down))
@@ -698,13 +820,86 @@ impl Render for TextField {
 
 #[cfg(test)]
 mod tests {
+    // (`test` here is GPUI's, through the glob)
     use super::*;
+
+    fn at(text: &str) -> Snapshot { Snapshot { text: text.into(), sel: text.len()..text.len(), reversed: false } }
+
+    /// Typing is one step until the caret moves or something else changes the text; undo and redo
+    /// go back and forth through the steps; a new step drops what was undone.
+    #[core::prelude::v1::test]
+    fn typing_joins_one_step() {
+        let mut h = History::default();
+        // 「三体」 typed over with 「改过」, then 「了」 typed on: one step, back to 「三体」
+        h.remember(at("三体"), 0, false);
+        h.typing_at = Some(6);
+        h.remember(at("改过"), 6, true);
+        h.typing_at = Some(9);
+        assert_eq!(h.undo.len(), 1);
+        // the caret moved, then typed: a step of its own
+        h.typing_at = None;
+        h.remember(at("改过了"), 3, true);
+        assert_eq!(h.undo.len(), 2);
+        assert_eq!(h.step(true, at("改x过了")), Some(at("改过了")));
+        assert_eq!(h.step(true, at("改过了")), Some(at("三体")));
+        assert_eq!(h.step(true, at("三体")), None);
+        assert_eq!(h.step(false, at("三体")), Some(at("改过了")));
+        // a new step: the redo is gone
+        h.remember(at("改过了"), 0, false);
+        assert_eq!(h.step(false, at("")), None);
+    }
+
+    /// #563: a list filters by what is typed, not the 拼音 still being composed after it.
+    #[core::prelude::v1::test]
+    fn the_query_leaves_out_the_composition() {
+        let (mut text, mut sel, mut marked) = ("笔记".to_string(), 6..6, None);
+        for n in 1..=3 {
+            (sel, marked) = compose(&mut text, &sel, marked, None, &"xia"[..n], Some(n..n));
+        }
+        assert_eq!(text, "笔记xia");
+        assert_eq!((without_marked(&text, live_marked(&text, marked)).as_ref(), sel), ("笔记", 9..9));
+        assert_eq!(without_marked(&text, None), "笔记xia");
+    }
+
+    /// #505: 「xia」 composing, the field emptied under it (⌘X, Backspace…), then the input method
+    /// composes again with the old range still marked: no slice past the end.
+    #[core::prelude::v1::test]
+    fn composing_after_the_text_is_emptied() {
+        let (mut text, mut sel, mut marked) = (String::new(), 0..0, None);
+        for n in 1..=3 {
+            (sel, marked) = compose(&mut text, &sel, marked, None, &"xia"[..n], Some(n..n));
+        }
+        assert_eq!((text.as_str(), &sel, &marked), ("xia", &(3..3), &Some(0..3)));
+        // emptied, the composition left behind (what a key's edit did before the fix)
+        text.clear();
+        sel = 0..0;
+        assert_eq!(live_marked(&text, marked.clone()), None);
+        (sel, marked) = compose(&mut text, &sel, marked, None, "x", Some(1..1));
+        assert_eq!((text.as_str(), &sel, &marked), ("x", &(1..1), &Some(0..1)));
+        // offsets past the end, backwards, or inside a character, from the platform
+        let back = |a, b| Range { start: a, end: b };
+        let mut t = "中文".to_string();
+        (sel, marked) = compose(&mut t, &(0..0), Some(2..9), Some(back(5, 1)), "x", Some(back(7, 3)));
+        assert_eq!((t.as_str(), sel.start <= sel.end, sel.end <= t.len()), ("中x文", true, true));
+        assert!(marked.is_some_and(|m| t.is_char_boundary(m.start) && t.is_char_boundary(m.end)));
+        assert_eq!(compose_range("中文", &(9..9), Some(1..4), None), 6..6);
+        assert_eq!((to16("中文", 4), from16("中文", 9), range8("中文", back(9, 1))), (1, 6, 3..3));
+        assert_eq!(clamp_range("", 1..2), 0..0);
+    }
+
+    #[core::prelude::v1::test]
+    fn filtering_excludes_only_the_marked_range() {
+        let text = "笔xia记";
+        assert_eq!(super::without_marked(text, super::live_marked(text, Some(3..6))), "笔记");
+        assert_eq!(super::without_marked(text, super::live_marked(text, Some(1..6))), text);
+        assert_eq!(super::without_marked(text, None), text);
+    }
 
     #[core::prelude::v1::test]
     fn composing_after_text_is_emptied_ignores_the_old_mark() {
-        assert_eq!(composition_range("xia", &(3..3), Some(0..3), None), 0..3);
-        assert_eq!(composition_range("", &(0..0), Some(0..3), None), 0..0);
-        assert_eq!(composition_range("中文", &(3..3), Some(1..6), None), 3..3);
+        assert_eq!(compose_range("xia", &(3..3), Some(0..3), None), 0..3);
+        assert_eq!(compose_range("", &(0..0), Some(0..3), None), 0..0);
+        assert_eq!(compose_range("中文", &(3..3), Some(1..6), None), 3..3);
         let reversed = Range { start: usize::MAX, end: 1 };
         assert_eq!(range8("中🙂文", reversed), 3..3);
         assert_eq!(to16("中🙂文", 4), 1);

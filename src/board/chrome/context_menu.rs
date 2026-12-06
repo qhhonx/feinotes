@@ -94,6 +94,7 @@ pub(super) fn items(me: &BoardView, on_element: bool) -> Vec<Item> {
 pub(crate) fn render(me: &BoardView, _window: &mut Window, cx: &mut Context<BoardView>) -> Option<AnyElement> {
     use crate::board::ContextMenuTarget;
     let (pos, on_element, anchor, room) = match me.menu? {
+        #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
         ContextMenuTarget::SelectionToolbar(x) => {
             let (pos, above, room) = touch::selection_menu_position(me, x);
             (pos, true, if above { Anchor::BottomRight } else { Anchor::TopRight }, room)
@@ -106,7 +107,7 @@ pub(crate) fn render(me: &BoardView, _window: &mut Window, cx: &mut Context<Boar
             (pos, selected, anchor, (above.max(below) - 8.).max(44.))
         }
     };
-    let menu = eat(Popover::new("board-context-menu").menu().min_w(px(152.)))
+    let menu = eat(Popover::new("board-context-menu").menu().w(px(crate::design::menu_w::SM)))
         .when(me.touch_layout, |d| d.fit(room))
         .on_mouse_down_out(cx.listener(|me, _, _, cx| me.close_context_menu(cx)));
     let menu = append_items(menu, me, on_element, cx);

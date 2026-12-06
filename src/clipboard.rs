@@ -14,7 +14,7 @@ pub static FAKE_CLIPBOARD: std::sync::Mutex<Option<FakeClipboard>> = std::sync::
 /// Prefer HTML, then decode native RTF/RTFD through AppKit. GPUI reads
 /// only plain text and images; Notes and TextEdit often supply RTF instead.
 #[cfg(target_os = "macos")]
-pub fn clipboard_html() -> Option<String> {
+pub fn clipboard_html(_item: Option<&gpui::ClipboardItem>) -> Option<String> {
     use objc::runtime::Object;
     use objc::{class, msg_send, sel, sel_impl};
     const TYPE: &str = "public.html";
@@ -111,7 +111,7 @@ mod tests {
 }
 
 #[cfg(target_os = "ios")]
-pub fn clipboard_html() -> Option<String> {
+pub fn clipboard_html(_item: Option<&gpui::ClipboardItem>) -> Option<String> {
     unsafe extern "C" { fn fei_ios_clipboard_html() -> *mut std::ffi::c_char; fn free(value: *mut std::ffi::c_void); }
     let value = unsafe { fei_ios_clipboard_html() };
     if value.is_null() { return None; }
@@ -120,7 +120,35 @@ pub fn clipboard_html() -> Option<String> {
     Some(html)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "ios", all(target_family = "wasm", feature = "web-sync"))))]
-pub fn clipboard_html() -> Option<String> {
-    None
+/// Windows: `HTML Format` (CF_HTML), the page after its header; Linux: the `text/html`
+/// target (X11 and Wayland). The vendored gpui reads them with the text.
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+pub fn clipboard_html(item: Option<&gpui::ClipboardItem>) -> Option<String> {
+    let html = item?.entries().iter().find_map(|e| match e {
+        gpui::ClipboardEntry::String(s) => s.html.as_deref(),
+        _ => None,
+    })?;
+    Some(fdl_core::clip_html::cf_html_page(html)).filter(|h| !h.trim().is_empty())
+}
+
+/// Our copy for the clipboard: the text, the blocks as DocxXML for pasting
+/// back here and as HTML for Word, browsers and online documents (Feishu
+/// pastes the HTML): CF_HTML on Windows, a page elsewhere (`public.html`,
+/// `text/html`). A copy of pictures alone is the picture itself instead of
+/// HTML: chat inputs (豆包, WorkBuddy) paste images, not HTML, and Feishu's
+/// chat input takes an HTML picture as nothing. Not with text: WeChat would
+/// send the picture and drop the text.
+#[cfg(not(target_os = "ios"))]
+pub fn copied(text: String, xml: String, blocks: &[fdl_core::model::Block], library_root: &std::path::Path) -> gpui::ClipboardItem {
+    use fdl_core::clip_html::{blocks_to_html, cf_html, html_page};
+    let s = gpui::ClipboardString::new(text).with_json_metadata(xml);
+    if let Some((bytes, mime)) = fdl_core::clip_html::picture_only(blocks, library_root) {
+        let format = match mime { "image/png" => gpui::ImageFormat::Png, "image/jpeg" => gpui::ImageFormat::Jpeg, "image/gif" => gpui::ImageFormat::Gif, "image/webp" => gpui::ImageFormat::Webp, _ => gpui::ImageFormat::Bmp };
+        let entries = vec![gpui::ClipboardEntry::String(s), gpui::ClipboardEntry::Image(gpui::Image::from_bytes(format, bytes))];
+        return gpui::ClipboardItem { entries };
+    }
+    let html = blocks_to_html(blocks, library_root);
+    let html = if cfg!(target_os = "windows") { cf_html(&html) } else { html_page(&html) };
+    let entries = vec![gpui::ClipboardEntry::String(s.with_html(html))];
+    gpui::ClipboardItem { entries }
 }

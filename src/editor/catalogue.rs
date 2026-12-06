@@ -231,7 +231,24 @@ impl Editor {
         self.cat_overlay_open = !pinned;
     }
 
-    #[cfg(feature = "cloudkit-sync")]
+    pub fn outline(&self) -> Option<bool> { (!self.cat_entries.is_empty()).then_some(self.catalogue_visible()) }
+
+    pub fn toggle_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.catalogue_visible() { self.close_catalogue(cx); }
+        else if !self.cat_entries.is_empty() { self.cat_pin_dismissed = false; self.cat_overlay_open = true; self.step_aside(window, cx); cx.notify(); }
+    }
+
+    /// Something opens over the note (a drawer, the outline): the keyboard
+    /// goes with the focus, and with it the touch edit menu, the selection's
+    /// handles and the format toolbar (all drawn only while focused).
+    pub fn step_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.touch.menu = false;
+        self.touch.handle = None;
+        self.touch.format = false;
+        if self.focus.is_focused(window) { window.blur(cx); }
+        cx.notify();
+    }
+
     pub(crate) fn catalogue_visible(&self) -> bool { matches!(self.layout.cat, CatMode::Pinned(_) | CatMode::Forced) }
 
     /// Width of the text column.
@@ -353,7 +370,7 @@ impl Editor {
         self.item_of(id).unwrap_or(0)
     }
 
-    fn set_cat_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_cat_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
         self.cat_pinned = pinned;
         cx.emit(EditorEvent::Catalogue(pinned));
         cx.notify();
@@ -386,6 +403,12 @@ impl Editor {
             self.reveal = Some((super::render::Reveal::Block(id), 0));
         }
         cx.notify();
+    }
+
+    /// A `#heading` link: the outline's jump, with the caret at the heading.
+    pub(super) fn go_to_heading(&mut self, id: BlockId, cx: &mut Context<Self>) {
+        self.jump_to_heading(id, cx);
+        self.core.sel = super::core::Selection::caret(super::core::Pos::new(id, 0));
     }
 
     pub(super) fn render_catalogue(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -421,7 +444,7 @@ impl Editor {
             .hover(|s| s.bg(Theme::fill_hover_strong()))
             .map(|d| {
                 #[cfg(target_os = "ios")]
-                let d = d.child(super::touch::catalogue_target(true));
+                let d = d.child(super::touch_native::catalogue_target(true));
                 d
             })
             .child(div().absolute().left(px((center - hit_left - 9.).max(0.))).top(px((hit - 18.) / 2.))
@@ -456,7 +479,7 @@ impl Editor {
                 .when(floating, |d| d.occlude().bg(crate::design::color::popover()).rounded(px(8.)).shadow_sm())
                 .map(|d| {
                     #[cfg(target_os = "ios")]
-                    let d = d.child(super::touch::catalogue_target(false));
+                    let d = d.child(super::touch_native::catalogue_target(false));
                     d
                 })
                 .child(self.catalogue_list(w, f32::from(pane.height) - top - pin_h - bottom, can_pin, window, cx));

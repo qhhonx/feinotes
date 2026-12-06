@@ -153,10 +153,10 @@ pub(super) fn read_reply(db: &Connection, note: &str, message: &str) -> Result<b
 
 /// Only a newly received reply can create a receipt. Local edits, replay, restores and
 /// changes to the root message can remove obsolete receipts but never recreate one.
-pub(super) fn reconcile_replies(db: &Connection, note: &str, comments: &fdl_core::comments::Comments,
+pub(super) fn reconcile_replies(db: &Connection, note: &str, comments: &fdl_core::fei_comments::Comments,
     is_new_remote: impl Fn(&str) -> bool) -> Result<()> {
     let mut stale = unread_replies(db, note)?;
-    for thread in fdl_core::comments::threads(comments).into_iter().filter(|thread| !thread.resolved) {
+    for thread in fdl_core::fei_comments::threads(comments).into_iter().filter(|thread| !thread.resolved) {
         for message in thread.messages.iter().skip(1) {
             if !stale.remove(message.id) && is_new_remote(message.id) {
                 db.execute("INSERT OR IGNORE INTO shared_unread_replies VALUES (?1, ?2)", [note, message.id])?;

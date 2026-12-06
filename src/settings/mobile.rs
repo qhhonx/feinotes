@@ -179,6 +179,7 @@ impl Workspace {
             Page::Cloud => self.native_cloud_sections(cx,&mut sections),
             Page::CloudAccess => self.native_access_sections(&mut sections),
             Page::Shared => self.native_shared_sections(cx,&mut sections),
+            Page::Editing | Page::Sync | Page::Privacy | Page::Agents | Page::Changes => return None,
             Page::About => {
                 let version = release_bundle_string(c"CFBundleShortVersionString").unwrap_or_default();
                 let build = release_bundle_string(c"CFBundleVersion").unwrap_or_default();

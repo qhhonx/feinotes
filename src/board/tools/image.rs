@@ -52,7 +52,8 @@ impl BoardView {
 /// elements in where it fell (upstream replaces the scene with a dropped
 /// file; inside a document we add to it instead); images go in as images.
 pub fn drop_files(me: &mut BoardView, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<BoardView>) {
-    let at = me.scene_point(me.pointer);
+    // where it was let go: a file drag moves no mouse, so `pointer` is where the mouse last was
+    let at = me.scene_point(window.mouse_position());
     let read: Vec<(String, Vec<u8>)> = paths.iter().filter_map(|p| Some((p.file_name()?.to_string_lossy().into_owned(), fdl_core::vfs::read(p).ok()?))).collect();
     let files: Vec<DroppedFile> = read.iter().map(|(n, b)| DroppedFile { name: n, mime_type: "", bytes: b }).collect();
     match route_drop(&files, Some(&me.scene)) {
@@ -86,8 +87,10 @@ pub fn insert_images(me: &mut BoardView, images: Vec<(Vec<u8>, String, Option<St
     let shared_route = me.painter.borrow().web_shared_route.clone();
     #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     let shared_route: Option<String> = None;
+    let mut err = None;
     for (bytes, ext, name) in images {
-        let Ok(path) = crate::editor::image::store_image_named(&me.library_root, &bytes, &ext, name.as_deref(), shared_route.as_deref()) else { continue };
+        // too big, an unknown format, unreadable: said as the document says it, the rest still come
+        let path = match crate::editor::image::store_image_named(&me.library_root, &bytes, &ext, name.as_deref(), shared_route.as_deref()) { Ok(p) => p, Err(e) => { err = Some(e); continue } };
         let rel = fdl_core::paths::portable_in(&path, &me.library_root).unwrap_or_else(|| path.to_string_lossy().into_owned());
         let id = generate_id_from_file(&bytes);
         let mime = normalize_file_mime_type(&format!("x.{ext}"), "", &bytes);
@@ -100,6 +103,7 @@ pub fn insert_images(me: &mut BoardView, images: Vec<(Vec<u8>, String, Option<St
         if let Some(i) = e.image_mut() { i.status = ImageStatus::Saved; }
         units.push(vec![e]);
     }
+    if let Some(e) = err { cx.emit(super::super::BoardEvent::Toast(crate::settings::text(e).to_string())); }
     if units.is_empty() {
         me.app.active_tool = super::super::actions::update_active_tool(&me.app, super::super::app_state::ToolType::Selection);
         cx.notify();

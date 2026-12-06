@@ -97,7 +97,7 @@ fn document(db: &Connection, id: &str, trashed: bool) -> Result<(Document, i64)>
 }
 
 fn write_document(db: &Connection, id: &str, trashed: bool, doc: &Document, front: &str) -> Result<i64> {
-    let header = docxml::serialize_header(doc);
+    let header = docxml::sqlite_header(doc);
     let previous: Option<(String, String, i64)> = db.query_row(
         "SELECT header, front, revision FROM library_documents WHERE id = ?1 AND trashed = ?2",
         params![id, trashed], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
@@ -330,7 +330,8 @@ impl Store {
         let trash = read_map(&db, "library_trash")?;
         let key = library_key(&root);
         let mut store = Self { sqlite: Some(sqlite), checked: Default::default(), writes: Default::default(), name_later: Default::default(), here: Default::default(), clean_due: None, flat: true, migrated: None, batch: Default::default(), file_changes: vec![], top_dir: root, index, foreign: Default::default(), trash, warnings: vec![],
-            loaded: Default::default(), copied: Default::default(), parsed: HashMap::new(), view: Default::default(),
+            loaded: Default::default(), written: Default::default(), copied: Default::default(), comment_seen: Default::default(), parsed: HashMap::new(), view: Default::default(),
+            inodes: Default::default(), inodes_due: Default::default(), tables_kept: Default::default(), outside: Default::default(), v4_stars: Default::default(),
             v5: false, me: Default::default(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key, place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default() };
         store.restore_recoveries();
         Ok(store)
@@ -975,7 +976,7 @@ impl Store {
             let (title, icon) = if let Some(name) = &trashed.meta.folder { (name.clone(), None) }
             else { db.query_row("SELECT title, icon FROM library_documents WHERE id = ?1 AND trashed = 1", [id], |row| Ok((row.get(0)?, row.get(1)?)))? };
             entries.push(TrashEntry { id: id.clone(), title, icon, folder: trashed.meta.folder.is_some(),
-                deleted: trashed.deleted, parent: trashed.meta.parent.clone(), share_root: trashed.meta.share_root.clone() });
+                deleted: trashed.deleted, parent: trashed.meta.parent.clone(), share_root: trashed.meta.share_root.clone(), meta: trashed.meta.clone() });
         }
         entries.sort_by(|a, b| b.deleted.cmp(&a.deleted).then_with(|| a.id.cmp(&b.id)));
         Ok(entries)

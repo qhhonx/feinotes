@@ -40,6 +40,8 @@ pub(crate) struct DirectWriteTextSystem {
 
 struct DirectWriteComponents {
     locale: HSTRING,
+    // quiet.md: the locale text formats are made with (`cjk_text_locale`).
+    text_locale: HSTRING,
     factory: IDWriteFactory5,
     in_memory_loader: IDWriteInMemoryFontFileLoader,
     builder: IDWriteFontSetBuilder1,
@@ -69,6 +71,11 @@ struct DirectWriteState {
 
 impl DirectWriteTextSystem {
     pub(crate) fn new() -> Result<Self> {
+        Self::with_text_locale(None)
+    }
+
+    /// quiet.md: `text_locale` overrides the one `cjk_text_locale` picks (tests).
+    fn with_text_locale(text_locale: Option<&str>) -> Result<Self> {
         let factory: IDWriteFactory5 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         // The `IDWriteInMemoryFontFileLoader` here is supported starting from
         // Windows 10 Creators Update, which consequently requires the entire
@@ -79,12 +86,16 @@ impl DirectWriteTextSystem {
         let mut locale = [0u16; LOCALE_NAME_MAX_LENGTH as usize];
         unsafe { GetUserDefaultLocaleName(&mut locale) };
         let locale = HSTRING::from_wide(&locale);
+        let text_locale = HSTRING::from(text_locale.map(str::to_string).unwrap_or_else(|| {
+            cjk_text_locale(locale.to_string_lossy().trim_end_matches('\0'), &user_languages())
+        }));
         let text_renderer = TextRendererWrapper::new(locale.clone());
 
         let system_subpixel_rendering = get_system_subpixel_rendering();
         let system_ui_font_name = get_system_ui_font_name();
         let components = DirectWriteComponents {
             locale,
+            text_locale,
             factory,
             in_memory_loader,
             builder,
@@ -519,7 +530,7 @@ impl DirectWriteState {
                         font_info.font_face.GetStyle(),
                         DWRITE_FONT_STRETCH_NORMAL,
                         font_size.as_f32(),
-                        &components.locale,
+                        &components.text_locale,
                     )?
                     .cast()?;
                 if let Some(ref fallbacks) = font_info.fallbacks {
@@ -1234,6 +1245,23 @@ fn is_rtl_char(c: char) -> bool {
     matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
 }
 
+/// The run reads right to left: its first letter is from such a script.
+/// DirectWrite's bidi level is odd for these runs, except when it stays even
+/// and the run is then drawn left to right (#507).
+fn units_are_rtl(units: &[u16]) -> bool {
+    char::decode_utf16(units.iter().copied())
+        .filter_map(Result::ok)
+        .find(|c| c.is_alphabetic())
+        .is_some_and(is_rtl_char)
+}
+
+/// Right edge of an RTL run. `baseline` is that edge when DirectWrite reports
+/// it there; a baseline on the left still puts the run in `left..left+width`.
+fn rtl_run_right(baseline: f32, left: f32, run_width: f32) -> f32 {
+    let fallback = left + run_width;
+    if baseline + 0.5 >= fallback { baseline } else { fallback }
+}
+
 #[derive(Debug)]
 struct ClusterAnalyzer<'t> {
     utf16_idx: usize,
@@ -1460,15 +1488,43 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 )?
             };
 
-            // quiet.md: a right-to-left run lists its glyphs in reading order and
-            // advances leftwards from its origin (its right edge); offsets
-            // point the reading way too. Place them left to right instead.
-            let rtl_run = glyphrun.bidiLevel % 2 == 1;
-            let run_width: f32 = glyph_advances.iter().sum();
-            let run_left = match (context.rtl_paragraph, rtl_run) {
-                (false, _) => context.width,
-                (true, false) => baselineoriginx,
-                (true, true) => baselineoriginx - run_width,
+            // quiet.md: a right-to-left run lists its glyphs in reading order.
+            // Draw them from its right edge so the first letter sits on the
+            // right, as CoreText does. An even bidi level still leaves that
+            // run in reading order drawn to the right (#507, Arabic words
+            // came out reversed); the letters themselves mark the run.
+            let text_rtl = {
+                let n = desc.stringLength as usize;
+                if n == 0 {
+                    false
+                } else {
+                    let units = unsafe {
+                        slice_from_nullable(
+                            desc.string.as_ptr(),
+                            n,
+                            "DirectWrite returned a null run string",
+                        )?
+                    };
+                    units_are_rtl(units)
+                }
+            };
+            let rtl_run = glyphrun.bidiLevel % 2 == 1 || text_rtl;
+            let run_width: f32 = if rtl_run {
+                glyph_advances.iter().map(|a| a.abs()).sum()
+            } else {
+                glyph_advances.iter().sum()
+            };
+            let run_left = if rtl_run {
+                let right = if context.rtl_paragraph {
+                    rtl_run_right(baselineoriginx, context.width, run_width)
+                } else {
+                    context.width + run_width
+                };
+                right - run_width
+            } else if context.rtl_paragraph {
+                baselineoriginx
+            } else {
+                context.width
             };
             let mut pen = if rtl_run { run_left + run_width } else { run_left };
             let cluster_analyzer = ClusterAnalyzer::new(cluster_map, glyph_count);
@@ -1489,7 +1545,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                     let this_glyph_idx = glyph_idx + cluster_glyph_idx;
                     let offset = glyph_offsets[this_glyph_idx].advanceOffset;
                     let x = if rtl_run {
-                        pen -= glyph_advances[this_glyph_idx];
+                        pen -= glyph_advances[this_glyph_idx].abs();
                         pen - offset
                     } else {
                         let x = pen + offset;
@@ -1829,6 +1885,48 @@ fn other_names(family: &str, families: impl IntoIterator<Item = Vec<String>>) ->
     out
 }
 
+/// quiet.md: the locale DirectWrite lays text out in, which decides the face
+/// its system fallback draws Han characters with (#529). The user's regional
+/// format alone is not enough: on an English Windows it is en-US, and Han
+/// fell to a face with Japanese or Traditional forms, so Simplified Chinese
+/// read wrong in the editor and the sidebar. Keep a Chinese, Japanese or
+/// Korean format; else take the first such language from the user's language
+/// list (Settings › Time & language, display and input languages); else
+/// Simplified Chinese, as Chromium draws Han without a language. Latin, Arabic
+/// and other scripts shape and fall back the same in any of these locales.
+fn cjk_text_locale(format: &str, languages: &[String]) -> String {
+    let cjk = |tag: &str| matches!(tag.split(['-', '_']).next().map(str::to_ascii_lowercase).as_deref(), Some("zh" | "ja" | "ko"));
+    if cjk(format) { return format.to_string() }
+    languages.iter().find(|l| cjk(l)).cloned().unwrap_or_else(|| "zh-CN".into())
+}
+
+/// The user's language list, in its order (`HKCU\Control Panel\International\User Profile`).
+fn user_languages() -> Vec<String> {
+    windows_registry::CURRENT_USER
+        .open(r"Control Panel\International\User Profile")
+        .and_then(|k| k.get_multi_string("Languages"))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod cjk_locale_tests {
+    use super::cjk_text_locale;
+
+    fn s(v: &[&str]) -> Vec<String> { v.iter().map(|x| x.to_string()).collect() }
+
+    #[test]
+    fn han_is_laid_out_in_a_chinese_japanese_or_korean_locale() {
+        assert_eq!(cjk_text_locale("zh-CN", &[]), "zh-CN");
+        assert_eq!(cjk_text_locale("ja-JP", &s(&["en-US"])), "ja-JP", "the format wins");
+        assert_eq!(cjk_text_locale("zh-TW", &[]), "zh-TW");
+        assert_eq!(cjk_text_locale("en-US", &[]), "zh-CN", "no CJK language: Simplified (#529)");
+        assert_eq!(cjk_text_locale("en-US", &s(&["en-US", "fr-FR"])), "zh-CN");
+        assert_eq!(cjk_text_locale("en-US", &s(&["en-US", "zh-Hans-CN"])), "zh-Hans-CN");
+        assert_eq!(cjk_text_locale("en-GB", &s(&["en-GB", "ja", "zh-Hans-CN"])), "ja", "the first in the list");
+        assert_eq!(cjk_text_locale("de-DE", &s(&["ko-KR"])), "ko-KR");
+    }
+}
+
 #[cfg(test)]
 mod family_name_tests {
     use super::other_names;
@@ -1959,12 +2057,45 @@ fn is_line_separator(character: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::DirectWriteTextSystem;
+    use super::{rtl_run_right, units_are_rtl, DirectWriteTextSystem};
     use crate::direct_write::ClusterAnalyzer;
     use anyhow::Result;
     use gpui::{Font, FontWeight, PlatformTextSystem, TextRun, TextSystem, WindowTextSystem, px};
     use std::sync::Arc;
     use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_STRETCH_NORMAL, DWRITE_TEXT_METRICS};
+
+    #[test]
+    fn arabic_run_places_its_first_letter_on_the_right() {
+        let arabic: Vec<u16> = "تجربة".encode_utf16().collect();
+        assert!(units_are_rtl(&arabic));
+        assert!(!units_are_rtl(&"Hello".encode_utf16().collect::<Vec<_>>()));
+        assert!(!units_are_rtl(&"0.2.0".encode_utf16().collect::<Vec<_>>()));
+        // A baseline stuck on the left still yields the run's right edge.
+        assert_eq!(rtl_run_right(0., 0., 30.), 30.);
+        assert_eq!(rtl_run_right(30., 0., 30.), 30.);
+        assert_eq!(rtl_run_right(10., 40., 30.), 70.);
+    }
+
+    /// quiet.md (#529): on an English Windows Han falls back to a Simplified
+    /// Chinese face, not to one with Japanese or Traditional forms.
+    #[test]
+    fn han_falls_back_to_a_simplified_chinese_face() -> Result<()> {
+        use gpui::FontRun;
+        let family_of = |locale: &str| -> Result<String> {
+            let ts = DirectWriteTextSystem::with_text_locale(Some(locale))?;
+            let font_id = ts.font_id(&Font { family: "Segoe UI".into(), ..Default::default() })?;
+            let text = "骨直关";
+            let layout = ts.layout_line(text, px(16.), &[FontRun { len: text.len(), font_id }]);
+            let state = ts.state.read();
+            Ok(layout.runs.iter().map(|r| state.fonts[r.font_id.0].font_family_h.to_string()).collect::<Vec<_>>().join(","))
+        };
+        let english = super::cjk_text_locale("en-US", &[]);
+        let family = family_of(&english)?;
+        eprintln!("Han in Segoe UI: {english} {family}; en-US {}; ja-JP {}", family_of("en-US")?, family_of("ja-JP")?);
+        // Measured on Windows 11 (2026-12-03): zh-CN Microsoft YaHei UI; en-US and ja-JP Yu Gothic UI.
+        assert!(family.starts_with("Microsoft YaHei") || family.starts_with("微软雅黑"), "{english}: {family}");
+        Ok(())
+    }
 
     #[test]
     fn tabs_preserve_native_advances_and_cursor() -> Result<()> {

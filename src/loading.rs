@@ -2,12 +2,12 @@
 //! 2 s for 15,000 notes without the parse cache), so it runs off the main
 //! thread and hands everything back at once. The window waits up to `WAIT`
 //! for it before its first frame, so a small or already-read library opens
-//! as it always did; past that, sidebar and 主页 hold still until
-//! `SHOW_AFTER`, then skeleton rows and the onboarding's drifting light
+//! as it always did; past that, sidebar and the page hold still until
+//! `SHOW_AFTER`, then skeleton rows and a drifting light
 //! show with how far it got, and fade out over what was found.
 //!
 //! One hand-back, not batches: rows coming in batches would reorder the
-//! tree, 置顶 and 主页 under the pointer as each batch lands, and every batch
+//! tree, 置顶 and the page under the pointer as each batch lands, and every batch
 //! costs the main thread the full sort and shape hash of the list again.
 //!
 //! Meanwhile search, 新建 and the imports say the library is still loading
@@ -15,8 +15,10 @@
 //! from the Finder or dropped on the window opens as always.
 
 use crate::settings::tr;
-use crate::store::{Entry, ListProgress, Store};
-use crate::theme::Theme;
+use crate::store::ListProgress;
+#[cfg(not(target_family = "wasm"))]
+use crate::store::{Entry, Store};
+use crate::theme::{self, Theme};
 use crate::design::color;
 use gpui::*;
 use std::sync::{Arc, atomic::Ordering};
@@ -31,7 +33,7 @@ const FADE_IN: Duration = Duration::from_millis(220);
 const FADE_OUT: Duration = Duration::from_millis(420);
 
 /// What the loading layer looks like at a moment. The layer is a cover in
-/// the page's colour (so the empty 主页 under it never shows) with the
+/// the page's colour (so the empty page under it never shows) with the
 /// skeleton and light on it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Phase {
@@ -74,14 +76,20 @@ fn ease(t: f32) -> f32 { let t = t.clamp(0., 1.); t * t * (3. - 2. * t) }
 
 /// The first listing, while it runs and as it fades; or a folder just added
 /// (`over`: what the window shows stays, the layer comes only if it takes a while).
-pub struct Load { started: Instant, done: Option<Instant>, fading: Option<Instant>, frames: u8, progress: Arc<ListProgress>, over: bool }
+pub struct Load { started: Instant, done: Option<Instant>, fading: Option<Instant>, frames: u8, progress: Arc<ListProgress>, over: bool, remote: bool }
 impl Global for Load {}
 
 impl Load {
     pub fn phase(&self) -> Phase { Phase::at(self.started, self.done, self.fading, Instant::now()) }
     /// (documents gone through, of how many; 0 until the folders are scanned).
+    /// The line under the title: how far the listing got, or the web client's download.
+    pub fn line(&self) -> String {
+        if self.remote { return tr("正在从云端下载…", "Downloading from the cloud…").to_string() }
+        let (done, total) = self.counts();
+        progress_line(done, total)
+    }
     pub fn counts(&self) -> (usize, usize) { (self.progress.done.load(Ordering::Relaxed), self.progress.total.load(Ordering::Relaxed)) }
-    /// How opaque the layer over 主页 is: over a folder being added, nothing at first
+    /// How opaque the layer over the page is: over a folder being added, nothing at first
     /// and then only as far as it faded in.
     pub fn cover(&self) -> f32 {
         let p = self.phase();
@@ -105,35 +113,56 @@ pub fn t(cx: &App) -> f32 { cx.try_global::<Load>().map_or(0., |l| l.started.ela
 pub fn active(cx: &App) -> bool { phase(cx).loading() }
 /// `Load::cover`.
 pub fn cover(cx: &App) -> f32 { cx.try_global::<Load>().map_or(0., Load::cover) }
+/// The web client's first download (`begin_remote`): the layer says how far it is.
+#[cfg(target_family = "wasm")]
+pub fn remote(cx: &App) -> bool { cx.try_global::<Load>().is_some_and(|l| l.remote) }
 /// A folder being added: the sidebar keeps its rows.
 pub fn adding(cx: &App) -> bool { cx.try_global::<Load>().is_some_and(|l| l.over) }
+
+/// The web client's first download of a library (src/cloud/web.rs): the same layer while it
+/// comes down, and its fade once it is here.
+#[cfg(target_family = "wasm")]
+pub fn begin_remote(cx: &mut App) {
+    cx.set_global(Load { started: Instant::now(), done: None, fading: None, frames: 0, progress: Arc::default(), over: false, remote: true });
+}
+#[cfg(target_family = "wasm")]
+pub fn end_remote(cx: &mut App) {
+    if let Some(l) = cx.try_global::<Load>() && l.done.is_none() { cx.global_mut::<Load>().done = Some(Instant::now()); }
+}
 
 /// The entries a new window starts with: listed here when quick enough,
 /// else none for now (`None`): the listing goes on in the background and
 /// every window takes its result (`Workspace::loaded`).
 #[cfg(target_family = "wasm")]
-pub fn begin(store: &mut crate::shared_store::SharedStore, _: &mut App) -> Option<Vec<Entry>> { Some(store.list()) }
+pub fn begin(store: &mut crate::shared_store::SharedStore, _: &mut App) -> Option<crate::shared_store::Rows> { Some(store.list()) }
 #[cfg(target_family = "wasm")]
-pub fn begin_added(store: &mut crate::shared_store::SharedStore, _: &str, _: &mut App) -> Option<Vec<Entry>> { Some(store.list()) }
+pub fn begin_added(store: &mut crate::shared_store::SharedStore, _: &str, _: &mut App) -> Option<crate::shared_store::Rows> { Some(store.list()) }
 
 #[cfg(not(target_family = "wasm"))]
-pub fn begin(store: &mut crate::shared_store::SharedStore, cx: &mut App) -> Option<Vec<Entry>> {
+pub fn begin(store: &mut crate::shared_store::SharedStore, cx: &mut App) -> Option<crate::shared_store::Rows> {
     if store.is_session() { return Some(store.list()); }
     // Once a launch; a window opened while it runs waits with the others.
-    if let Some(l) = cx.try_global::<Load>() { return if l.done.is_some() { Some(store.list()) } else { None } }
+    // A window opened after it lists again, and the windows open already take that list too:
+    // all of them hold one (entries.rs) instead of each its own.
+    if let Some(l) = cx.try_global::<Load>() {
+        l.done?;
+        let rows = store.list();
+        crate::entries::share_with_all(cx, rows.clone());
+        return Some(rows)
+    }
     let keys = store.top_folders().into_iter().map(|(k, ..)| k).collect();
     start(store, keys, false, cx)
 }
 
-/// Top-level folder `key`, just added (打开文件夹…), listed the same way: here when
-/// quick enough, else in the background with the layer over 主页 once it takes a while.
+/// Top-level folder `key`, just added (添加文件夹…), listed the same way: here when
+/// quick enough, else in the background with the layer over the page once it takes a while.
 #[cfg(not(target_family = "wasm"))]
-pub fn begin_added(store: &mut crate::shared_store::SharedStore, key: &str, cx: &mut App) -> Option<Vec<Entry>> {
+pub fn begin_added(store: &mut crate::shared_store::SharedStore, key: &str, cx: &mut App) -> Option<crate::shared_store::Rows> {
     start(store, vec![key.to_string()], true, cx)
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn start(store: &mut crate::shared_store::SharedStore, keys: Vec<String>, over: bool, cx: &mut App) -> Option<Vec<Entry>> {
+fn start(store: &mut crate::shared_store::SharedStore, keys: Vec<String>, over: bool, cx: &mut App) -> Option<crate::shared_store::Rows> {
     let writers: Vec<(String, Store)> = keys.into_iter().filter_map(|k| store.top_writer(&k).map(|w| (k, w))).collect();
     let progress = Arc::new(ListProgress::default());
     let counted = progress.clone();
@@ -149,7 +178,7 @@ fn start(store: &mut crate::shared_store::SharedStore, keys: Vec<String>, over: 
         }).collect::<Vec<_>>()
     });
     store.begin_loading();
-    cx.set_global(Load { started, done: None, fading: None, frames: 0, progress, over });
+    cx.set_global(Load { started, done: None, fading: None, frames: 0, progress, over, remote: false });
     // A folder added under what the window shows needs no wait: nothing is blank meanwhile.
     match cx.foreground_executor().block_with_timeout(if over { Duration::ZERO } else { WAIT }, task) {
         Ok(done) => {
@@ -182,12 +211,14 @@ fn start(store: &mut crate::shared_store::SharedStore, keys: Vec<String>, over: 
 
 /// The libraries take over what their writers read; the window's rows.
 #[cfg(not(target_family = "wasm"))]
-fn finish(store: &mut crate::shared_store::SharedStore, done: Vec<(String, Store, Vec<Entry>)>) -> Vec<Entry> {
+fn finish(store: &mut crate::shared_store::SharedStore, done: Vec<(String, Store, Vec<Entry>)>) -> crate::shared_store::Rows {
     let mut lists = vec![];
     let writers = done.into_iter().map(|(k, w, e)| { lists.push((k.clone(), e)); (k, w) }).collect();
     // A file opened from the Finder meanwhile: list again (everything is read now).
-    if store.end_loading(writers) { return store.list() }
-    let mut entries = vec![];
+    // Or ids two top-level folders hand out (a file at the same path in both) were told apart:
+    // the lists made before have the old ones.
+    if store.end_loading(writers) || store.separate_all() { return store.list() }
+    let mut entries = Default::default();
     for (k, e) in lists { entries = store.replace_listed_entries(&k, e); }
     entries
 }
@@ -217,9 +248,9 @@ pub fn progress_line(done: usize, total: usize) -> String {
     else { crate::localized_format!("正在载入 {} / {} 篇", "Loading {} of {} notes", grouped(done.min(total)), grouped(total)) }
 }
 
-/// What 主页 shows meanwhile: the onboarding's drifting light, the spinner,
+/// What the page shows meanwhile: a drifting light, the spinner,
 /// how far it got and a thin bar of it.
-pub fn note_layer(phase: Phase, cover: f32, t: f32, (done, total): (usize, usize)) -> Stateful<Div> {
+pub fn note_layer(phase: Phase, cover: f32, t: f32, (done, total): (usize, usize), line: String) -> Stateful<Div> {
     let bar = (total > 0).then(|| {
         let share = (done as f32 / total as f32).clamp(0., 1.);
         div().w(px(220.)).h(px(3.)).rounded(px(2.)).bg(color::muted()).overflow_hidden()
@@ -227,12 +258,12 @@ pub fn note_layer(phase: Phase, cover: f32, t: f32, (done, total): (usize, usize
     });
     div().id("library-loading").absolute().inset_0().opacity(cover).bg(color::background()).occlude()
         .child(div().absolute().inset_0().opacity(phase.content())
-            .child(canvas(|b, _, _| b, move |_, b, window, _| crate::onboarding::paint_backdrop(b, t, window)).absolute().inset_0())
+            .child(canvas(|b, _, _| b, move |_, b, window, _| paint_backdrop(b, t, window)).absolute().inset_0())
             .child(div().absolute().inset_0().flex().flex_col().items_center().justify_center().gap(px(14.))
                 .child(crate::ui::spinner(t, color::foreground()))
                 .child(div().text_size(px(15.)).line_height(px(22.)).font_weight(FontWeight::MEDIUM).text_color(color::foreground())
                     .child(crate::ui::ui_text(tr("正在载入文档库", "Loading the library"))))
-                .child(div().text_size(px(12.)).line_height(px(18.)).text_color(color::muted_foreground()).child(progress_line(done, total)))
+                .child(div().text_size(px(12.)).line_height(px(18.)).text_color(color::muted_foreground()).child(line))
                 .children(bar)))
 }
 
@@ -251,6 +282,63 @@ pub fn sidebar_rows(phase: Phase, t: f32) -> Div {
     }
     div().opacity(phase.cover()).child(list)
 }
+
+/// The loading layer's backdrop: soft light on a near-white page, frosted
+/// with grain: sky blue above, cloud and grass green below, each patch a blurred circle wandering on its
+/// own slow loop. Colours measured from the website's hillside picture
+/// (site/public/bg.png).
+pub(crate) fn paint_backdrop(b: Bounds<Pixels>, t: f32, window: &mut Window) {
+    use std::f32::consts::TAU;
+    let (x, y, w, h) = (f32::from(b.left()), f32::from(b.top()), f32::from(b.size.width), f32::from(b.size.height));
+    let dark = theme::dark();
+    window.paint_quad(fill(b, if dark { Theme::bg_body() } else { rgb(0xfdfdfd).into() }));
+    // Centre (shares of the window), diameter (share of the width), colour, strength, loop lengths in seconds.
+    // Laid out like the website's hillside: sky over the top half, a pale cloud at the left of the horizon, grass over the
+    // bottom third. Light washes of those colours, so the page stays bright.
+    const PATCHES: [(f32, f32, f32, u32, f32, f32, f32); 7] = [
+        (0.12, 0.08, 0.48, 0x4f97ea, 0.5, 23., 31.),
+        (0.50, 0.02, 0.46, 0x4793e6, 0.42, 37., 27.),
+        (0.86, 0.10, 0.46, 0x4f97ea, 0.5, 33., 25.),
+        (0.16, 0.60, 0.30, 0xc5dabd, 0.8, 41., 29.),
+        (0.10, 0.98, 0.50, 0xb1c78d, 0.7, 29., 19.),
+        (0.52, 1.04, 0.50, 0xb1c78d, 0.62, 31., 23.),
+        (0.92, 0.96, 0.50, 0x95b676, 0.55, 27., 35.),
+    ];
+    for (i, &(cx, cy, d, color, k, lx, ly)) in PATCHES.iter().enumerate() {
+        let ph = i as f32 * 1.7;
+        let cx = x + w * (cx + 0.08 * (TAU * t / lx + ph).sin());
+        let cy = y + h * (cy + 0.05 * (TAU * t / ly + ph).cos());
+        let d = w * d * (1. + 0.10 * (TAU * t / (lx + ly) + ph).sin());
+        let c = Hsla::from(rgb(color)).opacity(if dark { 0.16 } else { k });
+        window.paint_drop_shadows(Bounds::new(point(px(cx - d / 2.), px(cy - d / 2.)), size(px(d), px(d))), Corners::all(px(d / 2.)),
+            &[BoxShadow { color: c, offset: point(px(0.), px(0.)), blur_radius: px(d * 0.45), spread_radius: px(0.), inset: false }]);
+    }
+    // Grain: one tile of noise repeated, a texel per point.
+    let tile = GRAIN_N as f32;
+    let (mut ty, img) = (y, GRAIN.clone());
+    while ty < y + h {
+        let mut tx = x;
+        while tx < x + w {
+            let ib = Bounds::new(point(px(tx), px(ty)), size(px(tile), px(tile)));
+            let _ = window.paint_image(ib, ib, Corners::default(), img.clone(), 0, false);
+            tx += tile;
+        }
+        ty += tile;
+    }
+}
+
+const GRAIN_N: u32 = 320;
+/// Specks mostly lighter than what's under them, barely any darker, so the
+/// frost brightens the page instead of greying it (BGRA).
+static GRAIN: std::sync::LazyLock<std::sync::Arc<RenderImage>> = std::sync::LazyLock::new(|| {
+    let mut s: u32 = 0x9e37_79b9;
+    let buf = image::RgbaImage::from_fn(GRAIN_N, GRAIN_N, |_, _| {
+        s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+        let v = (s >> 24) as f32 / 255. * 2. - 1.;
+        if v < 0. { image::Rgba([0, 0, 0, (-v * 9.) as u8]) } else { image::Rgba([255, 255, 255, (v * 70.) as u8]) }
+    });
+    std::sync::Arc::new(RenderImage::new(vec![image::Frame::new(buf)]))
+});
 
 #[cfg(test)]
 mod tests {
@@ -315,8 +403,8 @@ mod tests {
         let ext = outside.join("外部.md");
         std::fs::write(&ext, "# 外部\n").unwrap();
         let active = Store::active_dir();
-        let entry = fdl_core::home::TopFolderEntry { key: "k".into(), path: dir.clone(), bookmark: None, added: 0 };
-        let mut store = crate::shared_store::SharedStore::with_workspace(fdl_core::home::Home::open(vec![entry], true));
+        let entry = fdl_core::top_folders::TopFolderEntry { key: "k".into(), path: dir.clone(), bookmark: None, added: 0 };
+        let mut store = crate::shared_store::SharedStore::with_top_folders(fdl_core::top_folders::TopFolders::open(vec![entry], true));
         let mut writer = store.top_writer("k").unwrap();
         store.begin_loading();
         assert!(store.loading());

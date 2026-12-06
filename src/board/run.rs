@@ -380,7 +380,7 @@ pub fn paste(me: &mut BoardView, plain: bool, window: &mut Window, cx: &mut Cont
     me.finish_pending(window, cx);
     let fake = crate::clipboard::FAKE_CLIPBOARD.lock().unwrap().clone();
     if let Some(f) = fake {
-        paste_content(me, plain, (!f.text.is_empty()).then_some(f.text), f.html, f.images, window, cx);
+        paste_content(me, plain, (!f.text.is_empty()).then_some(f.text), f.html, f.images, vec![], window, cx);
         return;
     }
     #[cfg(all(target_family = "wasm", feature = "web-sync"))]
@@ -393,7 +393,7 @@ pub fn paste(me: &mut BoardView, plain: bool, window: &mut Window, cx: &mut Cont
                 match result {
                     Ok(Some(item)) => {
                         crate::browser_sync::board_clipboard_feedback(Ok(()));
-                        paste_item(me, plain, Some(item), None, window, cx);
+                        paste_item(me, plain, Some(item), window, cx);
                     }
                     Ok(None) => {}
                     Err(error) => crate::browser_sync::board_clipboard_feedback(Err(error)),
@@ -404,21 +404,28 @@ pub fn paste(me: &mut BoardView, plain: bool, window: &mut Window, cx: &mut Cont
     #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     {
         let item = cx.read_from_clipboard();
-        let html = if plain { None } else { crate::clipboard::clipboard_html() };
-        paste_item(me, plain, item, html, window, cx);
+        paste_item(me, plain, item, window, cx);
     }
 }
 
-fn paste_item(me: &mut BoardView, plain: bool, item: Option<ClipboardItem>, html: Option<String>, window: &mut Window, cx: &mut Context<BoardView>) {
+fn paste_item(me: &mut BoardView, plain: bool, item: Option<ClipboardItem>, window: &mut Window, cx: &mut Context<BoardView>) {
     let text = item.as_ref().and_then(ClipboardItem::text);
+    let html = if plain { None } else { crate::clipboard::clipboard_html(item.as_ref()) };
+    #[cfg(not(target_os = "ios"))]
+    let paths = item.as_ref().and_then(|item| item.entries().iter().find_map(|entry| match entry {
+        ClipboardEntry::ExternalPaths(paths) => Some(paths.paths().to_vec()),
+        _ => None,
+    })).unwrap_or_default();
+    #[cfg(target_os = "ios")]
+    let paths = vec![];
     let images = item.into_iter().flat_map(|item| item.entries).filter_map(|entry| match entry {
         ClipboardEntry::Image(image) => Some(image),
         _ => None,
     }).collect();
-    paste_content(me, plain, text, html, images, window, cx);
+    paste_content(me, plain, text, html, images, paths, window, cx);
 }
 
-fn paste_content(me: &mut BoardView, plain: bool, text: Option<String>, html: Option<String>, images: Vec<Image>, window: &mut Window, cx: &mut Context<BoardView>) {
+fn paste_content(me: &mut BoardView, plain: bool, text: Option<String>, html: Option<String>, images: Vec<Image>, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<BoardView>) {
     let data = parse_clipboard(text.as_deref(), html.as_deref(), plain);
     let mimes: Vec<&str> = images.iter().map(|i| i.format.mime_type()).collect();
     let at = me.scene_point(me.pointer);
@@ -426,6 +433,10 @@ fn paste_content(me: &mut BoardView, plain: bool, text: Option<String>, html: Op
         let c = me.canvas();
         me.scene_point(point(px((c.offset_left + c.width / 2.) as f32), px((c.offset_top + c.height / 2.) as f32)))
     };
+    if images.is_empty() && !plain && !paths.is_empty() && paths.iter().all(|p| crate::editor::image::is_local_image_file(p)) {
+        super::tools::image::insert_files(me, paths, at, window, cx);
+        return;
+    }
     let m = me.m.clone();
     let hooks = Hooks(&*m);
     match route_paste(&data, &mimes, plain) {

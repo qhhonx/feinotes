@@ -9,7 +9,7 @@ use crate::window::WebWindow;
 use anyhow::Result;
 use futures::channel::oneshot;
 use gpui::{
-    Action, ActivityGuard, AnyWindowHandle, BackgroundExecutor, ClipboardEntry, ClipboardHtml, ClipboardItem,
+    Action, ActivityGuard, AnyWindowHandle, BackgroundExecutor, ClipboardEntry, ClipboardItem,
     ClipboardReadError, ClipboardString, CursorStyle, DummyKeyboardMapper, ForegroundExecutor,
     GestureTuning, Image, ImageFormat, Keymap, Menu, MenuItem, PathPromptOptions, Platform,
     PlatformDisplay, PlatformGestures, PlatformKeyboardLayout, PlatformKeyboardMapper,
@@ -488,27 +488,20 @@ impl Platform for WebPlatform {
 
     fn prompt_for_paths(
         &self,
-        _options: PathPromptOptions,
+        options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
         let (tx, rx) = oneshot::channel();
-        tx.send(Err(anyhow::anyhow!(
-            "prompt_for_paths is not supported on the web"
-        )))
-        .ok();
+        crate::files::pick(options, tx);
         rx
     }
 
     fn prompt_for_new_path(
         &self,
         _directory: &Path,
-        _suggested_name: Option<&str>,
+        suggested_name: Option<&str>,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
         let (sender, receiver) = oneshot::channel();
-        sender
-            .send(Err(anyhow::anyhow!(
-                "prompt_for_new_path is not supported on the web"
-            )))
-            .ok();
+        sender.send(crate::files::save_path(suggested_name)).ok();
         receiver
     }
 
@@ -625,7 +618,7 @@ impl Platform for WebPlatform {
     }
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
-        None
+        crate::files::clipboard()
     }
 
     fn read_from_clipboard_async(&self) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
@@ -634,6 +627,7 @@ impl Platform for WebPlatform {
     }
 
     fn write_to_clipboard(&self, item: ClipboardItem) {
+        crate::files::set_clipboard(item.clone(), false);
         if let Some(text) = item.text()
             && let Some(window) = web_sys::window()
         {
@@ -764,7 +758,7 @@ async fn decode_browser_clipboard(items: &js_sys::Array, extra_format: Option<&s
     let mut strings = strings.into_iter();
     if let Some(html) = html {
         entries.insert(0, ClipboardEntry::String(
-            ClipboardString::new(strings.next().unwrap_or_default()).with_json_metadata(ClipboardHtml { html }),
+            ClipboardString::new(strings.next().unwrap_or_default()).with_html(html),
         ));
     }
     entries.extend(strings.map(|text| ClipboardEntry::String(ClipboardString::new(text))));

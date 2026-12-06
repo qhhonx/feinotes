@@ -99,7 +99,7 @@ pub fn canvas_element(me: &BoardView, cx: &mut Context<BoardView>) -> impl IntoE
             #[cfg(any(target_os = "ios", target_family = "wasm"))]
             {
                 #[cfg(target_os = "ios")]
-                crate::editor::touch::record_pan_region(crate::editor::touch::HorizontalScroll::Board, b, px(e.read(cx).viewport().scroll_x as f32), window);
+                crate::editor::touch_native::record_pan_region(crate::editor::touch_native::HorizontalScroll::Board, b, px(e.read(cx).viewport().scroll_x as f32), window);
                 let hitbox = _hitbox.clone();
                 let board = e.downgrade();
                 window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {

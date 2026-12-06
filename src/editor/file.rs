@@ -22,6 +22,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
+use crate::design::Pointer;
 
 /// `.docx-width-mode .preview-wrap:not(audio):not(video) { max-width: 818px }`.
 const PREVIEW_MAX_W: f32 = 818.;
@@ -306,6 +307,8 @@ pub(super) struct FileUi {
     queue: RefCell<Vec<PathBuf>>,
     sizes: RefCell<HashMap<PathBuf, Option<u64>>>,
     preview_columns: RefCell<HashMap<BlockId, f32>>,
+    /// The first lines of text attachments, for their preview where there is no Quick Look (the web build).
+    texts: RefCell<HashMap<PathBuf, Option<SharedString>>>,
     /// Box of every card / preview drawn this frame (window coordinates).
     pub(super) boxes: Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>,
     /// Audio players by file, made when the player first shows.
@@ -324,6 +327,7 @@ impl FileUi {
             queue: RefCell::default(),
             sizes: RefCell::default(),
             preview_columns: RefCell::default(),
+            texts: RefCell::default(),
             boxes: Rc::default(),
             players: RefCell::default(),
             bars: Rc::default(),
@@ -344,6 +348,19 @@ impl FileUi {
         let s = fdl_core::vfs::metadata(p).ok().filter(|m| m.fs_is_file()).map(|m| m.len());
         self.sizes.borrow_mut().insert(p.to_path_buf(), s);
         s
+    }
+
+    /// The first lines of a text attachment (at most 16, from its first 4 KB), read once.
+    fn text(&self, p: &Path) -> Option<SharedString> {
+        if let Some(t) = self.texts.borrow().get(p) {
+            return t.clone();
+        }
+        let t = fdl_core::vfs::read(p).ok().map(|b| {
+            let head = String::from_utf8_lossy(&b[..b.len().min(4096)]).into_owned();
+            SharedString::from(head.lines().take(16).collect::<Vec<_>>().join("\n"))
+        });
+        self.texts.borrow_mut().insert(p.to_path_buf(), t.clone());
+        t
     }
 
     fn thumb(&self, p: &Path, k: Kind) -> Thumb {
@@ -421,6 +438,9 @@ fn make_thumb(root: &Path, p: &Path) -> Option<PathBuf> {
 
 /// Opens the file in Quick Look (scripted runs only log it).
 pub fn quick_look(p: &Path) {
+    // The web build: the browser shows it in a tab of its own (PDFs in its viewer).
+    #[cfg(target_family = "wasm")]
+    if !crate::devtools::scripted() { return crate::web::show_file(p, None) }
     if crate::devtools::scripted() || cfg!(target_family = "wasm") {
         eprintln!("quicklook {}", p.display());
         return;
@@ -508,7 +528,7 @@ fn shell_btn(id: impl Into<ElementId>) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .rounded(px(ROW_RADIUS))
-        .cursor_pointer()
+        .cursor_control()
         .hover(|s| s.bg(Theme::fill_hover_strong()))
 }
 
@@ -647,7 +667,7 @@ impl R<'_> {
                     .h(px(12.))
                     .flex()
                     .items_center()
-                    .cursor_pointer()
+                    .cursor_control()
                     .child(
                         div()
                             .relative()
@@ -695,7 +715,10 @@ impl R<'_> {
             }
             (Some(k), Some(p)) => {
                 let video = k == Kind::Video;
-                let thumb = ed.file.thumb(p, k);
+                // The browser has no Quick Look for text and source attachments.
+                let text = (cfg!(target_family = "wasm") && matches!(k, Kind::Text | Kind::Code))
+                    .then(|| ed.file.text(p)).flatten();
+                let thumb = if text.is_some() { Thumb::Failed } else { ed.file.thumb(p, k) };
                 let dims = match &thumb {
                     Thumb::Ready(t) => ed.img.dims(t),
                     _ => None,
@@ -704,6 +727,19 @@ impl R<'_> {
                 let w = frame.map_or(if video { container } else { container.min(PREVIEW_MAX_W) }, PreviewFrame::outer_width);
                 let iw = (w - 2.).max(0.);
                 let content: AnyElement = match (&thumb, dims.zip(frame)) {
+                    _ if let Some(t) = text => div()
+                        .w(px(iw))
+                        .h(px(220.))
+                        .overflow_hidden()
+                        .px(px(16.))
+                        .py(px(12.))
+                        .bg(Theme::bg_body())
+                        .text_size(px(13.))
+                        .line_height(px(20.))
+                        .text_color(Theme::text())
+                        .when(k == Kind::Code, |d| d.font_family(crate::theme::MONO_FONT))
+                        .child(t)
+                        .into_any_element(),
                     (Thumb::Ready(t), Some((dims, frame))) => {
                         let (pw, ph) = frame.fitted(dims);
                         let (left, top) = ((iw - pw) / 2., (frame.height - ph) / 2.);
@@ -729,7 +765,7 @@ impl R<'_> {
                                             .items_center()
                                             .justify_center()
                                             .bg(theme::rgbaf(0, 0, 0, 0.5))
-                                            .cursor_pointer()
+                                            .cursor_control()
                                             .hover(|s| s.bg(theme::rgbaf(0, 0, 0, 0.65)))
                                             .tip_above(crate::settings::text("播放"), None)
                                             .child(icon("play-filled", 24., gpui::white()))
@@ -770,8 +806,8 @@ impl R<'_> {
                     .rounded(px(radius))
                     .border_1()
                     .border_color(if active && frame.is_some() { gpui::transparent_black() } else { border })
-                    .when(!themed_card, |d| d.shadow(theme::shadow_button()))
-                    .cursor_pointer()
+                    .when(!themed_card, |d| d.shadow(crate::design::shadow::rest()))
+                    .cursor_control()
                     .when(menu_on, |d| d.child(ring().rounded(px(radius + 2.))))
                     .child(div().rounded(px((radius - 1.).max(0.))).overflow_hidden().child(content).child(footer))
                     .children(recorder)
@@ -803,7 +839,7 @@ impl R<'_> {
                     .items_center()
                     .justify_center()
                     .rounded(px(radius))
-                    .cursor_pointer()
+                    .cursor_control()
                     .hover(|s| s.bg(Theme::fill_hover()))
                     .tip_above(crate::settings::text(if av && !crate::WEB_LIBRARY { "播放" } else { "预览" }), None)
                     .child(icon(if av && !crate::WEB_LIBRARY { "circle-play" } else { "eye-open" }, 20., if missing { Theme::text_disabled() } else { Theme::icon() }))
@@ -820,8 +856,8 @@ impl R<'_> {
                     .border_1()
                     .border_color(border)
                     .bg(attachment_bg.unwrap_or_else(|| crate::theme::raised(Theme::bg_body())))
-                    .when(!themed_card, |d| d.shadow(theme::shadow_button()))
-                    .cursor_pointer()
+                    .when(!themed_card, |d| d.shadow(crate::design::shadow::rest()))
+                    .cursor_control()
                     .when(menu_on, |d| d.child(ring().rounded(px(radius + 2.))))
                     .child(div().flex_none().size(px(48.)).mt(px(8.)).mb(px(8.)).ml(px(8.)).mr(px(12.)).child(type_icon(kind, 48.)))
                     .child(
@@ -856,7 +892,7 @@ impl R<'_> {
             .flex()
             .font_family(theme::DOC_UI_FONT)
             .map(|d| match align {
-                Align::Left => d.justify_start(),
+                Align::Left | Align::Justify => d.justify_start(),
                 Align::Center => d.justify_center(),
                 Align::Right => d.justify_end(),
             })
@@ -896,20 +932,41 @@ impl Editor {
         { let _ = (f, cx); false }
     }
 
+    /// 打开: a file Quiet edits (`local_files::opens_here`) in a window of
+    /// its own, where it is; any other as `preview_file`.
+    pub(super) fn open_file(&mut self, p: Option<&Path>, cx: &mut Context<Self>) {
+        match p.filter(|p| p.fs_is_file()) {
+            Some(p) if !crate::FEI_NOTES && crate::local_files::opens_here(p) => cx.emit(super::view::EditorEvent::OpenFile(p.to_path_buf())),
+            _ => self.preview_file(p, cx),
+        }
+    }
+
     pub(super) fn open_attachment(&mut self, f: &FileBlock, cx: &mut Context<Self>) {
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]
         if f.src_kind == "token" || !crate::browser_sync::preview_attachment(&f.src, &f.name, self.web_shared_route.as_deref()) {
             self.toast(crate::settings::tr("附件尚未下载", "Attachment not downloaded"), cx);
         }
         #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
-        self.preview_file(f, cx);
+        {
+            let path = local_path(&self.library_root, f);
+            if !path.as_ref().is_some_and(|p| p.fs_is_file() || fdl_core::vfs::lazy(p))
+                && self.shared_file_pending(f, cx) {
+                return;
+            }
+            self.open_file(path.as_deref(), cx);
+        }
     }
 
-    pub(super) fn preview_file(&mut self, f: &FileBlock, cx: &mut Context<Self>) {
-        match local_path(&self.library_root, f).filter(|p| p.fs_is_file()) {
-            Some(p) => quick_look(&p),
-            None if self.shared_file_pending(f, cx) => {},
-            None => self.toast(crate::settings::text("文件不存在"), cx),
+    /// 预览 (the eye, 全屏, a video's play): Quick Look, whatever the file is.
+    pub(super) fn preview_file(&mut self, p: Option<&Path>, cx: &mut Context<Self>) {
+        // (a picture the web build hasn't read yet counts: it is read as it opens)
+        match p.filter(|p| p.fs_is_file() || fdl_core::vfs::lazy(p)) {
+            // Quick Look is the Mac's (`qlmanage`); elsewhere the system's own app for the file, or
+            // the file shown in its folder when opening it would run a program
+            Some(p) if cfg!(any(target_os = "macos", target_os = "ios")) || crate::devtools::scripted() || cfg!(target_family = "wasm") => quick_look(p),
+            Some(p) if crate::local_files::runs_program(p) => cx.reveal_path(p),
+            Some(p) => cx.open_with_system(p),
+            None => self.toast(crate::settings::tr("文件已移走或删除", "The file was moved or deleted"), cx),
         }
     }
 
@@ -917,6 +974,7 @@ impl Editor {
     /// window came forward): sizes and previews are read again.
     pub(crate) fn files_changed(&mut self, cx: &mut Context<Self>) {
         self.file.sizes.borrow_mut().clear();
+        self.file.texts.borrow_mut().clear();
         // One still being made stays queued; a preview is kept by the file's size and time (`thumb_dir`).
         self.file.thumbs.borrow_mut().retain(|_, t| *t == Thumb::Pending);
         self.img.generation += 1;
@@ -933,7 +991,7 @@ impl Editor {
         }
         #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
         {
-        let Some(src) = local_path(&self.library_root, f).filter(|p| p.is_file()) else { return self.toast(crate::settings::text("文件不存在"), cx) };
+        let Some(src) = local_path(&self.library_root, f).filter(|p| p.fs_is_file() || fdl_core::vfs::lazy(p)) else { return self.toast(crate::settings::text("文件不存在"), cx) };
         #[cfg(target_os = "ios")]
         {
             let name = Path::new(&f.name).file_name().map(|v|v.to_owned()).unwrap_or_else(||"Attachment".into());
@@ -953,6 +1011,9 @@ impl Editor {
         }
         #[cfg(not(target_os = "ios"))]
         {
+        // The web build: the browser saves it (to its downloads, or where it asks).
+        #[cfg(target_family = "wasm")]
+        if !crate::devtools::scripted() { return crate::web::show_file(&src, Some(&f.name)) }
         let picked = crate::devtools::take_pick().and_then(|p| p.into_iter().next());
         let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
         let rx = picked.is_none().then(|| cx.prompt_for_new_path(&dir, Some(&f.name)));
@@ -981,7 +1042,7 @@ impl Editor {
     }
 
     fn toggle_audio(&mut self, id: BlockId, cx: &mut Context<Self>) {
-        let Some(pl) = self.audio_player(id) else { return self.toast(crate::settings::text("无法播放该音频"), cx) };
+        let Some(pl) = self.audio_player(id) else { return self.toast(crate::settings::tr("播放音频失败", "Playing the audio failed"), cx) };
         if pl.playing() {
             pl.pause();
         } else {

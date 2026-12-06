@@ -27,6 +27,15 @@ pub(crate) enum CloudSyncPhase {
     LocalSaveFailed,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) enum CloudConnectionNotice {
+    #[default]
+    Hidden,
+    Restoring,
+    Reconnect,
+    Offline,
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum BrowserSavePhase {
     #[default]
@@ -68,11 +77,13 @@ thread_local! {
     static SAVE_STATUS: RefCell<(BrowserSavePhase, SharedString)> = RefCell::default();
     static SHARED_STATUS: RefCell<SharedString> = RefCell::new("查看你已接受的共享文档".into());
     static SHARED_NEEDS_CONNECTION: Cell<bool> = const { Cell::new(false) };
+    static PERSONAL_ASSET_READS: RefCell<std::collections::BTreeMap<u32, (String, std::collections::HashSet<String>)>> = const { RefCell::new(std::collections::BTreeMap::new()) };
     static SHARED_ASSET_LOAD: RefCell<Option<String>> = const { RefCell::new(None) };
     static CLOUD_CONNECTED: Cell<bool> = const { Cell::new(false) };
     static CLOUD_CACHED: Cell<bool> = const { Cell::new(false) };
     static CLOUD_READ_ONLY: Cell<bool> = const { Cell::new(false) };
     static CLOUD_ONLINE: Cell<bool> = const { Cell::new(true) };
+    static CLOUD_CONNECTION_NOTICE: Cell<CloudConnectionNotice> = const { Cell::new(CloudConnectionNotice::Hidden) };
     static CLOUD_SYNCING: Cell<bool> = const { Cell::new(false) };
     static CLOUD_SYNC_PHASE: Cell<CloudSyncPhase> = const { Cell::new(CloudSyncPhase::Idle) };
     static CLOUD_SYNC_TIME: RefCell<SharedString> = RefCell::default();
@@ -139,6 +150,7 @@ pub(crate) fn cloud_connected() -> bool { CLOUD_CONNECTED.with(Cell::get) }
 pub(crate) fn cloud_cached() -> bool { CLOUD_CACHED.with(Cell::get) }
 pub(crate) fn cloud_read_only() -> bool { CLOUD_READ_ONLY.with(Cell::get) }
 pub(crate) fn cloud_online() -> bool { CLOUD_ONLINE.with(Cell::get) }
+pub(crate) fn cloud_connection_notice() -> CloudConnectionNotice { CLOUD_CONNECTION_NOTICE.with(Cell::get) }
 pub(crate) fn cloud_syncing() -> bool { CLOUD_SYNCING.with(Cell::get) }
 pub(crate) fn cloud_sync_phase() -> CloudSyncPhase { CLOUD_SYNC_PHASE.with(Cell::get) }
 pub(crate) fn cloud_sync_time() -> SharedString { CLOUD_SYNC_TIME.with(|slot| slot.borrow().clone()) }
@@ -220,7 +232,13 @@ pub(crate) fn retry_document_conflict(id: &str) -> anyhow::Result<()> {
 #[wasm_bindgen]
 pub fn set_cloud_state(connected: bool, cached: bool, online: bool, status: String,
     leave_share_available: Option<bool>, last_success: Option<String>, syncing: Option<bool>, phase: Option<String>,
-    read_only: Option<bool>) -> Result<(), JsValue> {
+    read_only: Option<bool>, connection: Option<String>) -> Result<(), JsValue> {
+    CLOUD_CONNECTION_NOTICE.with(|slot| slot.set(match connection.as_deref() {
+        Some("restoring") => CloudConnectionNotice::Restoring,
+        Some("reconnect") => CloudConnectionNotice::Reconnect,
+        Some("offline") => CloudConnectionNotice::Offline,
+        _ => CloudConnectionNotice::Hidden,
+    }));
     CLOUD_CONNECTED.with(|slot| slot.set(connected));
     let changed_library_mode = CLOUD_CACHED.with(|slot| slot.replace(cached) != cached);
     CLOUD_READ_ONLY.with(|slot| slot.set(read_only.unwrap_or(false)));
@@ -987,6 +1005,7 @@ pub fn replace_library(raw: &str) -> Result<(), JsValue> {
     with_workspace(move |_, window, cx| {
         crate::browser_shared::clear();
         SHARED_EDIT_PREVIEW.with(|slot| slot.set(false));
+        PERSONAL_ASSET_READS.with(|reads| reads.borrow_mut().clear());
         JOURNAL.with(|slot| *slot.borrow_mut() = Some(journal));
         window.replace_root(cx, Workspace::new);
     })
@@ -1068,6 +1087,11 @@ pub(crate) struct LibraryLocation {
 
 pub(crate) fn publish_location(w: &mut Workspace) {
     use crate::{app::View, home::HomeTab};
+    let app_object = app_object_id(w);
+    if app_object != w.web_app_object.as_deref() {
+        w.web_app_object = app_object.map(str::to_owned);
+        notify("open-app-context", "");
+    }
     if !matches!(w.view, View::Home | View::Folder | View::Doc) || w.view == View::Doc && w.current.is_none() { return; }
     let scope = match w.home.tab { HomeTab::Recent => 0, HomeTab::Starred => 1, HomeTab::Shared => 2 };
     let folder = (w.view != View::Home).then_some(w.folder_current.as_ref()).flatten();
@@ -1247,6 +1271,27 @@ pub fn missing_body_asset_paths(id: &str) -> String {
         Ok(paths.into_iter().filter(|path| path.starts_with("assets/") && !j.state.assets.contains_key(path)).collect())
     }).unwrap_or_default();
     serde_json::json!(missing).to_string()
+}
+
+pub(crate) fn personal_asset_loading(note: &str, path: &str) -> bool {
+    PERSONAL_ASSET_READS.with(|reads| reads.borrow().values().any(|(id, paths)| id == note && paths.contains(path)))
+}
+
+#[wasm_bindgen]
+pub fn set_personal_asset_loading(request: u32, note: &str, paths: Option<Vec<String>>) -> Result<(), JsValue> {
+    PERSONAL_ASSET_READS.with(|reads| {
+        let mut reads = reads.borrow_mut();
+        if let Some(paths) = paths {
+            reads.insert(request, (note.to_owned(), paths.into_iter().collect()));
+        } else {
+            reads.remove(&request);
+        }
+    });
+    with_workspace(|workspace, _, cx| {
+        if workspace.current.as_deref() == Some(note) && let Some(editor) = &workspace.editor {
+            editor.update(cx, |_, cx| cx.notify());
+        }
+    })
 }
 
 pub(crate) fn shared_asset_loading(route: Option<&str>, path: &str) -> bool {
@@ -1535,7 +1580,7 @@ pub fn shared_reconnect_waiting() -> Result<bool, JsValue> {
 }
 
 #[wasm_bindgen]
-pub fn remembers_last_document() -> bool { !crate::settings::prefs().start_home }
+pub fn remembers_last_document() -> bool { !crate::settings::prefs().start_folder }
 
 #[wasm_bindgen]
 pub fn resume_shared_route(route: &str) -> Result<bool, JsValue> {
@@ -1573,21 +1618,40 @@ pub(crate) fn open_object_tab(id: &str) {
 
 fn object_link_action(id: &str, event: &str) {
     if !cloud_connected() { return; }
+    match object_link_target(id) {
+        Some(target) => notify(event, &target),
+        None => notify("object-link-unavailable", ""),
+    }
+}
+
+// The banner and the existing link commands use the same canonical scope,
+// including owned copies of shared items shown in the personal directory.
+fn object_link_target(id: &str) -> Option<String> {
     let owned_root = journal(|j| Ok(j.live_meta(id).ok().and_then(|meta| meta.share_root))).ok().flatten();
     let route = match owned_root {
-        Some(ref root) => {
-            let Some(route) = crate::browser_shared::owned_route(root, id) else {
-                notify("object-link-unavailable", "");
-                return;
-            };
-            route
-        }
+        Some(ref root) => crate::browser_shared::owned_route(root, id)?,
         None => id.to_owned(),
     };
     let scope = crate::browser_shared::route_scope(&route);
-    let Some(object) = crate::browser_shared::link_id(&route, &route) else { return; };
-    if uuid::Uuid::parse_str(object).is_ok() {
-        notify(event, &serde_json::json!({ "object": object, "scope": scope }).to_string());
+    let object = crate::browser_shared::link_id(&route, &route)?;
+    uuid::Uuid::parse_str(object).ok()?;
+    Some(serde_json::json!({ "object": object, "scope": scope }).to_string())
+}
+
+/// None is the workspace without an open item. An empty value means the
+/// current item has no cloud link, so the banner must not open something else.
+#[wasm_bindgen]
+pub fn active_app_target() -> Result<Option<String>, JsValue> {
+    with_workspace(|w, _, _| app_object_id(w).map(|id| object_link_target(id).unwrap_or_default()))
+}
+
+fn app_object_id(w: &Workspace) -> Option<&str> {
+    use crate::app::View;
+    if crate::ui::web_compact() && w.web_directory_open { return None; }
+    match w.view {
+        View::Doc => w.current.as_deref(),
+        View::Folder => w.folder_current.as_deref(),
+        _ => None,
     }
 }
 
