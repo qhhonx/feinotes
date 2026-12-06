@@ -543,18 +543,19 @@ impl WebWindowInner {
     /// usable key event (Android IMEs send `key: "Unidentified"` placeholders
     /// and express backspace/enter through `beforeinput` instead), so they
     /// run through the same keybinding path as hardware keys.
-    fn dispatch_synthetic_keystroke(&self, key: &str, modifiers: Modifiers) {
+    fn dispatch_synthetic_keystroke(&self, key: &str, modifiers: Modifiers) -> bool {
         let keystroke = Keystroke {
             modifiers,
             key: key.to_string(),
             key_char: None,
         };
-        self.dispatch_input(PlatformInput::KeyDown(KeyDownEvent {
+        let down = self.dispatch_input(PlatformInput::KeyDown(KeyDownEvent {
             keystroke: keystroke.clone(),
             is_held: false,
             prefer_character_input: false,
         }));
         self.dispatch_input(PlatformInput::KeyUp(KeyUpEvent { keystroke }));
+        down.is_some_and(|result| !result.propagate || result.default_prevented)
     }
 
     fn register_pointer_move(self: &Rc<Self>) -> EventListenerHandle {
@@ -703,6 +704,7 @@ impl WebWindowInner {
 
     fn register_key_down(self: &Rc<Self>) -> EventListenerHandle {
         let this = Rc::clone(self);
+        let ios_keyboard = matches!(platform_info(&self.browser_window).os, gpui::OperatingSystem::Ios);
         self.listen_input("keydown", move |event: JsValue| {
             let event: web_sys::KeyboardEvent = event.unchecked_into();
 
@@ -735,6 +737,7 @@ impl WebWindowInner {
                 && !modifiers.control
                 && !modifiers.alt
                 && (key_char.is_some() || matches!(key.as_str(), "backspace" | "delete" | "enter"))
+                && !(ios_keyboard && key == "backspace" && !this.is_composing.get() && !event.is_composing() && event.key_code() != 229)
             {
                 return;
             }
@@ -1018,6 +1021,7 @@ impl WebWindowInner {
     /// keystroke it inserts, which cancels the corresponding `beforeinput`.
     fn register_before_input(self: &Rc<Self>) -> EventListenerHandle {
         let this = Rc::clone(self);
+        let ios_keyboard = matches!(platform_info(&self.browser_window).os, gpui::OperatingSystem::Ios);
         self.listen_input("beforeinput", move |event: JsValue| {
             let event: web_sys::InputEvent = event.unchecked_into();
 
@@ -1034,6 +1038,14 @@ impl WebWindowInner {
                 "insertLineBreak" | "insertParagraph" => {
                     event.prevent_default();
                     this.dispatch_synthetic_keystroke("enter", Modifiers::default());
+                    this.schedule_ime_mirror_sync();
+                }
+                // iOS can send only an editing intent. At a paragraph boundary
+                // the mirror has nothing to remove, but the document can join blocks.
+                "deleteContentBackward" if event.cancelable()
+                    && (ios_keyboard || this.ime_mirror.stored_selection() == (0, 0))
+                    && this.dispatch_synthetic_keystroke("backspace", Modifiers::default()) => {
+                    event.prevent_default();
                     this.schedule_ime_mirror_sync();
                 }
                 // Everything else (insertText, deleteContent*, autocorrect's
