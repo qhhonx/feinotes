@@ -95,6 +95,14 @@ impl SharedStore {
         if crate::FEI_NOTES {
             let store = Store::open()?;
             let shared = crate::in_shared_note();
+            #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+            let store = {
+                let mut store = store;
+                if !shared && let Err(error) = store.migrate_clipper_inbox_title() {
+                    log::warn!("Could not migrate the clip inbox title: {error}");
+                }
+                store
+            };
             #[cfg(all(feature = "editor-panel-example", any(target_os = "ios", target_os = "macos")))]
             let store = crate::editor_example::prepare(store, shared);
             return Ok(Self::from_store(store, shared));
@@ -674,21 +682,16 @@ impl SharedStore {
     #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
     pub fn save_settings(&self, s: &Settings) -> Result<()> {
         if !self.is_session() { return Store::save_app_settings(s); }
-        self.on_res("", |store| store.save_settings(s))?;
-        #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
-        {
-            self.state.borrow_mut().clipper_destination = Some(s.clipper_folder.as_ref().or(s.clipper_inbox.as_ref()).cloned());
-        }
-        Ok(())
+        self.on_res("", |store| store.save_settings(s))
     }
     #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
-    pub(crate) fn is_clipper_destination(&self, id: &str) -> bool {
-        if self.is_shared() || !self.is_session() { return false; }
+    pub(crate) fn is_clipper_destination(&self, id: &str) -> Option<bool> {
+        if self.is_shared() || !self.is_session() { return None; }
         if self.state.borrow().clipper_destination.is_none() {
-            let settings = self.settings();
+            let settings = self.on_res("", |store| store.clipper_settings()).ok()?;
             self.state.borrow_mut().clipper_destination = Some(settings.clipper_folder.or(settings.clipper_inbox));
         }
-        self.state.borrow().clipper_destination.as_ref().and_then(|id| id.as_deref()) == Some(id)
+        self.state.borrow().clipper_destination.as_ref().and_then(|target| target.as_deref()).map(|target| target == id)
     }
     #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
     pub(crate) fn refresh_clipper_destination(&self) { self.state.borrow_mut().clipper_destination = None; }

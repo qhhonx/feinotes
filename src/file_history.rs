@@ -261,7 +261,11 @@ impl Workspace {
                 if let Some(entry) = self.entries.edit().iter_mut().find(|e| e.id == id) {
                     let delta = record.changes.iter().find(|c| c.id == id).unwrap();
                     let fields_changed = delta.before.as_ref().zip(delta.after.as_ref());
-                    if fields_changed.is_some_and(|(a,b)| a.title != b.title) { entry.title = target.title.clone(); entry.meta.folder = target.meta.folder.clone(); }
+                    if fields_changed.is_some_and(|(a,b)| !a.same_title(b)) {
+                        entry.title = target.title.clone();
+                        entry.meta.folder = target.meta.folder.clone();
+                        entry.meta.clipper_inbox_title = target.meta.clipper_inbox_title.clone();
+                    }
                     if fields_changed.is_some_and(|(a,b)| a.place() != b.place()) {
                         let new_state = if redo { delta.after.as_ref() } else { delta.before.as_ref() };
                         if let Some(state) = new_state { state.apply_place(&mut entry.meta); }

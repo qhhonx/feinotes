@@ -106,6 +106,8 @@ fn title_mode_of(pref: &str) -> u8 { match pref { "small" => 1, "hidden" => 2, _
 /// 段落聚焦 is on (typewriter.rs).
 pub fn paragraph_focus() -> bool { crate::typewriter::SUPPORTED && PARAGRAPH_FOCUS.load(Ordering::Relaxed) }
 pub fn tr(zh: &'static str, en: &'static str) -> &'static str { match lang() { Lang::Zh => zh, Lang::En => en, l => crate::l10n::get(l, zh).unwrap_or(en) } }
+
+pub(crate) fn clipper_inbox_name() -> &'static str { tr("剪存收件箱", "Clip Inbox") }
 /// `localized_format!` for a given language: `zh` / `en` build the two
 /// originals; other languages refill their translation of `template`.
 pub fn localized(lang: Lang, template: &str, zh: impl FnOnce() -> String, en: impl FnOnce() -> String) -> String {
@@ -650,6 +652,7 @@ pub(crate) fn save(p: &Preferences) -> anyhow::Result<()> {
 /// Redraw every window's document after the theme or language changed.
 pub(crate) fn refresh_all(this: &mut Workspace, cx: &mut Context<Workspace>) {
     fn refresh(ws: &mut Workspace, cx: &mut Context<Workspace>) {
+        if ws.entries.refresh_system_titles() { ws.sync_note_rows(); }
         ws.settings_filter.update(cx, |f, cx| { f.placeholder_color = Theme::text_disabled(); f.set_placeholder(tr("搜索快捷键", "Search shortcuts"), cx) });
         ws.search.update(cx, |f, _| f.placeholder_color = Theme::text_disabled());
         if let Some(editor) = &ws.editor {
@@ -1649,7 +1652,13 @@ impl Workspace {
 
     pub(crate) fn render_pref_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = self.pref_menu.as_ref()?;
-        if self.view != View::Settings || self.web_directory_open || !matches!(self.settings_page, Page::General | Page::Library | Page::Editing | Page::Sync) { return None }
+        if self.view != View::Settings || self.web_directory_open { return None }
+        match self.settings_page {
+            Page::General | Page::Library | Page::Editing | Page::Sync => {}
+            #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+            Page::Clipper => {}
+            _ => return None,
+        }
         let rows = m.labels.iter().enumerate().map(|(i, label)| {
             let g = SharedString::from(format!("{}-opt-{i}", m.id));
             let item = MenuItem::new(g).label(self::label(label)).selected(i == m.focused);
@@ -2725,22 +2734,21 @@ impl Workspace {
                         }
                     }))).into_any_element(),
         ]);
-        let folder = if let Some(mut store) = self.personal_settings_store(cx) {
-            let settings = store.settings();
-            let entries = store.list();
-            let entries: std::collections::HashMap<_, _> = entries.iter().map(|entry| (entry.id.as_str(), entry)).collect();
-            let mut folders: Vec<_> = entries.keys().filter(|&&id| Some(id) != settings.clipper_inbox.as_deref())
-                .filter_map(|&id| crate::web_clip::personal_folder_path(&entries, id).map(|path| (path, id.to_string()))).collect();
+        let inbox_name = clipper_inbox_name();
+        let targets = self.personal_settings_store(cx).and_then(|store| store.with(None, |library| library.clipper_destinations(inbox_name)).ok());
+        let folder = if let Some((settings, mut folders)) = targets {
+            let inbox_index = folders.iter().position(|(_, id)| Some(id) == settings.clipper_inbox.as_ref());
+            let mut inbox = inbox_index.map(|i| folders.swap_remove(i).0).unwrap_or_else(|| inbox_name.into());
             folders.sort();
-            let inbox = settings.clipper_inbox.as_deref().and_then(|id| crate::web_clip::personal_folder_path(&entries, id))
-                .unwrap_or_else(|| crate::web_clip::inbox_name().into());
+            if folders.iter().any(|(name, _)| *name == inbox) {
+                inbox = format!("{} · {inbox}", tr("默认", "Default"));
+            }
             let selected = folders.iter().position(|(_, id)| Some(id) == settings.clipper_folder.as_ref()).map_or(0, |i| i + 1);
             let labels = std::iter::once(inbox).chain(folders.iter().map(|(name, _)| name.clone())).collect();
             self.select("clipper-folder", labels, selected, move |w, choice, cx| {
                 let Some(mut store) = w.personal_settings_store(cx) else { return };
-                let mut settings = store.settings();
-                settings.clipper_folder = choice.checked_sub(1).and_then(|i| folders.get(i)).map(|(_, id)| id.clone());
-                if let Err(error) = store.with(None, |library| library.save_clipper_settings(&settings)) {
+                let folder = choice.checked_sub(1).and_then(|i| folders.get(i)).map(|(_, id)| id.clone());
+                if let Err(error) = store.with(None, |library| library.set_clipper_folder(folder)) {
                     w.clipper_error(&error, cx);
                     return;
                 }
@@ -2752,7 +2760,7 @@ impl Workspace {
                     w.sort();
                 }
             }, cx).into_any_element()
-        } else { div().child(tr("个人文档库未打开", "Personal library unavailable")).into_any_element() };
+        } else { div().child(tr("无法读取剪存保存位置", "Could not read the clip destination")).into_any_element() };
         let preferences = group(Some(tr("偏好设置", "Preferences")), vec![
             row(tr("默认保存到", "Save to"),
                 desc(tr("首次使用收件箱时会在「我的文档」创建它。", "The inbox appears in My Documents the first time it’s used.")),

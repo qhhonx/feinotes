@@ -10,7 +10,7 @@ use std::path::PathBuf;
 #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
 use crate::app::Workspace;
 #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
-use crate::settings::tr;
+use crate::settings::{clipper_inbox_name, tr};
 #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
 use crate::ui::ToastKind;
 #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
@@ -91,53 +91,13 @@ fn toast(result: ClipResult) -> &'static str {
 }
 
 #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
-pub(crate) fn inbox_name() -> &'static str { tr("剪存收件箱", "Clip Inbox") }
-
-#[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
-pub(crate) fn personal_folder_path(
-    entries: &std::collections::HashMap<&str, &crate::store::Entry>, id: &str,
-) -> Option<String> {
-    let mut names = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    entries.get(id)?.meta.folder.as_ref()?;
-    let mut current = Some(id);
-    while let Some(id) = current {
-        let entry = entries.get(id)?;
-        if entry.meta.share_root.is_some() || !seen.insert(id) { return None; }
-        names.push(entry.title.as_str());
-        current = entry.meta.parent.as_deref();
-    }
-    names.reverse();
-    Some(names.join(" / "))
-}
-
-#[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
 fn save_to_destination(store: &mut crate::store::Store, path: &Path) -> anyhow::Result<(String, ClipResult)> {
     let (mut doc, result) = document_from_file(path)?;
-    let mut settings = store.settings();
-    let entries = store.list();
-    let entries = entries.iter().map(|entry| (entry.id.as_str(), entry)).collect();
-    let folder = settings.clipper_folder.as_ref().or(settings.clipper_inbox.as_ref())
-        .filter(|id| personal_folder_path(&entries, id).is_some()).cloned();
-    let reset_destination = folder.is_none();
-    let folder = match folder {
-        Some(folder) => folder,
-        None => {
-            let existing = settings.clipper_inbox.take().filter(|id| personal_folder_path(&entries, id).is_some());
-            let inbox = match existing {
-                Some(inbox) => inbox,
-                None => store.create_folder(inbox_name(), None)?,
-            };
-            settings.clipper_inbox = Some(inbox.clone());
-            settings.clipper_folder = None;
-            inbox
-        }
-    };
-    if reset_destination || !entries.get(folder.as_str()).is_some_and(|entry| entry.meta.clipper_destination) {
-        store.save_clipper_settings(&settings)?;
-    }
-    localize(store, &mut doc);
-    Ok((store.create_from_in(&doc, Some(&folder))?, result))
+    store.batch(|store| {
+        let folder = store.resolve_clipper_destination(clipper_inbox_name())?;
+        localize(store, &mut doc);
+        Ok((store.create_from_in(&doc, Some(&folder))?, result))
+    })?
 }
 
 #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
@@ -270,14 +230,25 @@ mod tests {
             let mut store = Store::open_sqlite_at(root.clone())?;
             let (first, _) = save_to_destination(&mut store, &path)?;
             let inbox = store.settings().clipper_inbox.unwrap();
+            let name = store.clipper_destinations("Local Inbox")?.1.into_iter().find(|(_, id)| id == &inbox).unwrap().0;
+            assert_eq!(name, "Local Inbox");
+            let changes = store.track_file_changes();
             store.rename(&inbox, "Saved pages")?;
+            let changes = changes.take();
+            assert!(!store.list().iter().find(|e| e.id == inbox).unwrap().meta.has_system_clipper_title(&inbox));
+            store.apply_file_history(&changes, false)?;
+            assert!(store.list().iter().find(|e| e.id == inbox).unwrap().meta.has_system_clipper_title(&inbox));
+            store.apply_file_history(&changes, true)?;
+            assert!(!store.list().iter().find(|e| e.id == inbox).unwrap().meta.has_system_clipper_title(&inbox));
             assert!(store.list().iter().any(|e| e.id == inbox && e.meta.clipper_destination));
             let (second, _) = save_to_destination(&mut store, &path)?;
             let shared = store.create_folder("Shared", None)?;
             let nested = store.create_folder("Nested", Some(&shared))?;
-            let mut settings = store.settings();
-            settings.clipper_folder = Some(nested.clone());
-            store.save_clipper_settings(&settings)?;
+            let mut stale_settings = store.settings();
+            store.set_clipper_folder(Some(nested.clone()))?;
+            stale_settings.sidebar_width = Some(290.);
+            store.save_settings(&stale_settings)?;
+            assert_eq!(store.settings().sidebar_width, Some(290.));
             assert_eq!(store.list().into_iter().filter(|e| e.meta.clipper_destination).map(|e| e.id).collect::<Vec<_>>(), vec![nested.clone()]);
             let (third, _) = save_to_destination(&mut store, &path)?;
             store.update_meta(&shared, |meta| meta.share_root = Some("shared-root".into()))?;
@@ -291,15 +262,58 @@ mod tests {
             assert_eq!(parent(&fourth), Some(inbox.as_str()));
             let custom = store.create_folder("Custom destination", None)?;
             let store = crate::shared_store::SharedStore::for_test(store);
-            assert!(store.is_clipper_destination(&inbox));
-            let mut settings = store.settings();
-            settings.clipper_folder = Some(custom.clone());
-            store.save_settings(&settings)?;
-            assert!(store.is_clipper_destination(&custom));
-            assert!(!store.is_clipper_destination(&inbox));
-            settings.clipper_folder = None;
-            store.save_settings(&settings)?;
-            assert!(store.is_clipper_destination(&inbox));
+            assert_eq!(store.is_clipper_destination(&inbox), Some(true));
+            store.with(None, |library| library.set_clipper_folder(Some(custom.clone())))?;
+            store.refresh_clipper_destination();
+            assert_eq!(store.is_clipper_destination(&custom), Some(true));
+            assert_eq!(store.is_clipper_destination(&inbox), Some(false));
+            store.with(None, |library| library.set_clipper_folder(None))?;
+            store.refresh_clipper_destination();
+            assert_eq!(store.is_clipper_destination(&inbox), Some(true));
+            Ok(())
+        })();
+        std::fs::remove_dir_all(&root)?;
+        result
+    }
+
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    #[test]
+    fn browser_clips_reuse_the_saved_inbox_when_its_marker_disagrees() -> anyhow::Result<()> {
+        use crate::store::Store;
+        let root = std::env::temp_dir().join(format!("fei-clip-inbox-recovery-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root)?;
+        let result = (|| -> anyhow::Result<()> {
+            Store::initialize_local_sqlite(&root)?;
+            let path = root.join("clip.json");
+            std::fs::write(&path, r#"{"mode":"article","title":"Test","url":"https://example.test","html":"<p>Capture</p>"}"#)?;
+            let mut store = Store::open_sqlite_at(root.clone())?;
+            let (original, _) = save_to_destination(&mut store, &path)?;
+            let inbox = store.clipper_settings()?.clipper_inbox.unwrap();
+            let duplicate = store.create_folder(clipper_inbox_name(), None)?;
+            store.rename(&inbox, "剪存收件箱")?;
+            store.update_meta(&inbox, |meta| meta.clipper_inbox_title = None)?;
+            store.migrate_clipper_inbox_title()?;
+            assert_eq!(store.clipper_destinations("Clip Inbox")?.1.into_iter().find(|(_, id)| id == &inbox).unwrap().0, "Clip Inbox");
+            let (mut doc, _) = document_from_file(&path)?;
+            doc.title = fdl_core::model::RichText::plain("Already in the duplicate");
+            let existing = store.create_from_in(&doc, Some(&duplicate))?;
+            store.update_meta(&inbox, |meta| meta.clipper_destination = false)?;
+            store.update_meta(&duplicate, |meta| meta.clipper_destination = true)?;
+
+            // A bad document listing must not turn a known inbox into an absent inbox.
+            let db = rusqlite::Connection::open(root.join("library.sqlite3"))?;
+            let reminders: String = db.query_row("SELECT reminders FROM library_documents WHERE id = ?1", [&original], |r| r.get(0))?;
+            db.execute("UPDATE library_documents SET reminders = 'invalid JSON' WHERE id = ?1", [&original])?;
+            assert!(store.list().is_empty());
+            assert_eq!(store.clipper_destinations(clipper_inbox_name())?.1.len(), 2);
+            let (next, _) = save_to_destination(&mut store, &path)?;
+            db.execute("UPDATE library_documents SET reminders = ?1 WHERE id = ?2", [&reminders, &original])?;
+
+            let entries = store.list();
+            assert_eq!(entries.iter().filter(|e| e.meta.folder.is_some()).count(), 2);
+            assert_eq!(entries.iter().find(|e| e.id == next).unwrap().meta.parent.as_deref(), Some(inbox.as_str()));
+            assert_eq!(entries.iter().find(|e| e.id == existing).unwrap().meta.parent.as_deref(), Some(duplicate.as_str()));
+            assert_eq!(entries.iter().filter(|e| e.meta.clipper_destination).map(|e| e.id.as_str()).collect::<Vec<_>>(), vec![inbox.as_str()]);
             Ok(())
         })();
         std::fs::remove_dir_all(&root)?;

@@ -4,15 +4,19 @@ use super::*;
 pub struct FileState {
     pub title: String,
     pub folder: bool,
+    pub clipper_inbox_title: Option<ClipperInboxTitle>,
     pub parent: Option<String>,
     pub order: u64,
     pub top_order: Option<u64>,
     pub shared_order: Option<String>,
 }
 impl FileState {
-    pub fn of(e: &Entry) -> Self { Self::from_meta(e.title.clone(), &e.meta) }
-    fn from_meta(title: String, m: &Meta) -> Self {
-        Self { title, folder: m.folder.is_some(), parent: m.parent.clone(), order: m.order, top_order: m.top_order, shared_order: m.shared_order.clone() }
+    pub fn of(e: &Entry) -> Self { Self::from_meta(e.meta.folder.clone().unwrap_or_else(|| e.title.clone()), &e.meta) }
+    pub fn from_meta(title: String, m: &Meta) -> Self {
+        Self { title, folder: m.folder.is_some(), clipper_inbox_title: m.clipper_inbox_title.clone(), parent: m.parent.clone(), order: m.order, top_order: m.top_order, shared_order: m.shared_order.clone() }
+    }
+    pub fn same_title(&self, other: &Self) -> bool {
+        self.title == other.title && self.clipper_inbox_title == other.clipper_inbox_title
     }
     pub fn place(&self) -> (Option<&str>, u64, Option<u64>, Option<&str>) {
         (self.parent.as_deref(), self.order, self.top_order, self.shared_order.as_deref())
@@ -234,9 +238,9 @@ impl Store {
                 if to.as_ref().is_none_or(|t| t.place() != expected.place()) {
                     anyhow::ensure!(FileState::meta_place(m) == expected.place(), "文件位置已被其他操作改变，请先刷新");
                 }
-                if let Some(target) = to && target.title != expected.title {
+                if let Some(target) = to && !target.same_title(expected) {
                     let title = if let Some(name) = &m.folder { name.clone() } else { self.load(&c.id)?.title.text };
-                    anyhow::ensure!(title == expected.title, "标题已被其他操作改变，未覆盖新标题");
+                    anyhow::ensure!(title == expected.title && m.clipper_inbox_title == expected.clipper_inbox_title, "标题已被其他操作改变，未覆盖新标题");
                 }
             }
             match (from, to) {
@@ -264,8 +268,8 @@ impl Store {
                 (Some(from), Some(to)) => {
                     let m = index.get_mut(&c.id).unwrap();
                     if from.place() != to.place() { to.apply_place(m); }
-                    if from.title != to.title {
-                        if to.folder { m.folder = Some(to.title.clone()); }
+                    if !from.same_title(to) {
+                        if to.folder { m.folder = Some(to.title.clone()); m.clipper_inbox_title = to.clipper_inbox_title.clone(); }
                         else {
                             if m.markdown { m.name = Some(to.title.clone()); }
                             titles.push((c.id.clone(), to.title.clone()));

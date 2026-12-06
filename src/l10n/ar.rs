@@ -1,6 +1,7 @@
 //! العربية. Keys are the Chinese strings in the source (see `l10n`).
 //! `python3 tools/l10n/keys.py --missing ar` lists what is left to translate.
 pub(super) const STRINGS: &[(&str, &str)] = &[
+    ("剪存收件箱", "صندوق وارد القصاصات"),
     ("还没有文件夹和飞书同步。", "لا توجد مجلدات متزامنة مع Feishu بعد."),
     ("检查更新…", "البحث عن تحديثات…"),
     ("设置…", "الإعدادات…"),

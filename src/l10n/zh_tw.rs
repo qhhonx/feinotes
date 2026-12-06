@@ -1,6 +1,7 @@
 //! 繁體中文. Keys are the Chinese strings in the source (see `l10n`).
 //! `python3 tools/l10n/keys.py --missing zh_tw` lists what is left to translate.
 pub(super) const STRINGS: &[(&str, &str)] = &[
+    ("剪存收件箱", "剪存收件匣"),
     ("还没有文件夹和飞书同步。", "還沒有資料夾和飛書同步。"),
     ("检查更新…", "檢查更新…"),
     ("设置…", "設定…"),

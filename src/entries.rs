@@ -17,14 +17,38 @@ pub struct Entries { list: Arc<Vec<Entry>>, generation: u64 }
 
 impl Default for Entries { fn default() -> Self { Entries { list: Arc::default(), generation: next() } } }
 
-impl From<Vec<Entry>> for Entries { fn from(list: Vec<Entry>) -> Self { Entries { list: Arc::new(list), generation: next() } } }
-impl From<Arc<Vec<Entry>>> for Entries { fn from(list: Arc<Vec<Entry>>) -> Self { Entries { list, generation: next() } } }
+impl From<Vec<Entry>> for Entries { fn from(list: Vec<Entry>) -> Self { Arc::new(list).into() } }
+impl From<Arc<Vec<Entry>>> for Entries {
+    fn from(mut list: Arc<Vec<Entry>>) -> Self {
+        localize_system_titles(&mut list, crate::settings::clipper_inbox_name());
+        Entries { list, generation: next() }
+    }
+}
+
+fn localize_system_titles(list: &mut Arc<Vec<Entry>>, title: &str) -> bool {
+    let needs_title = |entry: &Entry| entry.meta.has_system_clipper_title(&entry.id) && entry.title != title;
+    if !list.iter().any(needs_title) { return false; }
+    for entry in Arc::make_mut(list).iter_mut().filter(|entry| needs_title(entry)) {
+        entry.title = title.into();
+    }
+    true
+}
 
 impl Entries {
     /// Moves with every change: equal means the same entries.
     pub fn generation(&self) -> u64 { self.generation }
     /// The list replaced is freed off the main thread: 15,000 entries take milliseconds.
-    pub fn set(&mut self, list: impl Into<Arc<Vec<Entry>>>) { fdl_core::drop_later::drop_later(std::mem::replace(&mut self.list, list.into())); self.generation = next(); }
+    pub fn set(&mut self, list: impl Into<Arc<Vec<Entry>>>) {
+        let mut list = list.into();
+        localize_system_titles(&mut list, crate::settings::clipper_inbox_name());
+        fdl_core::drop_later::drop_later(std::mem::replace(&mut self.list, list));
+        self.generation = next();
+    }
+    pub(crate) fn refresh_system_titles(&mut self) -> bool {
+        if !localize_system_titles(&mut self.list, crate::settings::clipper_inbox_name()) { return false; }
+        self.generation = next();
+        true
+    }
     /// To change them in place, copied first while another window shares them; counts as a
     /// change whether or not one is made.
     pub fn edit(&mut self) -> &mut Vec<Entry> {
@@ -86,6 +110,24 @@ mod tests {
     use super::*;
 
     fn entry(id: &str) -> Entry { Entry { id: id.into(), meta: Default::default(), title: String::new(), icon: None, body: "".into(), reminders: vec![], links: vec![], note: None, top: String::new() } }
+
+    #[test]
+    fn clipper_title_is_localized_only_for_the_registered_system_folder() {
+        let mut inbox = entry("inbox");
+        inbox.title = "Clip Inbox".into();
+        inbox.meta.folder = Some(inbox.title.clone());
+        inbox.meta.clipper_inbox_title = Some(crate::store::ClipperInboxTitle::System { id: inbox.id.clone(), name: inbox.title.clone() });
+        let mut copy = inbox.clone();
+        copy.id = "copy".into();
+        let mut custom = inbox.clone();
+        custom.meta.rename_folder("Clip Inbox");
+        let mut list = Arc::new(vec![inbox, copy, custom]);
+        assert!(localize_system_titles(&mut list, "剪存收件箱"));
+        assert_eq!(list.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["剪存收件箱", "Clip Inbox", "Clip Inbox"]);
+        assert_eq!(crate::store::FileState::of(&list[0]).title, "Clip Inbox");
+        assert!(localize_system_titles(&mut list, "剪存收件匣"));
+        assert_eq!(list[0].title, "剪存收件匣");
+    }
 
     #[test]
     fn every_change_moves_the_generation() {

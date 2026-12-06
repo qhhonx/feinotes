@@ -62,6 +62,8 @@ pub struct Meta {
     /// The clip destination glyph follows its personal folder across devices.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clipper_destination: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipper_inbox_title: Option<ClipperInboxTitle>,
     /// Owner-side reference to the authoritative shared library.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_root: Option<String>,
@@ -206,7 +208,7 @@ fn catalogue_closed_default() -> bool { true }
 impl Default for Meta {
     fn default() -> Self {
         Self {
-            database: false, folder: None, clipper_destination: false, share_root: None, top_order: None, created: 0, modified: 0, pinned: false, pin_order: None, pinned_at: 0, opened: 0,
+            database: false, folder: None, clipper_destination: false, clipper_inbox_title: None, share_root: None, top_order: None, created: 0, modified: 0, pinned: false, pin_order: None, pinned_at: 0, opened: 0,
             width: PageWidth::default(), catalogue_closed: true,
             parent: None, order: 0, shared_order: None, starred: 0, reading: false,
             info: InfoRow::default(), refs_hidden: false, kept: false, table_widths: vec![], folds: vec![], wraps: vec![], feishu: None,
@@ -330,6 +332,39 @@ pub struct FolderSort {
     pub sort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
+}
+
+/// The system title belongs to this folder ID. A copy or a rename by an older client
+/// retains its stored title, even if it received the original folder's metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ClipperInboxTitle {
+    System { id: String, name: String },
+    Custom,
+}
+
+impl Meta {
+    pub fn has_system_clipper_title(&self, id: &str) -> bool {
+        self.share_root.is_none() && matches!(&self.clipper_inbox_title,
+            Some(ClipperInboxTitle::System { id: owner, name }) if owner == id && self.folder.as_ref() == Some(name))
+    }
+
+    pub fn rename_folder(&mut self, title: &str) {
+        self.folder = Some(title.into());
+        if self.clipper_inbox_title.is_some() { self.clipper_inbox_title = Some(ClipperInboxTitle::Custom); }
+    }
+}
+
+/// The browser clipper keeps library folder IDs across renames and moves.
+#[cfg(feature = "sqlite-store")]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipperSettings {
+    pub clipper_inbox: Option<String>,
+    pub clipper_folder: Option<String>,
+}
+
+#[cfg(feature = "sqlite-store")]
+impl ClipperSettings {
+    pub fn destination(&self) -> Option<&str> { self.clipper_folder.as_deref().or(self.clipper_inbox.as_deref()) }
 }
 
 /// Window-level UI state: `.quiet/settings.json`, except the window sizes,
@@ -5058,7 +5093,7 @@ impl Store {
         #[cfg(feature = "sqlite-store")]
         if self.sqlite.is_some() { self.check_shared_writer(None)?; }
         #[cfg(feature = "sqlite-store")]
-        if self.sqlite_manages(id) { let _lock = self.begin_write()?; let before = self.file_state(id); if self.index.get(id).is_some_and(|m| m.folder.is_some()) { self.index.get_mut(id).unwrap().folder = Some(title.to_string()); self.save_index()?; self.record_file_change(id, before); return Ok(self.index[id].clone()); } let mut doc = self.load(id)?; doc.title = crate::model::RichText::plain(title); let meta = self.save_now(id, &doc)?; self.record_file_change(id, before); return Ok(meta); }
+        if self.sqlite_manages(id) { let _lock = self.begin_write()?; let before = self.file_state(id); if self.index.get(id).is_some_and(|m| m.folder.is_some()) { self.index.get_mut(id).unwrap().rename_folder(title); self.save_index()?; self.record_file_change(id, before); return Ok(self.index[id].clone()); } let mut doc = self.load(id)?; doc.title = crate::model::RichText::plain(title); let meta = self.save_now(id, &doc)?; self.record_file_change(id, before); return Ok(meta); }
 
         // A folder with a 正文 is renamed through it, so the two keep one name.
         if let Some(note) = self.note_of(id) { return self.rename(&note, title); }

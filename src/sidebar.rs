@@ -94,11 +94,11 @@ pub(crate) fn folder_glyph(entry: &Entry, open: bool, _mark_shared: bool, _cx: &
             view.0.iter().any(|row| row.room.scope.folder && row.room.scope.note == entry.id))) {
         return Some(if open { "folder-shared-open" } else { "folder-shared" });
     }
+    let clipper = entry.meta.clipper_destination && entry.meta.share_root.is_none();
     #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
-    if _cx.try_global::<crate::shared_store::SharedStore>().is_some_and(|store| store.is_clipper_destination(&entry.id)) {
-        return Some(if open { "clip-inbox-open" } else { "clip-inbox" });
-    }
-    if entry.meta.clipper_destination && entry.meta.share_root.is_none() {
+    let clipper = _cx.try_global::<crate::shared_store::SharedStore>()
+        .and_then(|store| store.is_clipper_destination(&entry.id)).unwrap_or(clipper);
+    if clipper {
         return Some(if open { "clip-inbox-open" } else { "clip-inbox" });
     }
     Some(if open { "folder-open" } else { "folder" })

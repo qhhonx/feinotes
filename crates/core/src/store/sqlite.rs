@@ -5,7 +5,7 @@ use super::*;
 use super::legacy::{legacy_trash_body, rewrite_import_references};
 use crate::model::{Block, BlockId};
 use super::blocks::{Payload, assign_seed_ids};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{cell::OnceCell, path::Path, time::Duration};
 
 pub const SQLITE_FILE: &str = "library.sqlite3";
@@ -169,6 +169,35 @@ fn set_value(db: &Connection, key: &str, value: &[u8]) -> Result<()> {
 
 fn get_value(db: &Connection, key: &str) -> Result<Option<Vec<u8>>> {
     Ok(db.query_row("SELECT value FROM library_values WHERE key = ?1", [key], |row| row.get(0)).optional()?)
+}
+
+fn clipper_settings(db: &Connection) -> Result<ClipperSettings> {
+    get_value(db, "settings")?.map(|bytes| serde_json::from_slice(&bytes).map_err(Into::into))
+        .unwrap_or_else(|| Ok(ClipperSettings::default()))
+}
+
+fn personal_clipper_path(index: &HashMap<String, Meta>, id: &str, localized_inbox: Option<&str>) -> Option<String> {
+    let mut names = Vec::new();
+    let mut visited = HashSet::new();
+    let mut current = Some(id);
+    while let Some(id) = current {
+        let meta = index.get(id)?;
+        if meta.share_root.is_some() || !visited.insert(id) { return None; }
+        let name = meta.folder.as_deref()?;
+        names.push(localized_inbox.filter(|_| meta.has_system_clipper_title(id)).unwrap_or(name));
+        current = meta.parent.as_deref();
+    }
+    names.reverse();
+    Some(names.join(" / "))
+}
+
+fn migrate_clipper_title(meta: &mut Meta, id: &str) {
+    if meta.clipper_inbox_title.is_some() || meta.share_root.is_some() { return; }
+    let Some(name) = &meta.folder else { return };
+    meta.clipper_inbox_title = Some(match name.as_str() {
+        "剪存收件箱" | "Clip Inbox" => ClipperInboxTitle::System { id: id.into(), name: name.clone() },
+        _ => ClipperInboxTitle::Custom,
+    });
 }
 
 fn front_matter(db: &Connection, id: &str, trashed: bool) -> Result<String> {
@@ -988,27 +1017,103 @@ impl Store {
     }
 
     pub(super) fn save_sqlite_settings(&self, settings: &Settings) -> Result<()> {
-        set_value(self.sqlite.as_ref().unwrap().read()?, "settings", &serde_json::to_vec(settings)?)
+        let tx = Transaction::new_unchecked(self.sqlite.as_ref().unwrap().read()?, TransactionBehavior::Immediate)?;
+        // Window and reading state can arrive after a clip changed the route.
+        let clipper = clipper_settings(&tx)?;
+        let settings = Settings { clipper_inbox: clipper.clipper_inbox, clipper_folder: clipper.clipper_folder, ..settings.clone() };
+        set_value(&tx, "settings", &serde_json::to_vec(&settings)?)?;
+        Ok(tx.commit()?)
     }
 
-    /// Save the local route and synchronized folder marker in the same write.
-    pub fn save_clipper_settings(&mut self, settings: &Settings) -> Result<()> {
+    pub fn clipper_settings(&self) -> Result<ClipperSettings> {
+        clipper_settings(self.sqlite.as_ref().context("Clipping requires a SQLite library")?.read()?)
+    }
+
+    pub fn migrate_clipper_inbox_title(&mut self) -> Result<()> {
+        let Some(id) = self.clipper_settings()?.clipper_inbox else { return Ok(()) };
+        if self.index.get(&id).is_some_and(|m| m.clipper_inbox_title.is_none() && m.folder.is_some() && m.share_root.is_none()) {
+            self.update_meta(&id, |meta| migrate_clipper_title(meta, &id))?;
+        }
+        Ok(())
+    }
+
+    pub fn clipper_destinations(&self, localized_inbox: &str) -> Result<(ClipperSettings, Vec<(String, String)>)> {
+        let db = self.sqlite.as_ref().context("Clipping requires a SQLite library")?.read()?;
+        let tx = db.unchecked_transaction()?;
+        let settings = clipper_settings(&tx)?;
+        let index = read_map(&tx, "library_entries")?;
+        let folders = index.keys().filter_map(|id| Some((personal_clipper_path(&index, id, Some(localized_inbox))?, id.clone()))).collect();
+        tx.commit()?;
+        Ok((settings, folders))
+    }
+
+    pub fn set_clipper_folder(&mut self, folder: Option<String>) -> Result<()> {
+        self.update_clipper_settings(|settings, index| {
+            anyhow::ensure!(folder.as_deref().is_none_or(|id| personal_clipper_path(index, id, None).is_some()), "Clip destination folder is no longer available");
+            settings.clipper_folder = folder;
+            Ok(())
+        })
+    }
+
+    /// Resolve the route from folder metadata without listing or decoding documents.
+    pub fn resolve_clipper_destination(&mut self, inbox_name: &str) -> Result<String> {
+        let (id, created) = self.update_clipper_settings(|settings, index| {
+            if let Some(id) = settings.clipper_folder.as_deref().filter(|id| personal_clipper_path(index, id, None).is_some()) {
+                return Ok((id.to_owned(), false));
+            }
+            settings.clipper_folder = None;
+            if let Some(id) = settings.clipper_inbox.as_deref().filter(|id| personal_clipper_path(index, id, None).is_some()) {
+                return Ok((id.to_owned(), false));
+            }
+            let mut marked = index.iter().filter(|(id, meta)| meta.clipper_destination && personal_clipper_path(index, id, None).is_some());
+            let (id, created) = if let Some((id, _)) = marked.next() {
+                anyhow::ensure!(marked.next().is_none(), "Choose a clip destination in Settings");
+                (id.clone(), false)
+            } else {
+                let id = uuid::Uuid::new_v4().to_string();
+                let t = now();
+                let clipper_inbox_title = Some(ClipperInboxTitle::System { id: id.clone(), name: inbox_name.into() });
+                index.insert(id.clone(), Meta { folder: Some(inbox_name.into()), clipper_inbox_title, created: t, modified: t, ..Default::default() });
+                (id, true)
+            };
+            settings.clipper_inbox = Some(id.clone());
+            Ok((id, created))
+        })?;
+        if created { self.record_file_change(&id, None); }
+        Ok(id)
+    }
+
+    /// Persist the route and synchronized marker together, including a newly created inbox.
+    fn update_clipper_settings<T>(&mut self, update: impl FnOnce(&mut ClipperSettings, &mut HashMap<String, Meta>) -> Result<T>) -> Result<T> {
         let _lock = self.begin_write()?;
         let mut db = self.sqlite.as_ref().context("Clipping requires a SQLite library")?.connect()?;
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut index: HashMap<String, Meta> = read_map(&tx, "library_entries")?;
-        let destination = settings.clipper_folder.as_ref().or(settings.clipper_inbox.as_ref());
+        let previous = clipper_settings(&tx)?;
+        let mut settings = previous.clone();
+        let result = update(&mut settings, &mut index)?;
+        let destination = settings.destination().filter(|id| personal_clipper_path(&index, id, None).is_some());
         for (id, meta) in &mut index {
-            let mark = Some(id) == destination && meta.folder.is_some() && meta.share_root.is_none();
-            if mark != meta.clipper_destination {
+            let mark = Some(id.as_str()) == destination;
+            let migrate = Some(id) == settings.clipper_inbox.as_ref() && meta.clipper_inbox_title.is_none();
+            if migrate { migrate_clipper_title(meta, id); }
+            if mark != meta.clipper_destination || migrate && meta.clipper_inbox_title.is_some() {
                 meta.clipper_destination = mark;
                 write_meta(&tx, id, meta)?;
             }
         }
-        set_value(&tx, "settings", &serde_json::to_vec(settings)?)?;
+        if settings != previous {
+            let mut prefs: serde_json::Map<String, serde_json::Value> = get_value(&tx, "settings")?
+                .map(|bytes| serde_json::from_slice(&bytes)).transpose()?.unwrap_or_default();
+            for (key, folder) in [("clipper_inbox", settings.clipper_inbox), ("clipper_folder", settings.clipper_folder)] {
+                if let Some(id) = folder { prefs.insert(key.into(), id.into()); }
+                else { prefs.remove(key); }
+            }
+            set_value(&tx, "settings", &serde_json::to_vec(&prefs)?)?;
+        }
         tx.commit()?;
         self.index = index;
-        Ok(())
+        Ok(result)
     }
 
     pub(super) fn finish_sqlite_history(&self, index: &HashMap<String, Meta>, trash: &HashMap<String, Trashed>,

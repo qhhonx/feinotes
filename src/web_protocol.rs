@@ -1081,9 +1081,8 @@ impl Journal {
     }
 
     fn file_state(&self, id: &str, meta: Meta) -> FileState {
-        let folder = meta.folder.is_some();
-        let title = meta.folder.or_else(|| self.load_body(id).ok().map(|doc| doc.title.text)).unwrap_or_default();
-        FileState { title, folder, parent: meta.parent, order: meta.order, top_order: meta.top_order, shared_order: meta.shared_order }
+        let title = meta.folder.clone().or_else(|| self.load_body(id).ok().map(|doc| doc.title.text)).unwrap_or_default();
+        FileState::from_meta(title, &meta)
     }
 
     pub(crate) fn apply_location_history(&mut self, changes: &[FileDelta], redo: bool) -> Result<()> {
@@ -1177,7 +1176,7 @@ impl Journal {
 
     pub fn rename(&mut self, id: &str, title: &str) -> Result<Meta> {
         if self.personal_meta(id)?.folder.is_some() {
-            self.update_meta(id, |meta| meta.folder = Some(title.into()))?;
+            self.update_meta(id, |meta| meta.rename_folder(title))?;
         } else {
             let doc = self.load(id)?;
             let mut core = crate::editor::core::Core::new(doc);

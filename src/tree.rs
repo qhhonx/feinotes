@@ -218,9 +218,9 @@ pub(crate) fn shape_key(entries: &[Entry]) -> u64 {
     let mut h = rustc_hash::FxHasher::default();
     entries.len().hash(&mut h);
     for Entry { id, meta, title, icon, body: _, reminders: _, links: _, note, top } in entries {
-        let crate::store::Meta { folder, top_order, created, modified, pinned, pin_order, pinned_at, opened, width, kept, feishu, table_widths: _, folds: _, wraps: _, catalogue_closed, parent, order, starred, reading, info, refs_hidden, markdown, path, name, rel, kind, share_root, shared_order, database, clipper_destination } = meta;
+        let crate::store::Meta { folder, top_order, created, modified, pinned, pin_order, pinned_at, opened, width, kept, feishu, table_widths: _, folds: _, wraps: _, catalogue_closed, parent, order, starred, reading, info, refs_hidden, markdown, path, name, rel, kind, share_root, shared_order, database, clipper_destination, clipper_inbox_title } = meta;
         (id, title, icon, note, top, folder, top_order, created, modified, pinned, opened, share_root).hash(&mut h);
-        (shared_order, database, clipper_destination, pin_order, pinned_at, kept, feishu.is_some()).hash(&mut h);
+        (shared_order, database, clipper_destination, clipper_inbox_title, pin_order, pinned_at, kept, feishu.is_some()).hash(&mut h);
         (catalogue_closed, parent, order, starred, reading, refs_hidden, markdown, path, name, rel).hash(&mut h);
         (std::mem::discriminant(width), info.hidden, info.created, info.modified, std::mem::discriminant(kind)).hash(&mut h);
     }

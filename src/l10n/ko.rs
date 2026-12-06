@@ -1,6 +1,7 @@
 //! 한국어. Keys are the Chinese strings in the source (see `l10n`).
 //! `python3 tools/l10n/keys.py --missing ko` lists what is left to translate.
 pub(super) const STRINGS: &[(&str, &str)] = &[
+    ("剪存收件箱", "클립 받은편지함"),
     ("还没有文件夹和飞书同步。", "아직 Feishu와 동기화하는 폴더가 없습니다."),
     ("检查更新…", "업데이트 확인…"),
     ("设置…", "설정…"),

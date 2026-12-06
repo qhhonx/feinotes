@@ -1518,6 +1518,7 @@ impl Workspace {
     pub(crate) fn sort(&mut self) {
         let _s = crate::devtools::span("sort");
         self.reapply_pending_tree_writes();
+        self.entries.refresh_system_titles();
         // The places sorted, then the entries moved once: sorting 15,000 entries in place moved
         // each (a few hundred bytes) a dozen times, 2-3 ms; a list already in order is left as is.
         let list = &self.entries;
