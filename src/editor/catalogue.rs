@@ -419,11 +419,12 @@ impl Editor {
                 else if native { ed.cat_pin_dismissed = false; ed.cat_overlay_open = true; cx.notify(); }
                 else { ed.set_cat_pinned(true, cx); }
             }));
-        let phone = mobile && width < 600.;
-        let inset = if phone { self.layout.mr } else { 12. };
+        let narrow_touch_pane = mobile && width < 600.;
+        let inset = if narrow_touch_pane { self.layout.mr } else { 12. };
         let list_w = match mode {
             CatMode::Pinned(u) => Some((u.min(RESPONSE_MAX) - inset).max(hit)),
-            CatMode::Forced if phone => Some((width - 2. * inset).max(hit)),
+            // Leave at least half of the text column visible beside a floating outline.
+            CatMode::Forced if narrow_touch_pane => Some((self.layout.content / 2.).clamp(hit, UNFOLD)),
             CatMode::Forced => Some(UNFOLD.min((width - 2. * inset).max(hit))),
             _ => None,
         };

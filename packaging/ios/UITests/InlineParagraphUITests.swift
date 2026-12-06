@@ -952,6 +952,12 @@ final class InlineParagraphUITests: XCTestCase {
         wait("Outline floats over the same column") { self.m3["outlineMode"] as? String == "Forced" }
         XCTAssertEqual(m3["pageMargins"] as? [CGFloat], margins)
         XCTAssertEqual(m3["outlineToggle"] as? [CGFloat], toggle)
+        if surface.frame.width < 600 {
+            let outline = try XCTUnwrap(m3["outlineRect"] as? [CGFloat])
+            let textWidth = surface.frame.width - margins[0] - margins[1]
+            XCTAssertLessThanOrEqual(outline[2], textWidth / 2 + 0.5)
+            print("Outline width \(outline[2]) pt, text column \(textWidth) pt, margins \(margins)")
+        }
         capture("outline-floating")
         try tapOutline(row: 2)
         wait("Selecting a chapter dismisses the floating list") { self.m3["outlineMode"] as? String == "Unpinned" }
