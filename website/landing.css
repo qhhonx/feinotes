@@ -31,6 +31,8 @@ h1, p, figure { margin: 0; }
 nav { display: flex; align-items: center; gap: 27px; }
 nav a { display: inline-flex; align-items: center; min-height: 36px; font-size: 13px; font-weight: 550; white-space: nowrap; text-decoration: none; text-shadow: 0 1px 8px rgb(4 30 27 / 25%); }
 nav a:hover, footer a:hover { text-decoration: underline; }
+.web-beta-link { gap: 5px; }
+.beta-badge { padding: 1px 6px; border-radius: 999px; background: var(--accent); color: #173e43; font-size: .6875rem; font-weight: 650; line-height: 1.35; text-shadow: none; }
 .hero { display: flex; flex-direction: column; align-items: center; gap: 17px; text-align: center; padding: 35px 0 22px; }
 h1 { font-size: clamp(56px, 6.1vw, 82px); font-weight: 650; letter-spacing: -.055em; line-height: 1.08; text-shadow: 0 2px 22px rgb(17 69 95 / 12%); }
 h1 span { color: #e1edf6; }
@@ -82,6 +84,13 @@ html[lang="en"] .lead { max-width: 680px; }
   .hero { padding-top: 31px; }
   h1 { font-size: 48px; }
   .lead { font-size: 12px; }
+}
+
+@media (max-width: 360px) {
+  .home-header { width: calc(100% - 24px); column-gap: 8px; }
+  .home-header .brand { font-size: 17px; gap: 5px; }
+  .home-header .brand img { width: 30px; height: 30px; }
+  .home-header nav { gap: 9px; }
 }
 
 /* Scenes keep the real editor frames as the visual anchor. */
