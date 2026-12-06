@@ -1404,7 +1404,8 @@ impl Workspace {
             && crate::browser_sync::cloud_connected() && !e.meta.local();
         #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
         let can_read_cloud = false;
-        let show_more = !renaming && (key != "doc" || crate::WEB_LIBRARY) && batch.is_none()
+        // Rows with floating actions already render their more button.
+        let show_more = !float && !renaming && (key != "doc" || crate::WEB_LIBRARY) && batch.is_none()
             && (self.store.can_manage(&e.id) || crate::web_shared_route(&e.id) || original_available || can_read_cloud);
         let checked = batch.is_some_and(|b| b.contains(&e.id));
         let blocked = batch.is_some_and(|b| !checked && b.len() >= BATCH_LIMIT);
