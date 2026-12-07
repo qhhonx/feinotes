@@ -1117,6 +1117,19 @@ impl WgpuRenderer {
 
             // TBD. Does retrying more actually help?
             if self.failed_frame_count > 10 {
+                // quiet.md: on wasm, panic=abort mid-draw freezes the page. Clear
+                // and keep going; the browser may recover on a later frame.
+                #[cfg(target_family = "wasm")]
+                {
+                    log::error!(
+                        "Too many consecutive GPU errors; clearing atlas instead of panicking. Last error: {error}"
+                    );
+                    self.atlas.clear();
+                    self.needs_redraw = true;
+                    self.failed_frame_count = 0;
+                    return false;
+                }
+                #[cfg(not(target_family = "wasm"))]
                 panic!("Too many consecutive GPU errors. Last error: {error}");
             } else if self.failed_frame_count > 5 {
                 self.atlas.clear();

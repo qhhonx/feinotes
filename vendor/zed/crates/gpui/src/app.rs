@@ -228,6 +228,14 @@ impl ApplicationHandle {
         f(cx)
     }
 
+    /// Like [`Self::update`], but returns an error instead of panicking when the app
+    /// is already borrowed. Quiet.md's web host uses this: on wasm, `panic = "abort"`
+    /// would leave the outer borrow stuck and freeze the page.
+    pub fn try_update<R>(&self, f: impl FnOnce(&mut App) -> R) -> Result<R> {
+        let mut cx = self.app.try_borrow_mut()?;
+        Ok(f(&mut *cx))
+    }
+
     /// An [`AsyncApp`] for use across await points. It holds the app weakly; keeping the
     /// app alive remains this handle's job.
     pub fn to_async(&self) -> AsyncApp {
