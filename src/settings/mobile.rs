@@ -80,6 +80,10 @@ fn native_sync_issues_entry(root: &std::path::Path, cx: &App) -> Option<Row> {
     has_sync_issues(root,cx).then(|| Row::new("sync-issues",Page::SyncIssues { shared: false }.title()).kind("page"))
 }
 
+fn native_settings_nav() -> impl Iterator<Item=Option<Page>> {
+    NAV.iter().copied().filter(|page| !matches!(page, Some(Page::Editing | Page::Privacy)))
+}
+
 impl Workspace {
     fn native_settings_scope(&self) -> String {
         let appearance = if self.settings_page == Page::Appearance {
@@ -101,7 +105,7 @@ impl Workspace {
         let p = prefs();
         let mut sections = vec![];
         if self.mobile_settings_root {
-            sections.push(section("",NAV.iter().copied().map(|page| {
+            sections.push(section("",native_settings_nav().map(|page| {
                 let Some(page) = page else {
                     return Row::new(TRASH_PAGE_ID,tr("回收站","Trash")).kind("page").enabled(self.personal_settings_store(cx).is_some());
                 };
@@ -528,7 +532,7 @@ impl Workspace {
                 }
                 return;
             }
-            let Some(page) = NAV.iter().flatten().copied().find(|page|format!("page:{page:?}")==id) else { return; };
+            let Some(page) = native_settings_nav().flatten().find(|page|format!("page:{page:?}")==id) else { return; };
             self.mobile_settings_parent = None;
             self.mobile_settings_root = false;
             if page == Page::Cloud { self.open_cloud_settings(window,cx); }

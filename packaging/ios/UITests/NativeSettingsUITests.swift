@@ -90,6 +90,37 @@ final class NativeSettingsUITests: XCTestCase {
         XCTAssertTrue(row("theme",app).staticTexts["Notion"].exists)
         choose("interface-style","notes",app); choose("theme","notes",app)
     }
+    func testOriginalMobileSettingsNavigation() {
+        let app = launch()
+        tapRow("page:General",app)
+        let remote = app.switches["fei.setting.switch.remote-images"]
+        XCTAssertTrue(remote.waitForExistence(timeout: 5))
+        let originalValue = remote.value as? String
+        XCTAssertNotNil(originalValue)
+        remote.tap()
+        XCTAssertNotEqual(remote.value as? String,originalValue)
+        app.terminate(); app.launch()
+        XCTAssertTrue(app.buttons["fei.settings"].waitForExistence(timeout: 15))
+        app.buttons["fei.settings"].tap()
+        tapRow("page:General",app)
+        XCTAssertTrue(remote.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(remote.value as? String,originalValue)
+        remote.tap()
+        XCTAssertEqual(remote.value as? String,originalValue)
+        shot("settings-general-web-images")
+        back(app)
+
+        let list = app.tables["fei.settings.list"]
+        let about = row("page:About",app)
+        for _ in 0..<8 {
+            XCTAssertFalse(row("page:Editing",app).exists)
+            XCTAssertFalse(row("page:Privacy",app).exists)
+            if about.isHittable { break }
+            list.swipeUp()
+        }
+        XCTAssertTrue(about.isHittable)
+        shot("settings-original-mobile-navigation")
+    }
     func testNativePreferencesAndPersistence() {
         let app = launch(); shot("settings38-01-root")
         for page in ["General","Appearance","Library","Shortcuts","About"] { XCTAssertTrue(row("page:"+page,app).exists) }
