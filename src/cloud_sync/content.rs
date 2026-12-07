@@ -4,8 +4,9 @@
 
 use anyhow::{Context, Result, ensure};
 use loro::cursor::Cursor;
-use loro::{ExportMode, LoroDoc, LoroMap, LoroText, LoroTree, StyleConfig, StyleConfigMap, TextDelta, TreeID, TreeParentId};
+use loro::{EncodedBlobMode, ExportMode, ImportStatus, LoroDoc, LoroMap, LoroText, LoroTree, StyleConfig, StyleConfigMap, TextDelta, TreeID, TreeParentId, VersionRange};
 use std::collections::{HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use crate::editor::core::{CloudTransfer, Pos, TITLE};
 use crate::model::{Block, BlockId, BlockKind, ColorName, Document, Marks, RichText};
 use crate::store::blocks::Payload;
@@ -32,6 +33,121 @@ pub fn configured() -> LoroDoc {
     doc.config_text_style(styles);
     doc
 }
+
+
+/// Why a recoverable Loro import refused to keep the candidate document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportFailure {
+    /// `LoroDoc::import` / `import_batch` returned `Err`.
+    Rejected,
+    /// Loro panicked (for example `counter should be continuous` in
+    /// `loro-internal` when a same-peer update skips counters while its deps
+    /// still resolve). On wasm with `panic = "abort"` that abort freezes the UI;
+    /// callers must run under `panic = "unwind"` and treat this like a pending
+    /// / conflicted import instead of propagating the panic.
+    Panicked,
+}
+
+/// Sort snapshots before updates so a later update is not applied against a
+/// still-empty oplog when the batch also carries a snapshot that would have
+/// established the missing history.
+pub fn order_import_blobs(bytes: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let mut snapshots = Vec::new();
+    let mut rest = Vec::new();
+    for blob in bytes {
+        match LoroDoc::decode_import_blob_meta(blob, false) {
+            Ok(meta) if meta.mode.is_snapshot() => snapshots.push(blob.clone()),
+            _ => rest.push(blob.clone()),
+        }
+    }
+    snapshots.append(&mut rest);
+    snapshots
+}
+
+/// True when some FastUpdates blob still starts past the running VV for a peer
+/// after every snapshot in the batch has been accounted for. Loro normally parks
+/// those as `pending`, but when deps happen to resolve it can panic with
+/// `counter should be continuous` instead — callers should avoid feeding it.
+pub fn import_has_peer_counter_gap(doc: &LoroDoc, bytes: &[Vec<u8>]) -> bool {
+    let mut vv = doc.oplog_vv();
+    let mut updates = Vec::new();
+    for blob in bytes {
+        let Ok(meta) = LoroDoc::decode_import_blob_meta(blob, false) else { continue };
+        if meta.mode.is_snapshot() {
+            vv.merge(&meta.partial_end_vv);
+        } else if matches!(meta.mode, EncodedBlobMode::Updates | EncodedBlobMode::OutdatedRle) {
+            updates.push(meta);
+        }
+    }
+    let mut pending = updates;
+    let mut progress = true;
+    while progress {
+        progress = false;
+        let mut still = Vec::new();
+        for meta in pending {
+            let gap = meta.partial_start_vv.iter().any(|(peer, start)| {
+                *start > vv.get(peer).copied().unwrap_or(0)
+            });
+            if gap {
+                still.push(meta);
+            } else {
+                vv.merge(&meta.partial_end_vv);
+                progress = true;
+            }
+        }
+        pending = still;
+    }
+    !pending.is_empty()
+}
+
+fn pending_status_for(bytes: &[Vec<u8>]) -> ImportStatus {
+    let mut pending = VersionRange::new();
+    for blob in bytes {
+        let Ok(meta) = LoroDoc::decode_import_blob_meta(blob, false) else { continue };
+        for (peer, end) in meta.partial_end_vv.iter() {
+            let start = meta.partial_start_vv.get(peer).copied().unwrap_or(0);
+            if *end > start {
+                pending.insert(*peer, start, *end);
+            }
+        }
+    }
+    ImportStatus { success: VersionRange::new(), pending: Some(pending).filter(|range| !range.is_empty()) }
+}
+
+/// Import `bytes` into `candidate`, catching Loro panics so wasm cannot abort.
+///
+/// On `ImportFailure` the candidate must be dropped (and may itself panic on
+/// drop under older Loro — that is also caught). The caller should park the
+/// original payloads as pending/conflict and keep the previous document.
+pub fn import_batch_recoverable(
+    candidate: LoroDoc,
+    bytes: &[Vec<u8>],
+) -> Result<(LoroDoc, ImportStatus), ImportFailure> {
+    let ordered = order_import_blobs(bytes);
+    if import_has_peer_counter_gap(&candidate, &ordered) {
+        // Do not call Loro: a discontinuous same-peer counter can panic instead
+        // of returning pending when deps still resolve.
+        return Ok((candidate, pending_status_for(&ordered)));
+    }
+    let ordered_for_import = ordered;
+    let failure = match catch_unwind(AssertUnwindSafe(|| candidate.import_batch(&ordered_for_import))) {
+        Ok(Ok(status)) => return Ok((candidate, status)),
+        Ok(Err(_)) => ImportFailure::Rejected,
+        Err(_) => ImportFailure::Panicked,
+    };
+    // Loro can panic again while dropping a poisoned document.
+    if catch_unwind(AssertUnwindSafe(|| drop(candidate))).is_err() {
+        return Err(ImportFailure::Panicked);
+    }
+    Err(failure)
+}
+
+/// Single-blob variant used by the web journal checkpoint validation path.
+#[allow(dead_code)] // called from `web_protocol` (wasm); native journal uses `with_replay_candidate`.
+pub fn import_recoverable(candidate: LoroDoc, bytes: &[u8]) -> Result<(LoroDoc, ImportStatus), ImportFailure> {
+    import_batch_recoverable(candidate, &[bytes.to_vec()])
+}
+
 
 pub fn open(snapshot: &[u8]) -> Result<LoroDoc> {
     let doc = configured();
@@ -1012,6 +1128,66 @@ mod author_highlights_tests {
         body.blocks[0].text = RichText::plain("不同的本地内容");
         assert!(read(&body).is_empty(), "A stale projection cannot annotate different text");
         Ok(())
+    }
+}
+
+
+#[cfg(test)]
+mod import_recovery_tests {
+    use super::*;
+    use loro::{ExportMode, IdSpan};
+
+    fn sample_history() -> (LoroDoc, Vec<u8>, Vec<u8>) {
+        let doc = LoroDoc::new();
+        doc.set_peer_id(10).unwrap();
+        doc.get_text("t").insert(0, "hello").unwrap();
+        doc.commit();
+        let after_hello = doc.oplog_vv();
+        doc.get_text("t").insert(5, " world").unwrap();
+        doc.commit();
+        let end = *doc.oplog_vv().get(&10).unwrap();
+        let prefix = doc.export(ExportMode::updates_in_range(&[IdSpan::new(10, 0, 5)])).unwrap();
+        let gap = doc.export(ExportMode::updates_in_range(&[IdSpan::new(10, 7, end)])).unwrap();
+        let _ = after_hello;
+        (doc, prefix, gap)
+    }
+
+    #[test]
+    fn peer_counter_gap_is_detected_before_loro_import() {
+        let (_doc, prefix, gap) = sample_history();
+        let local = configured();
+        local.import(&prefix).unwrap();
+        assert!(import_has_peer_counter_gap(&local, &[gap]));
+        assert!(!import_has_peer_counter_gap(&local, &[prefix]));
+    }
+
+    #[test]
+    fn recoverable_import_parks_gap_without_poisoning_candidate() {
+        let (_doc, prefix, gap) = sample_history();
+        let local = configured();
+        local.import(&prefix).unwrap();
+        let before = local.oplog_vv();
+        let (candidate, status) = import_batch_recoverable(local, &[gap]).expect("gap must not panic");
+        assert!(status.pending.is_some(), "gapped updates must surface as pending");
+        assert_eq!(candidate.oplog_vv(), before, "candidate VV stays unchanged when parked");
+    }
+
+    #[test]
+    fn recoverable_import_applies_continuous_updates() {
+        let (doc, _prefix, _gap) = sample_history();
+        let all = doc.export(ExportMode::all_updates()).unwrap();
+        let (candidate, status) = import_batch_recoverable(configured(), &[all]).unwrap();
+        assert!(status.pending.is_none());
+        assert_eq!(candidate.get_text("t").to_string(), "hello world");
+    }
+
+    #[test]
+    fn snapshots_are_ordered_before_updates() {
+        let (doc, prefix, _gap) = sample_history();
+        let snap = doc.export(ExportMode::Snapshot).unwrap();
+        let ordered = order_import_blobs(&[prefix.clone(), snap.clone()]);
+        assert_eq!(ordered[0], snap);
+        assert_eq!(ordered[1], prefix);
     }
 }
 

@@ -175,6 +175,9 @@ debug = "line-tables-only"
 split-debuginfo = "packed"
 
 # The web demo (web/build.sh): small over fast, then wasm-opt -Oz.
+# panic = "unwind" (not abort): Loro can panic on discontinuous same-peer
+# counters during CloudKit import; catch_unwind must work or wasm aborts and
+# freezes the page with App's RefCell stuck mid-update.
 [profile.web]
 inherits = "release"
 opt-level = "s"
@@ -182,7 +185,7 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 debug = false
-panic = "abort"
+panic = "unwind"
 
 # `objc`'s msg_send! checks `feature = "cargo-clippy"`, which rustc no longer
 # knows about.
