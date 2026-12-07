@@ -1322,8 +1322,9 @@ impl Journal {
                 let payload = if body.len() == bytes.len() { bytes } else {
                     ensure!(index.records.len() <= 160 && index.records.iter().all(|id|
                         id != &edit.id && uuid::Uuid::parse_str(id).is_ok()), "Invalid checkpoint coverage");
-                    let snapshot = content::configured();
-                    ensure!(snapshot.import(body)?.pending.is_none(), "Incomplete cloud checkpoint");
+                    let (snapshot, status) = content::import_recoverable(content::configured(), body)
+                        .map_err(|_| anyhow::anyhow!("Incomplete cloud checkpoint"))?;
+                    ensure!(status.pending.is_none(), "Incomplete cloud checkpoint");
                     let version = snapshot.oplog_vv();
                     ensure!(version == LoroDoc::decode_import_blob_meta(body, true)?.partial_end_vv
                         && index.versions.iter().all(|anchor| version.includes_vv(&anchor.version)), "Incomplete cloud checkpoint");
@@ -1340,8 +1341,13 @@ impl Journal {
             if id != CATALOGUE && !self.state.pending.contains_key(CATALOGUE)
                 && self.life(&id) == Some(Life::Purged) && !self.withhold_upload(&id)
                 && !self.state.outbox.iter().any(|edit| edit.note == id) { continue; }
+            // Older pending/conflict payloads are predecessors of this page's
+            // edits. Prepend them so same-peer counters stay continuous when
+            // Loro applies the batch (append order used to feed gaps first).
             if let Some(older) = self.state.pending.get(&id).or_else(|| self.state.conflicts.get(&id)) {
-                bytes.extend(older.iter().map(|b| B64.decode(b)).collect::<Result<Vec<_>,_>>()?);
+                let mut combined = older.iter().map(|b| B64.decode(b)).collect::<Result<Vec<_>,_>>()?;
+                combined.append(&mut bytes);
+                bytes = combined;
             }
             self.replay_received(&id, bytes)?;
         }
@@ -1366,7 +1372,25 @@ impl Journal {
     fn replay_received(&mut self, id: &str, bytes: Vec<Vec<u8>>) -> Result<()> {
         let candidate = self.docs.get(id).map_or_else(content::configured, LoroDoc::fork);
         let before = candidate.oplog_vv();
-        let imported = candidate.import_batch(&bytes)?;
+        let imported = match content::import_batch_recoverable(candidate, &bytes) {
+            Ok((candidate, imported)) => (candidate, imported),
+            Err(failure) => {
+                // Loro rejected or panicked (e.g. discontinuous counters). Keep the
+                // previous document and park payloads so sync can retry without
+                // aborting the wasm module.
+                log::warn!("web iCloud import for {id} recovered from {failure:?}");
+                let keep_conflict = self.state.conflicts.contains_key(id);
+                let queued = bytes.iter().map(|data| B64.encode(data)).collect();
+                if keep_conflict {
+                    self.state.pending.remove(id);
+                    self.state.conflicts.insert(id.into(), queued);
+                } else {
+                    self.state.pending.insert(id.into(), queued);
+                }
+                return Ok(());
+            }
+        };
+        let (candidate, imported) = imported;
         let incomplete = imported.pending.is_some();
         let conflict = id != CATALOGUE && !incomplete
             && content::render(&candidate).is_err_and(|error| error.is::<content::ConflictingBlockShapes>());

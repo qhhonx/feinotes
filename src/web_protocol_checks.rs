@@ -73,6 +73,48 @@ fn recover_independent_tables() -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(crate) fn park_gapped_private_import() -> anyhow::Result<()> {
+    use anyhow::Context;
+    use base64::{Engine, engine::general_purpose::STANDARD as B64};
+    use crate::model::RichText;
+    use crate::web_protocol::{content, Edit};
+    let mut journal = Journal::new(State::default())?;
+    let id = journal.create("<title>缺口同步</title><p>base</p>")?;
+    journal.state.outbox.clear();
+    let seed = B64.decode(journal.state.snapshots.get(&id).context("missing snapshot")?)?;
+    let remote = content::open(&seed)?;
+    let mut body = content::render(&remote)?;
+    body.blocks[0].text = RichText::plain("base one");
+    let u1 = content::edit(&remote, 77, &body)?.context("missing u1")?;
+    body.blocks[0].text = RichText::plain("base one two");
+    let u2 = content::edit(&remote, 77, &body)?.context("missing u2")?;
+    body.blocks[0].text = RichText::plain("base one two three");
+    let u3 = content::edit(&remote, 77, &body)?.context("missing u3")?;
+    let before = journal.load(&id)?;
+    let edit = Edit {
+        id: uuid::Uuid::new_v4().to_string(),
+        note: id.clone(),
+        author: None,
+        data: B64.encode(&u3),
+    };
+    journal.import(std::slice::from_ref(&edit), &[], Some("gap-cursor".into()))?;
+    // Incomplete / gapped private changes must not abort; the readable body stays
+    // and the payloads are parked for a later page that fills the gap.
+    assert_eq!(journal.load(&id)?, before);
+    assert!(journal.state.pending.contains_key(&id), "gapped import must park pending payloads");
+    assert_eq!(journal.state.cursor.as_deref(), Some("gap-cursor"));
+    let filled = [u1, u2, u3].into_iter().map(|bytes| Edit {
+        id: uuid::Uuid::new_v4().to_string(),
+        note: id.clone(),
+        author: None,
+        data: B64.encode(&bytes),
+    }).collect::<Vec<_>>();
+    journal.import(&filled, &[], Some("gap-filled".into()))?;
+    assert!(!journal.state.pending.contains_key(&id));
+    assert!(journal.load(&id)?.plain_text().contains("three"));
+    Ok(())
+}
+
 pub(crate) fn park_document_conflict() -> anyhow::Result<State> {
     use crate::model::BlockKind;
     let mut local = Journal::new(State::default())?;
@@ -717,6 +759,8 @@ pub fn run()->anyhow::Result<Vec<String>> {
     assert_eq!(journal.state.outbox.len(), queue_size);
     assert_eq!(reopen(&journal)?.load(&id)?, before);
     results.push("PASS: rejected duplicate block IDs do not partially apply an earlier edit in the batch".into());
+    park_gapped_private_import()?;
+    results.push("PASS: a gapped private Loro import parks pending changes without aborting and converges once the missing counters arrive".into());
     park_document_conflict()?;
     results.push("PASS: a table conflict keeps the local document, incoming branch and upload queue across restart while other documents sync".into());
     crate::web_conflict::verify()?;

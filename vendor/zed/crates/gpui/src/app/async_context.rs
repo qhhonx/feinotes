@@ -63,7 +63,11 @@ impl AppContext for AsyncApp {
         update: impl FnOnce(&mut T, &mut Context<T>) -> R,
     ) -> R {
         let app = self.app();
-        let mut app = app.borrow_mut();
+        // quiet.md: try_borrow_mut so a mid-frame App borrow cannot unwrap-abort
+        // the wasm module after a recoverable import failure left the RefCell busy.
+        let mut app = app.try_borrow_mut().unwrap_or_else(|err| {
+            panic!("AsyncApp::update_entity while App borrowed: {err:#}")
+        });
         app.update_entity(handle, update)
     }
 
@@ -174,9 +178,19 @@ impl AsyncApp {
     /// Invoke the given function in the context of the app, then flush any effects produced during its invocation.
     #[inline(always)]
     pub fn update<R>(&self, f: impl FnOnce(&mut App) -> R) -> R {
+        self.try_update(f).unwrap_or_else(|err| {
+            panic!("AsyncApp::update while App borrowed: {err:#}")
+        })
+    }
+
+    /// quiet.md: Like [`Self::update`], but returns an error instead of panicking when the
+    /// app is already borrowed. Web hosts prefer this after a recoverable import
+    /// failure so a stuck frame borrow cannot abort the wasm module.
+    #[inline(always)]
+    pub fn try_update<R>(&self, f: impl FnOnce(&mut App) -> R) -> Result<R> {
         let app = self.app();
-        let mut lock = app.borrow_mut();
-        lock.update(f)
+        let mut lock = app.try_borrow_mut()?;
+        Ok(lock.update(f))
     }
 
     /// Arrange for the given callback to be invoked whenever the given entity emits an event of a given type.
