@@ -81,6 +81,7 @@ impl Focus {
 }
 
 /// Where the traffic lights sit: the middle of the header row (`HEADER_H`), 20pt in.
+#[cfg(target_os = "macos")]
 pub fn lights_at() -> Point<Pixels> { point(px(20.), px(HEADER_H / 2. - 7.)) }
 
 /// Give the traffic lights `alpha` (macOS; elsewhere the app draws its own controls). At 0
