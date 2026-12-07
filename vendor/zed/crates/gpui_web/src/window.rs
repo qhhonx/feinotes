@@ -90,6 +90,9 @@ pub(crate) struct WebWindowInner {
     pending_physical_size: Cell<Option<(u32, u32)>>,
     raf_id: Cell<Option<i32>>,
     raf_function: RefCell<Option<js_sys::Function>>,
+    /// When set, the next animation-frame callback forces a full render
+    /// (used after ResizeObserver instead of invoking request_frame synchronously).
+    force_next_raf: Cell<bool>,
 }
 
 pub struct WebWindow {
@@ -232,6 +235,7 @@ impl WebWindow {
             pending_physical_size: Cell::new(None),
             raf_id: Cell::new(None),
             raf_function: RefCell::new(None),
+            force_next_raf: Cell::new(false),
         });
 
         let raf_closure = inner.create_raf_closure();
@@ -383,20 +387,13 @@ impl WebWindow {
             );
 
             // ResizeObserver runs after layout but before the browser paints.
-            // Render synchronously here so the newly resized CSS canvas is
-            // never presented with its previous backing image stretched into
-            // the new viewport dimensions.
-            inner.with_callback(
-                |callbacks| &mut callbacks.request_frame,
-                |callback| {
-                    callback(RequestFrameOptions {
-                        require_presentation: true,
-                        force_render: true,
-                        signal_at: None,
-                        signal_source: FrameRequestSource::NativeCallback,
-                    })
-                },
-            );
+            // Schedule a forced RAF instead of invoking request_frame
+            // synchronously: a nested frame re-entered App while a draw or
+            // ApplicationHandle::update was on the stack, and on wasm
+            // panic=abort left the RefCell borrowed so the page froze.
+            // RAF queued from here still runs before paint in the same turn.
+            inner.force_next_raf.set(true);
+            inner.wake_frame_loop();
         })
     }
 }
@@ -473,12 +470,13 @@ impl WebWindowInner {
             // (e.g. views invalidated during draw) schedule the next request
             // instead of being swallowed.
             this.raf_id.set(None);
+            let force = this.force_next_raf.replace(false);
             this.with_callback(
                 |callbacks| &mut callbacks.request_frame,
                 |callback| {
                     callback(RequestFrameOptions {
-                        require_presentation: false,
-                        force_render: false,
+                        require_presentation: force,
+                        force_render: force,
                         signal_at: None,
                         signal_source: FrameRequestSource::NativeCallback,
                     })

@@ -1,0 +1,215 @@
+Web: avoid RefCell freezes from mid-draw panics and sync resize frames
+
+diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
+index 12e4690e6023321db495f7d2878a07494c13350a..de069206352850f3d2a573d16c81f1335dae53a5 100644
+--- a/crates/gpui/src/app.rs
++++ b/crates/gpui/src/app.rs
+@@ -228,6 +228,14 @@ impl ApplicationHandle {
+         f(cx)
+     }
+ 
++    /// Like [`Self::update`], but returns an error instead of panicking when the app
++    /// is already borrowed. Quiet.md's web host uses this: on wasm, `panic = "abort"`
++    /// would leave the outer borrow stuck and freeze the page.
++    pub fn try_update<R>(&self, f: impl FnOnce(&mut App) -> R) -> Result<R> {
++        let mut cx = self.app.try_borrow_mut()?;
++        Ok(f(&mut *cx))
++    }
++
+     /// An [`AsyncApp`] for use across await points. It holds the app weakly; keeping the
+     /// app alive remains this handle's job.
+     pub fn to_async(&self) -> AsyncApp {
+diff --git a/crates/gpui/src/text_system.rs b/crates/gpui/src/text_system.rs
+index d0cd2c7e82064bc70242200da5be598fa01d3af4..867814f15e4731660271f1733787711c8bc49eda 100644
+--- a/crates/gpui/src/text_system.rs
++++ b/crates/gpui/src/text_system.rs
+@@ -616,6 +616,22 @@ impl TextSystem {
+                         lookup_font(&candidate)
+                     });
+                 }
++                // quiet.md: weight/style can make every family miss even when faces
++                // exist (web has no system fonts). Try each family at normal weight.
++                if font_id.is_none() {
++                    let mut names = self.platform_text_system.all_font_names();
++                    names.sort();
++                    font_id = names.into_iter().find_map(|name| {
++                        let candidate = Font {
++                            family: name.into(),
++                            features: FontFeatures::default(),
++                            fallbacks: None,
++                            weight: FontWeight::default(),
++                            style: FontStyle::default(),
++                        };
++                        lookup_font(&candidate)
++                    });
++                }
+                 if let Some(font_id) = font_id {
+                     font_ids.with_upgraded(|font_ids| {
+                         font_ids.insert(font.clone(), CachedFont::Fallback(font_id));
+@@ -628,14 +644,29 @@ impl TextSystem {
+             log::warn!("failed to load font {font:?}: {error:#}");
+         }
+         font_id.unwrap_or_else(|| {
+-            panic!(
+-                "failed to resolve font '{}' or any of the fallbacks: {}",
++            // quiet.md: never panic here. On wasm, panic=abort leaves App's RefCell
++            // borrowed mid-draw and freezes the page (every later event logs
++            // "RefCell already borrowed"). Prefer any previously resolved font;
++            // FontId(0) is valid once the browser host has called add_fonts.
++            let fallback = self
++                .font_ids_by_font
++                .read()
++                .values()
++                .find_map(|cached| match cached {
++                    CachedFont::Direct(id) | CachedFont::Fallback(id) => Some(*id),
++                    CachedFont::Missing(_) => None,
++                })
++                .unwrap_or(FontId(0));
++            log::error!(
++                "failed to resolve font '{}' or any of the fallbacks ({}); using FontId({}) so the web page keeps running",
+                 font.family,
+                 self.fallback_font_stack
+                     .iter()
+                     .map(|fallback| &fallback.family)
+-                    .join(", ")
++                    .join(", "),
++                fallback.0,
+             );
++            fallback
+         })
+     }
+ }
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index e5d85e05cc5272740f924322782a4ad1bbf14500..87621c020c45bf7bd4e5fc8ce38fc238ac321d6a 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -1913,6 +1913,7 @@ impl Window {
+             let next_frame_callbacks = next_frame_callbacks.clone();
+             let input_rate_tracker = input_rate_tracker.clone();
+             let mut deferred_force_render = false;
++            let mut consecutive_borrow_failures = 0u32;
+             let mut frame_pacer = FramePacer::default();
+             move |request_frame_options| {
+                 #[cfg(feature = "profiler")]
+@@ -1949,6 +1950,31 @@ impl Window {
+                     profiler::journal::record_reentrant_frame_skipped(window_id, Instant::now());
+                     return;
+                 }
++                // quiet.md / feinotes web: if App is already borrowed (a JS host
++                // update nested under an earlier frame, or a wasm panic=abort that
++                // left the RefCell stuck), skip this frame instead of flooding
++                // RefCell errors and keep input path recoverable when the borrow
++                // is only temporary.
++                if let Some(app) = cx.app.upgrade() {
++                    if app.try_borrow_mut().is_err() {
++                        consecutive_borrow_failures =
++                            consecutive_borrow_failures.saturating_add(1);
++                        if consecutive_borrow_failures == 1
++                            || consecutive_borrow_failures == 30
++                        {
++                            log::error!(
++                                "skipping frame for window {:?}: App already borrowed (#{}); if this persists, reload — a wasm panic mid-update leaves the RefCell stuck",
++                                handle.window_id(),
++                                consecutive_borrow_failures,
++                            );
++                        }
++                        if consecutive_borrow_failures <= 5 {
++                            invalidator.wake_platform();
++                        }
++                        return;
++                    }
++                }
++                consecutive_borrow_failures = 0;
+                 // Take the deferred flag first: `||` short-circuits, and leaving
+                 // the flag set when this request already forces a render would
+                 // force a second, redundant render on the next frame.
+diff --git a/crates/gpui_web/src/window.rs b/crates/gpui_web/src/window.rs
+index cf692a214b364497242acdc423cdea5e8dbc3882..403315533899c4dd3f9d83c9b1b411ba780064eb 100644
+--- a/crates/gpui_web/src/window.rs
++++ b/crates/gpui_web/src/window.rs
+@@ -90,6 +90,9 @@ pub(crate) struct WebWindowInner {
+     pending_physical_size: Cell<Option<(u32, u32)>>,
+     raf_id: Cell<Option<i32>>,
+     raf_function: RefCell<Option<js_sys::Function>>,
++    /// When set, the next animation-frame callback forces a full render
++    /// (used after ResizeObserver instead of invoking request_frame synchronously).
++    force_next_raf: Cell<bool>,
+ }
+ 
+ pub struct WebWindow {
+@@ -232,6 +235,7 @@ impl WebWindow {
+             pending_physical_size: Cell::new(None),
+             raf_id: Cell::new(None),
+             raf_function: RefCell::new(None),
++            force_next_raf: Cell::new(false),
+         });
+ 
+         let raf_closure = inner.create_raf_closure();
+@@ -383,20 +387,13 @@ impl WebWindow {
+             );
+ 
+             // ResizeObserver runs after layout but before the browser paints.
+-            // Render synchronously here so the newly resized CSS canvas is
+-            // never presented with its previous backing image stretched into
+-            // the new viewport dimensions.
+-            inner.with_callback(
+-                |callbacks| &mut callbacks.request_frame,
+-                |callback| {
+-                    callback(RequestFrameOptions {
+-                        require_presentation: true,
+-                        force_render: true,
+-                        signal_at: None,
+-                        signal_source: FrameRequestSource::NativeCallback,
+-                    })
+-                },
+-            );
++            // Schedule a forced RAF instead of invoking request_frame
++            // synchronously: a nested frame re-entered App while a draw or
++            // ApplicationHandle::update was on the stack, and on wasm
++            // panic=abort left the RefCell borrowed so the page froze.
++            // RAF queued from here still runs before paint in the same turn.
++            inner.force_next_raf.set(true);
++            inner.wake_frame_loop();
+         })
+     }
+ }
+@@ -473,12 +470,13 @@ impl WebWindowInner {
+             // (e.g. views invalidated during draw) schedule the next request
+             // instead of being swallowed.
+             this.raf_id.set(None);
++            let force = this.force_next_raf.replace(false);
+             this.with_callback(
+                 |callbacks| &mut callbacks.request_frame,
+                 |callback| {
+                     callback(RequestFrameOptions {
+-                        require_presentation: false,
+-                        force_render: false,
++                        require_presentation: force,
++                        force_render: force,
+                         signal_at: None,
+                         signal_source: FrameRequestSource::NativeCallback,
+                     })
+diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
+index 5b0c11dbeeeb55f66ef1ce6f4819c7972a21e0a7..b0a3bbd2daa89475197262642476b33c95da8316 100644
+--- a/crates/gpui_wgpu/src/wgpu_renderer.rs
++++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
+@@ -1117,6 +1117,19 @@ impl WgpuRenderer {
+ 
+             // TBD. Does retrying more actually help?
+             if self.failed_frame_count > 10 {
++                // quiet.md: on wasm, panic=abort mid-draw freezes the page. Clear
++                // and keep going; the browser may recover on a later frame.
++                #[cfg(target_family = "wasm")]
++                {
++                    log::error!(
++                        "Too many consecutive GPU errors; clearing atlas instead of panicking. Last error: {error}"
++                    );
++                    self.atlas.clear();
++                    self.needs_redraw = true;
++                    self.failed_frame_count = 0;
++                    return false;
++                }
++                #[cfg(not(target_family = "wasm"))]
+                 panic!("Too many consecutive GPU errors. Last error: {error}");
+             } else if self.failed_frame_count > 5 {
+                 self.atlas.clear();

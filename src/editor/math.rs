@@ -1205,6 +1205,15 @@ mod web_font_tests {
         }
         // a family nobody has falls back to one there is
         let _ = ts.resolve_font(&gpui::font("No Such Font"));
+        // missing family at a weight nobody has must not panic (wasm abort freezes the page)
+        let odd = gpui::Font {
+            family: "No Such Bold Italic".into(),
+            features: gpui::FontFeatures::default(),
+            fallbacks: None,
+            weight: gpui::FontWeight::BLACK,
+            style: gpui::FontStyle::Italic,
+        };
+        let _ = ts.resolve_font(&odd);
         for src in [r"\frac{a}{b} + \sqrt{x}", r"\sum_{i=1}^{n} i = \frac{n(n+1)}{2}", r"\int_0^1 x^2 \, dx = \frac{1}{3}", r"\lim_{x \to 0} \frac{\sin x}{x} = 1",
             r"A = \begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}", r"f(x) = \begin{cases} x & x \ge 0 \\ -x & x < 0 \end{cases}", r"\left[ \frac{a}{b} \right] \Bigg\{ x \Bigg\}", r"\mathbb{E}[X] = \sum_x x \, P(X=x)"] {
             let root = super::parse(&super::render_html(src, true).unwrap()).unwrap();

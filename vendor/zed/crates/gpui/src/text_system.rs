@@ -616,6 +616,22 @@ impl TextSystem {
                         lookup_font(&candidate)
                     });
                 }
+                // quiet.md: weight/style can make every family miss even when faces
+                // exist (web has no system fonts). Try each family at normal weight.
+                if font_id.is_none() {
+                    let mut names = self.platform_text_system.all_font_names();
+                    names.sort();
+                    font_id = names.into_iter().find_map(|name| {
+                        let candidate = Font {
+                            family: name.into(),
+                            features: FontFeatures::default(),
+                            fallbacks: None,
+                            weight: FontWeight::default(),
+                            style: FontStyle::default(),
+                        };
+                        lookup_font(&candidate)
+                    });
+                }
                 if let Some(font_id) = font_id {
                     font_ids.with_upgraded(|font_ids| {
                         font_ids.insert(font.clone(), CachedFont::Fallback(font_id));
@@ -628,14 +644,29 @@ impl TextSystem {
             log::warn!("failed to load font {font:?}: {error:#}");
         }
         font_id.unwrap_or_else(|| {
-            panic!(
-                "failed to resolve font '{}' or any of the fallbacks: {}",
+            // quiet.md: never panic here. On wasm, panic=abort leaves App's RefCell
+            // borrowed mid-draw and freezes the page (every later event logs
+            // "RefCell already borrowed"). Prefer any previously resolved font;
+            // FontId(0) is valid once the browser host has called add_fonts.
+            let fallback = self
+                .font_ids_by_font
+                .read()
+                .values()
+                .find_map(|cached| match cached {
+                    CachedFont::Direct(id) | CachedFont::Fallback(id) => Some(*id),
+                    CachedFont::Missing(_) => None,
+                })
+                .unwrap_or(FontId(0));
+            log::error!(
+                "failed to resolve font '{}' or any of the fallbacks ({}); using FontId({}) so the web page keeps running",
                 font.family,
                 self.fallback_font_stack
                     .iter()
                     .map(|fallback| &fallback.family)
-                    .join(", ")
+                    .join(", "),
+                fallback.0,
             );
+            fallback
         })
     }
 }

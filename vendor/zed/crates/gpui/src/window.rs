@@ -1913,6 +1913,7 @@ impl Window {
             let next_frame_callbacks = next_frame_callbacks.clone();
             let input_rate_tracker = input_rate_tracker.clone();
             let mut deferred_force_render = false;
+            let mut consecutive_borrow_failures = 0u32;
             let mut frame_pacer = FramePacer::default();
             move |request_frame_options| {
                 #[cfg(feature = "profiler")]
@@ -1949,6 +1950,31 @@ impl Window {
                     profiler::journal::record_reentrant_frame_skipped(window_id, Instant::now());
                     return;
                 }
+                // quiet.md / feinotes web: if App is already borrowed (a JS host
+                // update nested under an earlier frame, or a wasm panic=abort that
+                // left the RefCell stuck), skip this frame instead of flooding
+                // RefCell errors and keep input path recoverable when the borrow
+                // is only temporary.
+                if let Some(app) = cx.app.upgrade() {
+                    if app.try_borrow_mut().is_err() {
+                        consecutive_borrow_failures =
+                            consecutive_borrow_failures.saturating_add(1);
+                        if consecutive_borrow_failures == 1
+                            || consecutive_borrow_failures == 30
+                        {
+                            log::error!(
+                                "skipping frame for window {:?}: App already borrowed (#{}); if this persists, reload — a wasm panic mid-update leaves the RefCell stuck",
+                                handle.window_id(),
+                                consecutive_borrow_failures,
+                            );
+                        }
+                        if consecutive_borrow_failures <= 5 {
+                            invalidator.wake_platform();
+                        }
+                        return;
+                    }
+                }
+                consecutive_borrow_failures = 0;
                 // Take the deferred flag first: `||` short-circuits, and leaving
                 // the flag set when this request already forces a render would
                 // force a second, redundant render on the next frame.

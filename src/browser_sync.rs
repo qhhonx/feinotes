@@ -101,10 +101,15 @@ fn journal<R>(f: impl FnOnce(&mut Journal) -> anyhow::Result<R>) -> anyhow::Resu
 fn with_workspace<R>(f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R) -> Result<R, JsValue> {
     APPLICATION.with(|slot| {
         let app = slot.borrow(); let app = app.as_ref().ok_or_else(|| error("文档库尚未打开"))?;
-        app.update(|cx| {
+        // try_update: a frame callback may already hold App; panicking here on wasm
+        // aborts without unwinding and freezes the page with RefCell already borrowed.
+        app.try_update(|cx| {
             let window = cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>()).ok_or_else(|| error("浏览器窗口尚未打开"))?;
             window.update(cx, f).map_err(error)
-        })
+        }).map_err(|err| {
+            log::warn!("web host update while App is borrowed: {err:#}");
+            error("界面正忙，请稍后再试")
+        })?
     })
 }
 fn parse_library(raw: &str) -> Result<Journal, JsValue> {
