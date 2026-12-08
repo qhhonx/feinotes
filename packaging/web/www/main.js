@@ -8,6 +8,16 @@ import {decodeObjectId, encodeObjectLink, personalScope, scopeMatches, sharedSco
 import {inspectMacBackup} from './backup-check.js';
 import {createAttachmentPreview,download} from './attachment-preview.js';
 import {createPresencePublisher,createPresenceReader} from './shared-presence.js';
+import {installA11yControls} from './a11y-controls.js';
+let a11yControls;
+// Mount before GPUI/canvas ready so Tab/AT can already see New Note.
+a11yControls=installA11yControls({
+  english: !document.documentElement.lang.startsWith('zh'),
+  createNote:()=>{
+    if(typeof wasm.a11y_new_note!=='function') throw new Error('workspace not ready');
+    return wasm.a11y_new_note();
+  },
+});
 const $=id=>document.getElementById(id);
 for(const dialog of document.querySelectorAll('dialog')){
   dialog.addEventListener('keydown',event=>{
@@ -1894,6 +1904,7 @@ function updateTabTitle(){
 }
 function applyLanguage(language){
   const lang=language==='zh'?'zh-CN':language;
+  a11yControls?.setEnglish(language!=='zh');
   if(document.documentElement.lang===lang)return;
   document.documentElement.lang=lang;
   updateTabTitle();
@@ -1938,6 +1949,7 @@ window.addEventListener('feinotes',({detail:{type,data}})=>{
   if(type==='library-location'){recordLibraryLocation(data);return;}
   if(type==='ready'){
     ready=true;applyLanguage(data);
+    a11yControls?.setEnglish(data!=='zh');
     drawMessage();status(demo?'演示文档库':account?'iCloud 离线缓存':'此浏览器');updateConnectionState();
     const loading=$('loading'),restoring=restoreCloud();
     if(restoring&&loading){

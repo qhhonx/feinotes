@@ -410,6 +410,17 @@ impl Workspace {
 
     /// The main area with no top-level folder open (2.8), centred: what to do first.
     pub(crate) fn empty_main(&self, cx: &mut Context<Self>) -> Div {
+        // Fei Notes Web: empty personal library — primary CTA creates a note (not a disk folder).
+        if crate::WEB_LIBRARY {
+            return div().flex_1().flex().flex_col().items_center().justify_center().pb(px(64.))
+                .child(img(crate::trash::illus_for("illus/empty-list.svg")).size(px(120.)))
+                .child(div().mt(px(16.)).text_size(px(13.)).line_height(px(20.)).text_color(Theme::text_caption())
+                    .child(tr("暂无文档。创建一个开始写。", "No documents yet. Create one to start writing.")))
+                .child(div().mt(px(20.)).flex().gap(px(8.))
+                    .child(crate::design::Button::primary("empty-main-new-note")
+                        .label(tr("新建笔记", "New Note"))
+                        .on_click(cx.listener(|w, _, window, cx| w.new_doc(window, cx)))));
+        }
         div().flex_1().flex().flex_col().items_center().justify_center().pb(px(64.))
             .child(img(crate::trash::illus_for("illus/empty-list.svg")).size(px(120.)))
             .child(div().mt(px(16.)).text_size(px(13.)).line_height(px(20.)).text_color(Theme::text_caption()).child(tr("还没有打开任何文件夹。笔记就是文件夹里的文件。", "No folder is open yet. Your notes are the files in a folder.")))
