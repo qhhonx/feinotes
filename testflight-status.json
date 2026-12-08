@@ -1,36 +1,21 @@
 {
   "state": "available",
   "url": "https://testflight.apple.com/join/NdcXugMy",
-  "version": "1.5.0",
-  "build": "1057",
-  "pending": {
-    "state": "review",
-    "version": "1.6.0",
-    "build": "1067"
-  },
+  "version": "1.6.0",
+  "build": "1067",
   "platforms": {
     "MAC_OS": {
       "state": "available",
       "url": "https://testflight.apple.com/join/NdcXugMy",
-      "version": "1.5.0",
-      "build": "1057",
-      "pending": {
-        "state": "review",
-        "version": "1.6.0",
-        "build": "1067"
-      }
+      "version": "1.6.0",
+      "build": "1067"
     },
     "IOS": {
       "state": "available",
       "url": "https://testflight.apple.com/join/NdcXugMy",
-      "version": "1.5.0",
-      "build": "1056",
-      "pending": {
-        "state": "review",
-        "version": "1.6.0",
-        "build": "1068"
-      }
+      "version": "1.6.0",
+      "build": "1068"
     }
   },
-  "updatedAt": "2026-12-07T04:21:08.437578+00:00"
+  "updatedAt": "2026-12-08T04:56:14.392939+00:00"
 }
