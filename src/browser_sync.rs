@@ -887,6 +887,19 @@ pub fn set_document_touch_layout(touch: bool) {
     let _ = with_workspace(|_, _, cx| cx.notify());
 }
 
+/// Screen-reader / keyboard path for the empty library "New Note" control.
+/// Creates a document through the same Workspace path as ⌥⌘N and focuses the editor.
+#[wasm_bindgen]
+pub fn a11y_new_note() -> Result<(), JsValue> {
+    with_workspace(|workspace, window, cx| {
+        if !personal_writable() && !shared_creation() && !invitation_preview() {
+            return Err(error("当前无法新建文档"));
+        }
+        workspace.new_doc(window, cx);
+        Ok(())
+    })?
+}
+
 fn board_navigation(phase: u8, x: f64, y: f64, next_x: f64, next_y: f64, scale: f64) -> bool {
     with_workspace(|ws, window, cx| {
         let Some(board) = ws.editor.as_ref().and_then(|editor| editor.read(cx).board_view()) else { return false };

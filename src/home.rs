@@ -1217,7 +1217,7 @@ impl Workspace {
                 .when(mobile, |d| d.size(px(crate::ui::compact_navigation_action_size())))
                 .child(self.home.track("create-home"))
                 .selected(self.create_menu.as_ref().is_some_and(|(_, pos)| self.home.anchor("create-home").is_some_and(|b| point(b.left(), b.bottom() + px(4.)) == *pos)))
-                .tip(if shared_create { crate::settings::tr("新建并共享", "Create and share") } else { crate::settings::tr("新建", "New") }, (!shared_create).then(|| crate::shortcuts::hint("workspace::NewDoc", "⌘ + N")))
+                .tip(if shared_create { crate::settings::tr("新建并共享", "Create and share") } else if crate::WEB_LIBRARY { crate::settings::tr("新建笔记", "New Note") } else { crate::settings::tr("新建", "New") }, (!shared_create).then(|| crate::shortcuts::hint("workspace::NewDoc", "⌘ + N")))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |w, ev: &ClickEvent, _, cx| {
                     let pos = w.home.anchor("create-home").map_or(ev.position(), |b| point(b.left(), b.bottom() + px(4.)));

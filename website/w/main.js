@@ -1,5 +1,6 @@
 import {invitationAppURL,invitationFromFragment,invitationWebURL} from './invitation-link.mjs';
 import * as wasm from './wasm/feinotes.js';
+import {installA11yControls} from './a11y-controls.js';
 import {loadWorkspaceEngine} from './workspace-engine.js';
 import {openDatabase,readLibrary,writeLibrary,readStartupCatalogue,writeStartupCatalogue,writeLibrarySnapshot,
   saveRestoredLibrary,listRestoredLibraries,bytesB64} from './storage.js';
@@ -119,6 +120,15 @@ let restoringAtStartup=false;
 let ready=false,db,config,transport,authorization,setupPromise,account=null,epoch=0,serial=Promise.resolve(),timer,syncing=false,dirty=false;
 const workspaceStarted=Promise.withResolvers();
 void workspaceStarted.promise.catch(()=>{});
+let a11yControls;
+// Mount before GPUI/canvas ready so Tab/AT can already see New Note.
+a11yControls=installA11yControls({
+  english: !document.documentElement.lang.startsWith('zh'),
+  createNote:()=>{
+    if(typeof wasm.a11y_new_note!=='function') throw new Error('workspace not ready');
+    return wasm.a11y_new_note();
+  },
+});
 let startupHome, startupCloudRestore, seedStartupCatalogue=false;
 let key='local',writer=false,releaseLock,authGeneration=0;
 let saveRevision=0;
@@ -2425,6 +2435,7 @@ function updateTabTitle(){
 function applyLanguage(language){
   setOpenAppLanguage(language);
   const lang=language==='zh'?'zh-CN':language;
+  a11yControls?.setEnglish(language!=='zh');
   if(document.documentElement.lang===lang)return;
   document.documentElement.lang=lang;
   for(const [id,label] of Object.entries({
@@ -2473,6 +2484,7 @@ window.addEventListener('feinotes',({detail:{type,data}})=>{
   if(type==='open-app-context'){queueMicrotask(refreshOpenAppTarget);return;}
   if(type==='ready'){
     ready=true;applyLanguage(data);
+    a11yControls?.setEnglish(data!=='zh');
     drawMessage();
     if(account)status('iCloud 离线缓存','offline');
     else status('已保存到此浏览器');

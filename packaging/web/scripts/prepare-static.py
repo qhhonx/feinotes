@@ -20,7 +20,7 @@ if args.website:
     if site.exists() or site.is_relative_to(website) or site.is_relative_to(www):
         parser.error('choose a new staging directory outside the website and app source')
 shutil.copyfile(website / 'assets/fei-notes.png', www / 'fei-notes.png')
-files = ['index.html','style.css','main.js','object-link.js','invitation-link.mjs','storage.js','cloudkit.js','cloud-auth.js','backup-check.js','fei-notes.png','wasm/feinotes.js','wasm/feinotes_bg.wasm']
+files = ['index.html','style.css','main.js','a11y-controls.js','object-link.js','invitation-link.mjs','storage.js','cloudkit.js','cloud-auth.js','backup-check.js','fei-notes.png','wasm/feinotes.js','wasm/feinotes_bg.wasm']
 files += ['attachment-preview.js','cloud-session.js','shared-presence.js','shared-write.js','backup-preview.js','backup-export.js','backup-view.html','backup-view.js','sqlite/sqlite3.mjs','sqlite/sqlite3.wasm']
 files += [str(p.relative_to(www)) for p in sorted((www/'wasm/snippets').rglob('*.js'))]
 cover_dir = www / 'covers'
