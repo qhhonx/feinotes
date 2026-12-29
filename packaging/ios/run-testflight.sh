@@ -70,6 +70,11 @@ else
     existing=$("${release[@]}" check-upload "$version" "$build" public-testflight --platform IOS)
 fi
 if [[ "$existing" == new ]]; then
+    # The hosted runner may install rustup outside ~/.cargo/bin. Xcode also
+    # replaces PATH, so use the compiler and Cargo from the pinned toolchain.
+    cargo_path=$(rustup which cargo)
+    rustc_path=$(rustup which rustc)
+    [[ -x "$cargo_path" && -x "$rustc_path" ]] || { echo 'Missing Rust build tools.' >&2; exit 1; }
     : "${FEI_IOS_APP_CERT_SHA1:?}" "${FEI_IOS_PROFILE_UUID:?}" "${FEI_IOS_CERT_PASSWORD:?}"
     printf '%s' "${FEI_IOS_APP_CERT_B64:?}" | base64 -D > "$work/certificate.p12"
     printf '%s' "${FEI_IOS_STORE_PROFILE_B64:?}" | base64 -D > "$work/store.mobileprovision"
@@ -121,6 +126,7 @@ if [[ "$existing" == new ]]; then
     python3 -B packaging/ios/prepare-notices.py --check
     (cd packaging/ios && xcodegen generate --spec project.yml)
     xcode_args=(-project packaging/ios/FeiNotesEditorProbe.xcodeproj -scheme "FeiNotes$configuration"
+        CARGO="$cargo_path" RUSTC="$rustc_path"
         -configuration "$configuration" -destination 'generic/platform=iOS'
         -derivedDataPath "$work/derived" MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build"
         DEVELOPMENT_TEAM="$signing_team" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$FEI_IOS_APP_CERT_SHA1"
