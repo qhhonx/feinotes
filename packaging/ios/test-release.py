@@ -90,6 +90,32 @@ class IOSReleaseTest(TestCase):
                 'CFBundleSupportedPlatforms': ['iPhoneOS'], 'UIDeviceFamily': [1, 2], 'MinimumOSVersion': '17.0',
                 'FeiTestFlightBeta': True, 'ITSAppUsesNonExemptEncryption': False}
 
+    def test_store_archive_rejects_beta_missing_products_and_bad_links(self):
+        info = dict(self.info(), **release.STORE_VALUES, NSSupportsLiveActivities=True)
+        del info['FeiTestFlightBeta']
+        with self.assertRaises(ValueError):
+            release.validate_info(info, '1.0.7', '1015', store=True)
+        del info['ITSAppUsesNonExemptEncryption']
+        release.validate_info(info, '1.0.7', '1015', store=True)
+        with self.assertRaises(ValueError):
+            release.validate_info(info, '1.0.7', '1015')
+        for key in [*release.STORE_VALUES, 'FeiTestFlightBeta', 'NSSupportsLiveActivities']:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                release.validate_info({**info,key:None}, '1.0.7', '1015', store=True)
+
+    def test_store_build_settings(self):
+        rows = self.settings()
+        conf = rows[0]['buildSettings']
+        conf.update(CONFIGURATION='AppStore', FEI_TESTFLIGHT_BETA='0', SWIFT_ACTIVE_COMPILATION_CONDITIONS='FEI_CLOUD_PRODUCT',
+                    FEI_STOREKIT_ANNUAL_PRODUCT=release.STORE_VALUES['FeiStoreKitAnnualProduct'],
+                    FEI_STOREKIT_MONTHLY_PRODUCT=release.STORE_VALUES['FeiStoreKitMonthlyProduct'],
+                    FEI_TERMS_URL=release.STORE_VALUES['FeiTermsURL'])
+        release.validate_settings(rows,store=True)
+        for key,value in [('FEI_TESTFLIGHT_BETA','1'),('FEI_MOBILE_QA','1'),('FEI_STOREKIT_ANNUAL_PRODUCT',''),
+                          ('CONFIGURATION','TestFlight'),('SWIFT_ACTIVE_COMPILATION_CONDITIONS','FEI_CLOUD_PRODUCT FEI_TESTFLIGHT_BETA')]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                release.validate_settings([dict(rows[0],buildSettings={**conf,key:value})],store=True)
+
     def test_accepts_device_beta_package(self):
         release.validate_info(self.info(), '1.0.7', '1015')
 

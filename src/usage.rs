@@ -28,6 +28,8 @@ fn url() -> String { std::env::var("QUIET_TELEMETRY_URL").map(|u| u.replace("/v1
 
 /// Whether this run may count: the switch on, and a real copy in real use.
 pub(crate) fn on() -> bool {
+    // Fei Notes also reaches opened() on window activation. Never create a usage ID or count.
+    if crate::FEI_NOTES { return false }
     let set = |k: &str| std::env::var(k).is_ok_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"));
     if set("DO_NOT_TRACK") || set("QUIET_NO_TELEMETRY") || set("CI") { return false }
     // Scripted runs and test libraries (harness, self-test, screenshots), development

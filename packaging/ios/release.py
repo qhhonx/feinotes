@@ -66,16 +66,33 @@ def decode_profile(path):
     return plistlib.loads(subprocess.check_output(['security', 'cms', '-D', '-i', str(path)]))
 
 
-def validate_info(info, version, build):
+STORE_VALUES = {
+    'FeiStoreKitAnnualProduct': 'app.feinotes.mac.cloud.annual',
+    'FeiStoreKitMonthlyProduct': 'app.feinotes.mac.cloud.monthly',
+    'FeiTermsURL': 'https://www.apple.com/legal/internet-services/itunes/dev/stdeula/',
+    'FeiPrivacyURL': 'https://feinotes.app/privacy/',
+    'FeiSupportURL': 'https://feinotes.app/support/',
+}
+
+
+def validate_info(info, version, build, store=False):
     require(info['CFBundleIdentifier'] == BUNDLE, 'Unexpected iOS bundle')
     require((info['CFBundleShortVersionString'], info['CFBundleVersion']) == (version, build), 'Incorrect iOS version/build')
     require(info.get('CFBundleSupportedPlatforms') == ['iPhoneOS'], 'Simulator packages cannot be uploaded')
     require(set(info.get('UIDeviceFamily', [])) == {1, 2}, 'Expected both iPhone and iPad')
     require(tuple(map(int, info.get('MinimumOSVersion', '0').split('.'))) >= (17, 0), 'Unexpected iOS deployment target')
-    require(info.get('FeiTestFlightBeta') is True, 'Missing beta package marker')
-    require(not any(info.get('FeiStoreKit' + plan + 'Product') for plan in ('Annual', 'Monthly')),
-            'TestFlight must not require subscription products')
-    require(info.get('ITSAppUsesNonExemptEncryption') is False, 'Export compliance must be explicitly configured')
+    if store:
+        require('FeiTestFlightBeta' not in info, 'Beta marker in Store package')
+        require(info.get('NSSupportsLiveActivities') is True, 'Missing countdown extension support')
+        for key, expected in STORE_VALUES.items():
+            require(info.get(key) == expected, 'Wrong Store setting: ' + key)
+    else:
+        require(info.get('FeiTestFlightBeta') is True, 'Missing beta package marker')
+        require(not any(info.get('FeiStoreKit' + plan + 'Product') for plan in ('Annual', 'Monthly')),
+                'TestFlight must not require subscription products')
+        require(info.get('ITSAppUsesNonExemptEncryption') is False, 'Export compliance must be explicitly configured')
+    if store:
+        require('ITSAppUsesNonExemptEncryption' not in info, 'Leave Store export compliance to App Store Connect')
 
 
 def validate_signed_entitlements(ent):
@@ -97,9 +114,9 @@ def validate_signer(app, signer):
         require(hashlib.sha1(leaf.read_bytes()).hexdigest().upper() == signer.upper(), 'Unexpected actual iOS signer')
 
 
-def verify_app(app, version, build, signer, uuid):
+def verify_app(app, version, build, signer, uuid, store=False):
     info = plistlib.loads((app / 'Info.plist').read_bytes())
-    validate_info(info, version, build)
+    validate_info(info, version, build, store)
     privacy = plistlib.loads((app / 'PrivacyInfo.xcprivacy').read_bytes())
     require(privacy.get('NSPrivacyTracking') is False, 'Unexpected tracking declaration')
     reasons = {item['NSPrivacyAccessedAPIType']: set(item['NSPrivacyAccessedAPITypeReasons'])
@@ -141,14 +158,24 @@ def export_options(profile, signer, destination, widget_profile=None):
             'stripSwiftSymbols': True, 'uploadSymbols': True}
 
 
-def validate_settings(settings):
+def validate_settings(settings, store=False):
     matches = [item['buildSettings'] for item in settings if item.get('target') == 'FeiNotesEditorProbe']
     require(len(matches) == 1, 'Expected one mobile product target')
     config = matches[0]
-    require(config.get('CONFIGURATION') == 'TestFlight', 'Wrong archive configuration')
+    require(config.get('CONFIGURATION') == ('AppStore' if store else 'TestFlight'), 'Wrong archive configuration')
     require(config.get('PRODUCT_BUNDLE_IDENTIFIER') == BUNDLE, 'Probe ID cannot ship')
     require(config.get('RUST_PROFILE') == 'release', 'Expected an optimized Rust static library')
     flags = config.get('SWIFT_ACTIVE_COMPILATION_CONDITIONS', '').split()
+    if store:
+        require('FEI_CLOUD_PRODUCT' in flags and
+                not any(x.startswith('FEI_') and x != 'FEI_CLOUD_PRODUCT' for x in flags), 'Bad Store flags')
+        require(config.get('FEI_TESTFLIGHT_BETA') == '0' and config.get('FEI_MOBILE_QA') == '0',
+                'Beta or QA access in Store archive')
+        for setting, key in [('FEI_STOREKIT_MONTHLY_PRODUCT','FeiStoreKitMonthlyProduct'),
+                             ('FEI_STOREKIT_ANNUAL_PRODUCT','FeiStoreKitAnnualProduct'),
+                             ('FEI_TERMS_URL','FeiTermsURL')]:
+            require(config.get(setting) == STORE_VALUES[key], 'Bad ' + setting)
+        return
     require({'FEI_CLOUD_PRODUCT', 'FEI_TESTFLIGHT_BETA'} <= set(flags) and 'FEI_CLOUD_QA' not in flags,
             'Wrong Swift beta namespace or QA configuration')
     require(config.get('FEI_MOBILE_QA', '0') == '0', 'QA fixtures cannot ship')
@@ -177,9 +204,11 @@ def main():
     verify.add_argument('build')
     verify.add_argument('signer')
     verify.add_argument('uuid')
+    for command in (settings, verify):
+        command.add_argument('--store', action='store_true')
     args = parser.parse_args()
     if args.command == 'settings':
-        validate_settings(json.loads(args.json.read_text()))
+        validate_settings(json.loads(args.json.read_text()), args.store)
     elif args.command == 'profile':
         validate_profile(decode_profile(args.path), args.signer, args.uuid)
     elif args.command == 'export-options':
@@ -191,7 +220,7 @@ def main():
             widget = child['UUID']
         args.output.write_bytes(plistlib.dumps(export_options(profile, args.signer, args.destination, widget)))
     else:
-        print(json.dumps(verify_app(args.app, args.version, args.build, args.signer, args.uuid)))
+        print(json.dumps(verify_app(args.app, args.version, args.build, args.signer, args.uuid, args.store)))
 
 
 if __name__ == '__main__':

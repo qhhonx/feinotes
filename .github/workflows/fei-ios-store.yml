@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: MIT
+# Copyright 2026 Fei Notes contributors. See LICENSES.md.
+name: Fei Notes iOS Store candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Final integrated full 40-character source commit
+        required: true
+        type: string
+      version:
+        description: Authorized iOS marketing version
+        required: true
+        type: string
+      build:
+        description: Unused exact Apple iOS build number
+        required: true
+        type: string
+permissions:
+  contents: read
+
+concurrency:
+  group: feinotes-ios-distribution
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    if: github.repository == 'qhhonx/feinotes' && github.ref == 'refs/heads/product/quiet-sync' && inputs.source == github.sha
+    name: Approve Store candidate ${{ inputs.version }} (${{ inputs.build }})
+    runs-on: ubuntu-latest
+    environment: feinotes-store
+    outputs:
+      monthly: ${{ steps.config.outputs.monthly }}
+      annual: ${{ steps.config.outputs.annual }}
+      terms: ${{ steps.config.outputs.terms }}
+    steps:
+      - name: Check the approved Store configuration
+        id: config
+        env:
+          VERSION: ${{ inputs.version }}
+          BUILD: ${{ inputs.build }}
+          MONTHLY: ${{ vars.FEI_STOREKIT_MONTHLY_PRODUCT }}
+          ANNUAL: ${{ vars.FEI_STOREKIT_ANNUAL_PRODUCT }}
+          TERMS: ${{ vars.FEI_TERMS_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$BUILD" =~ ^[1-9][0-9]{0,3}$ ]]
+          (( BUILD % 2 == 0 ))
+          [[ "$MONTHLY" == app.feinotes.mac.cloud.monthly && "$ANNUAL" == app.feinotes.mac.cloud.annual ]]
+          [[ "$TERMS" == https://www.apple.com/legal/internet-services/itunes/dev/stdeula/ ]]
+          printf 'monthly=%s\nannual=%s\nterms=%s\n' "$MONTHLY" "$ANNUAL" "$TERMS" >> "$GITHUB_OUTPUT"
+
+  store:
+    needs: authorize
+    if: needs.authorize.result == 'success' && inputs.source == github.sha
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    # Only the existing distribution signing assets are shared. No beta groups are requested.
+    environment: feinotes-ios-testflight
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.source }}
+          persist-credentials: false
+      - name: Verify source and release boundaries
+        env:
+          RELEASE_SOURCE: ${{ inputs.source }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_SOURCE"
+          python3 -B packaging/macos/test-apple-release.py
+          python3 -B packaging/ios/test-store-candidate.py
+          python3 -B packaging/ios/test-release.py
+          python3 -B packaging/ios/test-privacy-audit.py
+          python3 -B packaging/ios/test-config.py
+          node website/test-testflight.cjs
+          xcodebuild -version
+          test "$(uname -m)" = x86_64
+      - name: Prepare iOS build tools
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: packaging/ios -> target
+          shared-key: feinotes-ios-release
+          cache-on-failure: true
+      - name: Upload the verified Store build and attach to the manual draft
+        env:
+          RELEASE_SOURCE: ${{ inputs.source }}
+          VERSION: ${{ inputs.version }}
+          BUILD: ${{ inputs.build }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
+          FEI_IOS_APP_CERT_B64: ${{ secrets.FEI_IOS_APP_CERT_B64 }}
+          FEI_IOS_CERT_PASSWORD: ${{ secrets.FEI_IOS_CERT_PASSWORD }}
+          FEI_WIDGET_PROFILE_B64: ${{ secrets.FEI_WIDGET_PROFILE_B64 }}
+          FEI_IOS_STORE_PROFILE_B64: ${{ secrets.FEI_IOS_STORE_PROFILE_B64 }}
+          FEI_IOS_APP_CERT_SHA1: ${{ secrets.FEI_IOS_APP_CERT_SHA1 }}
+          FEI_IOS_PROFILE_UUID: ${{ secrets.FEI_IOS_PROFILE_UUID }}
+          FEI_STOREKIT_ANNUAL_PRODUCT: ${{ needs.authorize.outputs.annual }}
+          FEI_STOREKIT_MONTHLY_PRODUCT: ${{ needs.authorize.outputs.monthly }}
+          FEI_TERMS_URL: ${{ needs.authorize.outputs.terms }}
+          FEI_SUPPORT_URL: ${{ vars.FEI_SUPPORT_URL }}
+        shell: bash
+        run: bash packaging/ios/run-testflight.sh "$RELEASE_SOURCE" "$VERSION" "$BUILD" --app-store

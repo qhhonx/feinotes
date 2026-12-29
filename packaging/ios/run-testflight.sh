@@ -7,11 +7,20 @@ source_sha=$1
 version=$2
 build=$3
 notes=$4
+store=0
+if [[ "$notes" == --app-store ]]; then
+    [[ "${GITHUB_WORKFLOW_REF:-}" == 'qhhonx/feinotes/.github/workflows/fei-ios-store.yml@refs/heads/product/quiet-sync' &&
+       "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "${GITHUB_SHA:-}" == "$source_sha" ]] || exit 2
+    store=1
+fi
 [[ "$source_sha" =~ ^[0-9a-f]{40}$ && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[1-9][0-9]{0,3}$ ]]
-(( build % 2 == 0 )) || { echo 'iOS TestFlight requires an even build number.' >&2; exit 2; }
+(( build % 2 == 0 )) || { echo 'iOS distribution requires an even build number.' >&2; exit 2; }
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$repo"
 test "$(git rev-parse HEAD)" = "$source_sha"
+if [[ "$store" == 1 ]]; then
+    : "${FEI_STOREKIT_ANNUAL_PRODUCT:?}" "${FEI_STOREKIT_MONTHLY_PRODUCT:?}" "${FEI_TERMS_URL:?}"
+else
 # Notes must belong to the selected immutable source, never arbitrary runner files.
 export FEI_BETA_NOTES_DIR
 FEI_BETA_NOTES_DIR=$(python3 - "$repo" "$notes" <<'PY'
@@ -31,8 +40,9 @@ print(notes)
 PY
 )
 : "${FEI_PUBLIC_BETA_GROUP_ID:?}" "${FEI_BETA_GROUP_ID:?}"
-: "${ASC_KEY_ID:?}" "${ASC_ISSUER_ID:?}" "${FEI_IOS_EXPORT_EXEMPT:?}"
-[[ "$FEI_IOS_EXPORT_EXEMPT" == 1 ]] || { echo 'Confirm iOS export compliance before upload.'; exit 1; }
+[[ "${FEI_IOS_EXPORT_EXEMPT:?}" == 1 ]] || { echo 'Confirm iOS export compliance before upload.'; exit 1; }
+fi
+: "${ASC_KEY_ID:?}" "${ASC_ISSUER_ID:?}"
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/fei-ios-testflight.XXXXXX")
 chmod 700 "$work"
 keychain=
@@ -53,7 +63,12 @@ printf '%s' "${ASC_PRIVATE_KEY_B64:?}" | base64 -D > "$work/api-key.p8"
 unset ASC_PRIVATE_KEY_B64
 export ASC_KEY_PATH="$work/api-key.p8"
 release=(python3 -B packaging/macos/apple-release.py)
-existing=$("${release[@]}" check-upload "$version" "$build" public-testflight --platform IOS)
+if [[ "$store" == 1 ]]; then
+    python3 -B packaging/ios/store-candidate.py "$version" "$build"
+    existing=new
+else
+    existing=$("${release[@]}" check-upload "$version" "$build" public-testflight --platform IOS)
+fi
 if [[ "$existing" == new ]]; then
     : "${FEI_IOS_APP_CERT_SHA1:?}" "${FEI_IOS_PROFILE_UUID:?}" "${FEI_IOS_CERT_PASSWORD:?}"
     printf '%s' "${FEI_IOS_APP_CERT_B64:?}" | base64 -D > "$work/certificate.p12"
@@ -89,22 +104,37 @@ if [[ "$existing" == new ]]; then
         cp "$work/widget.mobileprovision" "$widget_path"
         widget_profile_added="$widget_path"
     fi
-    export FEI_TESTFLIGHT_BETA=1 FEI_IOS_PRODUCT_CLOUD=1 FEI_MOBILE_QA=0
-    unset FEI_STOREKIT_ANNUAL_PRODUCT FEI_STOREKIT_MONTHLY_PRODUCT
+    export FEI_IOS_PRODUCT_CLOUD=1 FEI_MOBILE_QA=0
+    verify=(python3 -B packaging/ios/release.py verify)
+    settings=(python3 -B packaging/ios/release.py settings)
+    if [[ "$store" == 1 ]]; then
+        export FEI_TESTFLIGHT_BETA=0
+        configuration=AppStore
+        verify+=(--store)
+        settings+=(--store)
+    else
+        export FEI_TESTFLIGHT_BETA=1
+        configuration=TestFlight
+        unset FEI_STOREKIT_ANNUAL_PRODUCT FEI_STOREKIT_MONTHLY_PRODUCT
+    fi
     bash packaging/ios/prepare-gpui.sh
     python3 -B packaging/ios/prepare-notices.py --check
     (cd packaging/ios && xcodegen generate --spec project.yml)
-    xcode_args=(-project packaging/ios/FeiNotesEditorProbe.xcodeproj -scheme FeiNotesTestFlight
-        -configuration TestFlight -destination 'generic/platform=iOS'
+    xcode_args=(-project packaging/ios/FeiNotesEditorProbe.xcodeproj -scheme "FeiNotes$configuration"
+        -configuration "$configuration" -destination 'generic/platform=iOS'
         -derivedDataPath "$work/derived" MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build"
         DEVELOPMENT_TEAM="$signing_team" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$FEI_IOS_APP_CERT_SHA1"
         FEI_IOS_PROFILE_UUID="$FEI_IOS_PROFILE_UUID" FEI_WIDGET_PROFILE_UUID="$FEI_WIDGET_PROFILE_UUID" "OTHER_CODE_SIGN_FLAGS=--keychain $keychain")
+    if [[ "$store" == 1 ]]; then
+        xcode_args+=(FEI_STOREKIT_ANNUAL_PRODUCT="$FEI_STOREKIT_ANNUAL_PRODUCT"
+                     FEI_STOREKIT_MONTHLY_PRODUCT="$FEI_STOREKIT_MONTHLY_PRODUCT" FEI_TERMS_URL="$FEI_TERMS_URL")
+    fi
     xcodebuild "${xcode_args[@]}" -showBuildSettings -json > "$work/settings.json"
-    python3 -B packaging/ios/release.py settings "$work/settings.json"
+    "${settings[@]}" "$work/settings.json"
     umask 022
     xcodebuild -quiet "${xcode_args[@]}" -archivePath "$work/FeiNotes.xcarchive" archive
     app="$work/FeiNotes.xcarchive/Products/Applications/FeiNotes.app"
-    python3 -B packaging/ios/release.py verify "$app" "$version" "$build" "$FEI_IOS_APP_CERT_SHA1" "$FEI_IOS_PROFILE_UUID"
+    "${verify[@]}" "$app" "$version" "$build" "$FEI_IOS_APP_CERT_SHA1" "$FEI_IOS_PROFILE_UUID"
     python3 -B packaging/ios/privacy-audit.py "$app"
     for destination in export upload; do
         python3 -B packaging/ios/release.py export-options --widget-profile "$work/widget.mobileprovision" "$work/store.mobileprovision" "$FEI_IOS_APP_CERT_SHA1" \
@@ -117,11 +147,15 @@ if [[ "$existing" == new ]]; then
             ipa=$(find "$work/export" -maxdepth 1 -name '*.ipa' -type f)
             [[ -n "$ipa" && "$ipa" != *$'\n'* ]]
             ditto -x -k "$ipa" "$work/exported"
-            python3 -B packaging/ios/release.py verify "$work/exported/Payload/FeiNotes.app" \
+            "${verify[@]}" "$work/exported/Payload/FeiNotes.app" \
                 "$version" "$build" "$FEI_IOS_APP_CERT_SHA1" "$FEI_IOS_PROFILE_UUID"
             python3 -B packaging/ios/privacy-audit.py "$work/exported/Payload/FeiNotes.app"
         fi
     done
+fi
+if [[ "$store" == 1 ]]; then
+    python3 -B packaging/ios/store-candidate.py "$version" "$build" --uploaded
+    exit 0
 fi
 # Exact IOS processing, dedicated notes and existing internal/public groups only.
 "${release[@]}" finish "$version" "$build" public-testflight --platform IOS

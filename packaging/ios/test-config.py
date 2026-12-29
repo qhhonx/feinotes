@@ -26,16 +26,19 @@ with tempfile.TemporaryDirectory() as directory:
     assert beta.returncode == 0 and 'beta=1 cloud=1' in beta.stdout
     assert beta.stdout.startswith('prepared\nbeta=')
     assert '--release' in beta.stdout and 'mobile-qa' not in beta.stdout
+    store = run('AppStore', 'release')
+    assert store.returncode == 0 and 'beta=0 cloud=1 preview=0' in store.stdout
+    assert '--release' in store.stdout and 'mobile-qa' not in store.stdout
     local = run('Debug', qa='1')
     assert local.returncode == 0 and 'beta=0 cloud=0' in local.stdout and 'cloudkit-sync,mobile-qa' in local.stdout
     product = run('Product')
     assert product.returncode == 0 and 'beta=0 cloud=1' in product.stdout
     preview = run('UpstreamPreview')
     assert preview.returncode == 0 and 'beta=0 cloud=0 preview=1' in preview.stdout
-    for config, profile, qa in [('TestFlight','debug','0'), ('TestFlight','release','1'), ('Product','debug','1')]:
+    for config, profile, qa in [('AppStore','debug','0'), ('AppStore','release','1'), ('TestFlight','debug','0'), ('TestFlight','release','1'), ('Product','debug','1')]:
         rejected = run(config, profile, qa)
         assert rejected.returncode != 0 and 'prepared' not in rejected.stdout, (config, profile, qa)
     (fixture / 'prepare-gpui.sh').write_text('#!/bin/sh\nexit 7\n')
     failed = run('TestFlight', 'release')
     assert failed.returncode == 7 and 'beta=' not in failed.stdout
-print('7 Rust prebuild namespace, isolated preview, optimized beta, QA exclusion and dependency preparation scenarios passed.')
+print('10 Rust prebuild namespace, isolated preview, optimized beta, QA exclusion and dependency preparation scenarios passed.')

@@ -105,7 +105,7 @@ Swift sources are unchanged.
 The `Product` Xcode configuration uses the formal Fei Notes name/icon, universal
 App ID `app.feinotes.mac`, Production container `iCloud.app.feinotes.mac` and the
 same library scope as the installed Mac product. Xcode's pre-build step runs
-`build-rust.sh` with `FEI_IOS_PRODUCT_CLOUD=1` for `Product` and `TestFlight`, and `0` for other
+`build-rust.sh` with `FEI_IOS_PRODUCT_CLOUD=1` for `Product`, `AppStore` and `TestFlight`, and `0` for other
 configurations, before linking. This prevents a cached Development Rust archive
 from being packaged with the Production Swift host. Direct Cargo builds still
 need the matching `FEI_IOS_PRODUCT_CLOUD` value. `Debug` retains the
@@ -116,8 +116,11 @@ The `TestFlight` configuration and `FeiNotesTestFlight` scheme link an optimized
 Rust release archive and the Production Swift bridge. QA/devtools features are
 forbidden. The iOS TestFlight configuration includes cloud access without a
 StoreKit app-transaction request. Production CloudKit still enforces the signed
-container entitlement and iCloud account. App Store releases use the Product
-configuration and its subscription rules. Use the platform-specific manual
+container entitlement and iCloud account. App Store archives use `FeiNotesAppStore` and the `AppStore` release
+configuration, with both StoreKit products and no beta access.
+The iOS Store workflow requires approval in `feinotes-store` before accessing
+the existing iOS signing environment. Answer export compliance separately in
+App Store Connect. Pending compliance leaves the verified upload unattached. Use the platform-specific manual
 workflow for TestFlight; it pins the exact source SHA, version and build and
 validates the archive before upload. Release notes live in
 `release-notes/1.0.8/`. iOS links system SQLite with Rusqlite 0.40.2, whose base

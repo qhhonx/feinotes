@@ -4,7 +4,7 @@ set -eu
 # Match the Rust namespace and optimization level to the Swift configuration.
 configuration=${CONFIGURATION:-Debug}
 case "$configuration" in
-    Product|TestFlight) FEI_IOS_PRODUCT_CLOUD=1 ;;
+    Product|TestFlight|AppStore) FEI_IOS_PRODUCT_CLOUD=1 ;;
     *) FEI_IOS_PRODUCT_CLOUD=0 ;;
 esac
 case "$configuration" in
@@ -22,14 +22,14 @@ export CARGO_PROFILE_DEV_DEBUG=0
 rust_features=cloudkit-sync
 if [ "${FEI_MOBILE_QA:-0}" = 1 ]; then
     case "$configuration" in
-        Product|TestFlight) echo 'QA fixtures are forbidden in production configurations'; exit 1 ;;
+        Product|TestFlight|AppStore) echo 'QA fixtures are forbidden in production configurations'; exit 1 ;;
     esac
     rust_features=cloudkit-sync,mobile-qa
 fi
 
 if [ "${FEI_EDITOR_PANEL_EXAMPLE:-0}" = 1 ]; then
     case "$configuration" in
-        Product|TestFlight) echo 'Editor preview resources are only for the local candidate'; exit 1 ;;
+        Product|TestFlight|AppStore) echo 'Editor preview resources are only for the local candidate'; exit 1 ;;
     esac
     rust_features="$rust_features,editor-panel-example"
 fi
@@ -40,8 +40,8 @@ case "$profile" in
     release) set -- --release ;;
     *) echo 'Unsupported Rust build profile'; exit 1 ;;
 esac
-if [ "$configuration" = TestFlight ]; then
-    [ "$profile" = release ] || { echo 'TestFlight requires the release Rust library'; exit 1; }
+if [ "$configuration" = TestFlight ] || [ "$configuration" = AppStore ]; then
+    [ "$profile" = release ] || { echo 'Distribution requires the release Rust library'; exit 1; }
 fi
 # The acceptance checkout can retain this generated dependency between builds.
 sh "$SRCROOT/prepare-gpui.sh"
