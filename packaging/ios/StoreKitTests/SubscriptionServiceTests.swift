@@ -19,6 +19,9 @@ final class SubscriptionServiceTests: XCTestCase {
     nonisolated override class func tearDown() {
         if Thread.isMainThread { MainActor.assumeIsolated { EditorHost.active?.stopForTermination() } }
         else { DispatchQueue.main.sync { EditorHost.active?.stopForTermination() } }
+        // Observe delayed callbacks for at least two Handoff polling intervals.
+        if Thread.isMainThread { RunLoop.main.run(until: Date().addingTimeInterval(0.7)) }
+        else { Thread.sleep(forTimeInterval: 0.7) }
         super.tearDown()
     }
     private func request(_ action: Int32) async throws -> [String: Any] {

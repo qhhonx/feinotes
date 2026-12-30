@@ -40,7 +40,7 @@ on:
         required: false
         type: string
       runner:
-        description: Build runner (Intel is a public-TestFlight recovery option)
+        description: Build runner (Intel for manual public TestFlight or Store recovery)
         required: false
         type: choice
         default: macos-26
@@ -116,7 +116,10 @@ jobs:
           esac
           [[ "$RELEASE_SOURCE" =~ ^[0-9a-f]{40}$ ]] || exit 1
           case "$BUILD_RUNNER" in macos-26|macos-26-intel) ;; *) exit 1 ;; esac
-          if [[ "$BUILD_RUNNER" != macos-26 || "$RELEASE_SOURCE" != "$GITHUB_SHA" ]]; then
+          if [[ "$BUILD_RUNNER" == macos-26-intel && "$OPERATION" == store ]]; then
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/product/quiet-sync ]] || exit 1
+            [[ "$RELEASE_SOURCE" == "$GITHUB_SHA" ]] || exit 1
+          elif [[ "$BUILD_RUNNER" != macos-26 || "$RELEASE_SOURCE" != "$GITHUB_SHA" ]]; then
             [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$OPERATION" == public-testflight ]] || exit 1
           fi
           if [[ "$RELEASE_SOURCE" != "$GITHUB_SHA" ]]; then

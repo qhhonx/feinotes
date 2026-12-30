@@ -76,7 +76,7 @@ Expiration uses Apple's TestFlight `builds.expired` API. It prevents further int
 
 ## Runner recovery
 
-Automatic releases keep using `macos-26` and the triggering commit. For public-TestFlight recovery after a confirmed infrastructure failure, manual dispatch accepts `runner=macos-26-intel` and an optional full 40-character `source` commit. The source must be an ancestor of the workflow commit; both macOS jobs check out and verify that exact source. Runner or source overrides are rejected for Store operations and automatic branch releases.
+Automatic releases keep using `macos-26` and the triggering commit. For public-TestFlight recovery after a confirmed infrastructure failure, manual dispatch accepts `runner=macos-26-intel` and an optional full 40-character `source` commit. The source must be an ancestor of the workflow commit; both macOS jobs check out and verify that exact source. Manual `store` recovery on `product/quiet-sync` can also select `macos-26-intel`. It must build the workflow commit itself and still requires approval in `feinotes-store`. Automatic branch releases, submission and publication do not accept runner or source overrides.
 
 Before a replacement run, confirm the previous run is terminal and read the exact Apple upload receipt. Keep the authorized version and build only when that number has not been uploaded, or let the existing upload-resume logic handle a verified receipt. Record the workflow commit separately from the application source. Both executable and Swift bridge still require arm64 and x86_64 slices. Intel-hosted compilation does not establish physical Intel application acceptance.
 

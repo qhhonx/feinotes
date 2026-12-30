@@ -388,8 +388,23 @@ pub(crate) fn refresh(cx: &App) {
     publish(activity.ok());
 }
 
+// Own the polling task for exactly the lifetime of the embedded UIKit app.
+// A detached timer can wake after GPUI has released the AsyncApp target.
+#[cfg(target_os = "ios")]
+struct HandoffPoller {
+    _task: Task<()>,
+}
+
+#[cfg(target_os = "ios")]
+impl Global for HandoffPoller {}
+
+#[cfg(target_os = "ios")]
+pub(crate) fn stop(cx: &mut App) {
+    if cx.has_global::<HandoffPoller>() { drop(cx.remove_global::<HandoffPoller>()); }
+}
+
 pub(crate) fn start(cx: &mut App) {
-    cx.spawn(async |cx| {
+    let task = cx.spawn(async |cx| {
         loop {
             cx.update(|cx| {
                 deliver(front_workspace(cx), cx);
@@ -397,7 +412,11 @@ pub(crate) fn start(cx: &mut App) {
             });
             cx.background_executor().timer(POLL).await;
         }
-    }).detach();
+    });
+    #[cfg(target_os = "ios")]
+    cx.set_global(HandoffPoller { _task: task });
+    #[cfg(not(target_os = "ios"))]
+    task.detach();
 }
 
 fn deliver(active: Option<WindowHandle<Workspace>>, cx: &mut App) {

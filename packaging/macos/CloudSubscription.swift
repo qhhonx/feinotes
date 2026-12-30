@@ -78,9 +78,11 @@ struct CloudSubscriptionStore {
         CloudPlan.allCases.compactMap { plan in
             guard let product = products[plan] else { return nil }
             var offer = CloudOffer(plan: plan, price: product.displayPrice)
-            if plan == .annual {
+            // Only derive prices when StoreKit's numeric and displayed amounts agree.
+            if plan == .annual, product.price.formatted(product.priceFormatStyle) == product.displayPrice {
                 offer.equivalentMonthly = (product.price / 12).formatted(product.priceFormatStyle)
-                if let month = products[.monthly], month.priceFormatStyle.currencyCode == product.priceFormatStyle.currencyCode {
+                if let month = products[.monthly], month.priceFormatStyle.currencyCode == product.priceFormatStyle.currencyCode,
+                   month.price.formatted(month.priceFormatStyle) == month.displayPrice {
                     offer.savingPercent = Self.savingPercent(annual: product.price, monthly: month.price)
                 }
             }

@@ -301,7 +301,10 @@ pub extern "C" fn fei_ipad_shutdown() {
     let app = APPLICATION.with(|slot| slot.borrow_mut().take());
     if let Some(app) = app {
         #[cfg(feature = "cloudkit-sync")]
-        app.update(crate::cloud_sync::stop);
+        app.update(|cx| {
+            crate::handoff::stop(cx);
+            crate::cloud_sync::stop(cx);
+        });
         drop(app);
     }
 }
