@@ -2,13 +2,13 @@
   "state": "available",
   "url": "https://testflight.apple.com/join/NdcXugMy",
   "version": "1.6.0",
-  "build": "1067",
+  "build": "1075",
   "platforms": {
     "MAC_OS": {
       "state": "available",
       "url": "https://testflight.apple.com/join/NdcXugMy",
       "version": "1.6.0",
-      "build": "1067"
+      "build": "1075"
     },
     "IOS": {
       "state": "available",
@@ -17,5 +17,5 @@
       "build": "1074"
     }
   },
-  "updatedAt": "2026-12-30T11:59:43.975182+00:00"
+  "updatedAt": "2026-12-30T12:18:48.139936+00:00"
 }
