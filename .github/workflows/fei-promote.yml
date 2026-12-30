@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright 2026 Fei Notes contributors. See LICENSES.md.
+name: Fei Notes public beta clock
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_run:
+    workflows: ['Fei Notes paired delivery']
+    types: [completed]
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: feinotes-public-beta-clock
+  cancel-in-progress: false
+jobs:
+  observe:
+    if: github.repository == 'qhhonx/feinotes' && github.ref == 'refs/heads/product/quiet-sync' && vars.FEI_PAUSE_PROMOTION != '1'
+    runs-on: ubuntu-latest
+    environment: feinotes-testflight
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the clock and identify idle launches
+        run: |
+          python3 -B packaging/macos/test-paired.py
+          if [[ ! -f packaging/apple-delivery.json ]]; then
+            echo 'No paired update selected. No Apple operations.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - id: observe
+        if: hashFiles('packaging/apple-delivery.json') != ''
+        name: Verify both beta and Store pairs before submitting updates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FEI_PUBLIC_BETA_GROUP_ID: ${{ secrets.FEI_PUBLIC_BETA_GROUP_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
+        run: python3 -B packaging/macos/paired.py observe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.observe.outputs.clock != ''
+        with:
+          name: ${{ steps.observe.outputs.clock }}
+          path: packaging/apple-delivery.json
+          if-no-files-found: error
+          retention-days: 30

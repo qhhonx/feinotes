@@ -3,6 +3,13 @@
 name: Fei Notes Apple release
 
 on:
+  workflow_call:
+    inputs:
+      operation: {required: true, type: string}
+      version: {required: true, type: string}
+      build: {required: true, type: string}
+      runner: {required: true, type: string}
+      source: {required: true, type: string}
   push:
     branches: ['product/quiet-sync']
     tags: ['testflight/v*/build-*', 'public-testflight/v*/build-*', 'store/v*/build-*']
@@ -61,7 +68,7 @@ jobs:
   select:
     if: >-
       github.repository_owner == 'qhhonx' &&
-      (github.event_name == 'workflow_dispatch' ||
+      ((github.workflow == 'Fei Notes paired delivery' && github.event_name == 'push' && github.ref == 'refs/heads/product/quiet-sync') || github.event_name == 'workflow_dispatch' ||
        (github.event.deleted == false &&
         (github.ref_type == 'tag' || vars.FEI_AUTO_TESTFLIGHT == '1')))
     runs-on: ubuntu-latest
@@ -87,7 +94,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+          if [[ "$GITHUB_WORKFLOW" == 'Fei Notes paired delivery' ]]; then
+            [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/product/quiet-sync ]]
+            [[ "$OPERATION" == public-testflight && "$RELEASE_SOURCE" == "$GITHUB_SHA" ]]
+            TESTFLIGHT_VERSION=$VERSION
+            [[ "$BUILD" =~ ^[1-9][0-9]{0,3}$ ]] || exit 2
+            TESTFLIGHT_IOS_BUILD=$((BUILD - 1))
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
             if [[ "$GITHUB_REF_TYPE" == branch ]]; then
               [[ "$GITHUB_REF_NAME" == product/quiet-sync ]]
               OPERATION=public-testflight
@@ -120,7 +133,7 @@ jobs:
             [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/product/quiet-sync ]] || exit 1
             [[ "$RELEASE_SOURCE" == "$GITHUB_SHA" ]] || exit 1
           elif [[ "$BUILD_RUNNER" != macos-26 || "$RELEASE_SOURCE" != "$GITHUB_SHA" ]]; then
-            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$OPERATION" == public-testflight ]] || exit 1
+            [[ ( "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_WORKFLOW" == "Fei Notes paired delivery" ) && "$OPERATION" == public-testflight ]] || exit 1
           fi
           if [[ "$RELEASE_SOURCE" != "$GITHUB_SHA" ]]; then
             release_relation=$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_SOURCE...$GITHUB_SHA" --jq .status)

@@ -3,6 +3,12 @@
 name: Fei Notes iOS TestFlight
 
 on:
+  workflow_call:
+    inputs:
+      version: {required: true, type: string}
+      build: {required: true, type: string}
+      source: {required: true, type: string}
+      notes: {required: true, type: string}
   workflow_dispatch:
     inputs:
       source:
@@ -51,6 +57,11 @@ jobs:
           set -euo pipefail
           [[ "$RELEASE_SOURCE" =~ ^[0-9a-f]{40}$ ]]
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$BUILD" =~ ^[1-9][0-9]{0,3}$ ]]
+          if [[ "$GITHUB_WORKFLOW" == 'Fei Notes paired delivery' ]]; then
+            [[ "$GITHUB_EVENT_NAME" == push && "$RELEASE_SOURCE" == "$GITHUB_SHA" ]]
+            TESTFLIGHT_VERSION=$VERSION
+            TESTFLIGHT_IOS_BUILD=$BUILD
+          fi
           [[ "$VERSION" == "$TESTFLIGHT_VERSION" ]] || { echo 'Use the shared TestFlight version.' >&2; exit 2; }
           (( BUILD % 2 == 0 )) || { echo 'iOS TestFlight requires an even build number.' >&2; exit 2; }
           [[ "$BUILD" == "$TESTFLIGHT_IOS_BUILD" ]] || { echo 'Use the shared TestFlight iOS build number.' >&2; exit 2; }

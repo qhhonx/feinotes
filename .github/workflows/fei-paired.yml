@@ -1,0 +1,214 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright 2026 Fei Notes contributors. See LICENSES.md.
+name: Fei Notes paired delivery
+on:
+  push:
+    branches: [product/quiet-sync]
+    paths: [packaging/apple-delivery.json]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: feinotes-paired-delivery
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.repository == 'qhhonx/feinotes' && github.ref == 'refs/heads/product/quiet-sync' && vars.FEI_AUTO_TESTFLIGHT != '1'
+    runs-on: ubuntu-latest
+    environment: feinotes-testflight
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      ios: ${{ steps.plan.outputs.ios }}
+      mac: ${{ steps.plan.outputs.mac_os }}
+      iosstore: ${{ steps.plan.outputs.iosstore }}
+      macstore: ${{ steps.plan.outputs.mac_osstore }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate selection, availability and unused numbers
+        id: plan
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
+        run: |
+          python3 -B packaging/macos/test-paired.py
+          python3 -B packaging/macos/paired.py start
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ steps.plan.outputs.selection }}
+          path: packaging/apple-delivery.json
+          if-no-files-found: error
+          retention-days: 30
+
+  free-mobile:
+    needs: plan
+    uses: ./.github/workflows/fei-ios-testflight.yml
+    with:
+      source: ${{ github.sha }}
+      version: ${{ needs.plan.outputs.version }}
+      build: ${{ needs.plan.outputs.ios }}
+      notes: docs/releases/${{ needs.plan.outputs.version }}/ios
+
+  free-mac:
+    needs: plan
+    uses: ./.github/workflows/fei-apple-release.yml
+    with:
+      operation: public-testflight
+      source: ${{ github.sha }}
+      version: ${{ needs.plan.outputs.version }}
+      build: ${{ needs.plan.outputs.mac }}
+      runner: macos-26-intel
+
+  mac:
+    name: Approve Store ${{ needs.plan.outputs.version }} (${{ needs.plan.outputs.iosstore }}, ${{ needs.plan.outputs.macstore }}) and export scope
+    needs: [plan, free-mobile, free-mac]
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    environment: feinotes-store
+    outputs:
+      monthly: ${{ steps.config.outputs.monthly }}
+      annual: ${{ steps.config.outputs.annual }}
+      terms: ${{ steps.config.outputs.terms }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check the approved Store configuration
+        id: config
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          BUILD: ${{ needs.plan.outputs.iosstore }}
+          MONTHLY: ${{ vars.FEI_STOREKIT_MONTHLY_PRODUCT }}
+          ANNUAL: ${{ vars.FEI_STOREKIT_ANNUAL_PRODUCT }}
+          TERMS: ${{ vars.FEI_TERMS_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$BUILD" =~ ^[1-9][0-9]{0,3}$ ]]
+          (( BUILD % 2 == 0 ))
+          [[ "$MONTHLY" == app.feinotes.mac.cloud.monthly && "$ANNUAL" == app.feinotes.mac.cloud.annual ]]
+          [[ "$TERMS" == https://www.apple.com/legal/internet-services/itunes/dev/stdeula/ ]]
+          printf 'monthly=%s\nannual=%s\nterms=%s\n' "$MONTHLY" "$ANNUAL" "$TERMS" >> "$GITHUB_OUTPUT"
+      - name: Create both manual drafts and verify inherited metadata
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
+        run: python3 -B packaging/macos/paired.py prepare
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3, shared with upstream CI
+        with:
+          shared-key: feinotes-release
+          cache-on-failure: true
+      - name: Verify release safety checks
+        env:
+          RELEASE_SOURCE: ${{ github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_SOURCE"
+          python3 -B packaging/macos/test-apple-release.py
+      - name: Fetch both locked dependency trees
+        run: |
+          set -euo pipefail
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo metadata --format-version=1 --filter-platform "$target" --locked --no-default-features --features cloudkit-sync >/dev/null
+          done
+      - name: Sign a fresh Mac Store archive without beta access
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          BUILD: ${{ needs.plan.outputs.macstore }}
+          FEI_EXPORT_EXEMPT: '1'
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
+          FEI_APP_CERT_B64: ${{ secrets.FEI_APP_CERT_B64 }}
+          FEI_INSTALLER_CERT_B64: ${{ secrets.FEI_INSTALLER_CERT_B64 }}
+          FEI_STORE_PROFILE_B64: ${{ secrets.FEI_STORE_PROFILE_B64 }}
+          FEI_CERT_PASSWORD: ${{ secrets.FEI_CERT_PASSWORD }}
+          FEI_APP_CERT_SHA1: ${{ secrets.FEI_APP_CERT_SHA1 }}
+          FEI_INSTALLER_CERT_SHA1: ${{ secrets.FEI_INSTALLER_CERT_SHA1 }}
+          FEI_STOREKIT_MONTHLY_PRODUCT: ${{ vars.FEI_STOREKIT_MONTHLY_PRODUCT }}
+          FEI_STOREKIT_ANNUAL_PRODUCT: ${{ vars.FEI_STOREKIT_ANNUAL_PRODUCT }}
+          FEI_SUPPORT_URL: ${{ vars.FEI_SUPPORT_URL }}
+          FEI_PRIVACY_URL: ${{ vars.FEI_PRIVACY_URL }}
+          FEI_TERMS_URL: ${{ vars.FEI_TERMS_URL }}
+          FEI_MAC_ARCHS: arm64 x86_64
+        run: bash packaging/macos/run-apple-release.sh store "$VERSION" "$BUILD" ""
+
+  ios:
+    needs: [plan, mac]
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    # Only the existing distribution signing assets are shared. No beta groups are requested.
+    environment: feinotes-ios-testflight
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify source and release boundaries
+        env:
+          RELEASE_SOURCE: ${{ github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_SOURCE"
+          python3 -B packaging/macos/test-apple-release.py
+          python3 -B packaging/ios/test-store-candidate.py
+          python3 -B packaging/ios/test-release.py
+          python3 -B packaging/ios/test-privacy-audit.py
+          python3 -B packaging/ios/test-config.py
+          node website/test-testflight.cjs
+          xcodebuild -version
+          test "$(uname -m)" = x86_64
+      - name: Prepare iOS build tools
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: packaging/ios -> target
+          shared-key: feinotes-ios-release
+          cache-on-failure: true
+      - name: Upload the verified Store build and attach to the manual draft
+        env:
+          RELEASE_SOURCE: ${{ github.sha }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          BUILD: ${{ needs.plan.outputs.iosstore }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
+          FEI_IOS_APP_CERT_B64: ${{ secrets.FEI_IOS_APP_CERT_B64 }}
+          FEI_IOS_CERT_PASSWORD: ${{ secrets.FEI_IOS_CERT_PASSWORD }}
+          FEI_WIDGET_PROFILE_B64: ${{ secrets.FEI_WIDGET_PROFILE_B64 }}
+          FEI_IOS_STORE_PROFILE_B64: ${{ secrets.FEI_IOS_STORE_PROFILE_B64 }}
+          FEI_IOS_APP_CERT_SHA1: ${{ secrets.FEI_IOS_APP_CERT_SHA1 }}
+          FEI_IOS_PROFILE_UUID: ${{ secrets.FEI_IOS_PROFILE_UUID }}
+          FEI_STOREKIT_ANNUAL_PRODUCT: ${{ needs.mac.outputs.annual }}
+          FEI_STOREKIT_MONTHLY_PRODUCT: ${{ needs.mac.outputs.monthly }}
+          FEI_TERMS_URL: ${{ needs.mac.outputs.terms }}
+          FEI_SUPPORT_URL: ${{ vars.FEI_SUPPORT_URL }}
+        shell: bash
+        run: bash packaging/ios/run-testflight.sh "$RELEASE_SOURCE" "$VERSION" "$BUILD" --app-store
+
+  seal:
+    needs: [mac, ios]
+    runs-on: ubuntu-latest
+    environment: feinotes-testflight
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: verify
+        name: Verify both separate Store archives against the approved selection
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
+        run: python3 -B packaging/macos/paired.py seal
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ steps.verify.outputs.receipt }}
+          path: packaging/apple-delivery.json
+          if-no-files-found: error
+          retention-days: 30

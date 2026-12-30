@@ -1,5 +1,71 @@
 # Fei Notes Apple release
 
+## Paired updates after 1.6.0
+
+Use this route once both platforms have a live version and both subscriptions
+are approved. It keeps two free TestFlight builds and two subscription-enabled
+Store builds on one product commit. Version 1.6.0 is excluded. The first
+subscription submission uses the separate website procedure below.
+
+On the protected product branch, include a reviewed `packaging/apple-delivery.json`
+in the release commit along with all four `docs/releases/VERSION/{ios,macos}/{en-US,zh-Hans}.txt`
+beta notes. The example below shows the schema only. Pick unused numbers
+above the latest uploads and supply actual localized Store release notes.
+
+```json
+{
+  "version": "1.7.0",
+  "iosBeta": 1100,
+  "export": "standard-third-party-no-france",
+  "notes": {
+    "IOS": {"en-US": "Mobile release notes", "zh-Hans": "移动端更新说明"},
+    "MAC_OS": {"en-US": "Mac release notes", "zh-Hans": "Mac 更新说明"}
+  }
+}
+```
+
+1. Keep `FEI_AUTO_TESTFLIGHT` off. A push changing the selection runs
+   `fei-paired.yml`. Use a normal push without a CI skip marker. No selection
+   file is shipped for the initial launch. The first number is an even iOS
+   beta. The next three numbers select the Mac beta, iOS Store and Mac Store.
+   Both beta jobs use the existing free channel, omit StoreKit product IDs
+   and send only beta archives to the existing groups.
+2. The single protected `feinotes-store` approval covers both Store signatures,
+   the release notes, the export answer, automatic submission after the
+   observation period and automatic publication after Apple approval.
+   Before approving, confirm that the selected revision still uses only the
+   previously assessed standard third-party encryption, no proprietary
+   encryption, and the same 174 territories excluding France. Stop if the
+   export determination has changed. The Mac job prepares both manual
+   drafts and signs first. Mobile signing uses the existing iOS environment
+   only after that job succeeds. Store builds are checked for empty beta
+   membership. The workflow records a digest of the selection, source,
+   version IDs and Store build IDs in a run artifact.
+3. `fei-promote.yml` checks at minutes 17 and 47 UTC, on build completion,
+   and on manual dispatch. It starts a minimum 24-hour clock at the first
+   observation of **both** exact public builds in active testing with
+   automatic notification and the public link enabled. Approval and Store
+   processing may overlap this interval. A missing observation artifact,
+   changed selection, failed check or loss of eligibility resets the clock.
+   Read the UTC deadline in the workflow summary. GitHub may delay runs.
+4. Once the period has elapsed and the paired build succeeded, the
+   controller verifies the matching receipt, current metadata, release
+   notes, build identities and public group again. It switches the two
+   drafts to automatic release and submits only the exact Store version
+   on each platform. Apple reviews and publishes independently. This path
+   does not include subscription changes. Standalone submit and publish
+   workflows retain their own gates.
+
+To pause future checks, set `FEI_PAUSE_PROMOTION=1` and cancel any active
+clock run. Cancel an unfinished build run separately. This does not withdraw
+items already sent to Apple. Inspect failures, unexpected drafts or rejections
+in App Store Connect. The controller does not delete submissions, replace an
+existing draft, retry rejected submissions or reuse someone else's build.
+Keep the selection unchanged through submission. Receipts expire after 30
+days. Use `python3 -B packaging/macos/test-paired.py` for offline tests.
+
+## Standalone release operations
+
 Local upstream experience builds follow [MAINTENANCE.md](MAINTENANCE.md), not this release workflow. Use `packaging/macos/build-upstream-preview.py`, the non-TestFlight Bundle ID `local.feinotes.upstream-preview`, ad-hoc signing and a separate synthetic library. Never package a candidate with the TestFlight identity or install it over TestFlight. Passing local checks does not authorize a release or product-branch update.
 
 The release workflow follows BackupDuck's practice of checking the exact source revision before distribution and identifying each release with an immutable tag. Fei Notes uses its existing Rust and Swift packager on a macOS runner. Xcode uploads both channels and App Store Connect is the source of truth for their processing and distribution state.

@@ -9,8 +9,12 @@ build=$3
 notes=$4
 store=0
 if [[ "$notes" == --app-store ]]; then
-    [[ "${GITHUB_WORKFLOW_REF:-}" == 'qhhonx/feinotes/.github/workflows/fei-ios-store.yml@refs/heads/product/quiet-sync' &&
-       "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "${GITHUB_SHA:-}" == "$source_sha" ]] || exit 2
+    case "${GITHUB_WORKFLOW_REF:-}:${GITHUB_EVENT_NAME:-}" in
+        qhhonx/feinotes/.github/workflows/fei-ios-store.yml@refs/heads/product/quiet-sync:workflow_dispatch) ;;
+        qhhonx/feinotes/.github/workflows/fei-paired.yml@refs/heads/product/quiet-sync:push) ;;
+        *) exit 2 ;;
+    esac
+    [[ "${GITHUB_SHA:-}" == "$source_sha" ]] || exit 2
     store=1
 fi
 [[ "$source_sha" =~ ^[0-9a-f]{40}$ && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[1-9][0-9]{0,3}$ ]]
