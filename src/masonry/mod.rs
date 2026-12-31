@@ -220,6 +220,10 @@ impl Workspace {
         match crate::shared_store::top_of_row(folder) { Some(k) => self.store.top_path(k), None => self.store.folder_dir(Some(folder)) }
     }
 
+    pub(crate) fn offers_masonry(&self, folder: &str) -> bool {
+        !crate::FEI_NOTES || self.picture_dir(folder).is_some()
+    }
+
     /// The pictures in `dir` (`deep`: and under it), sorted by name: read in the background the
     /// first time and again when the folder changes; `None` until the first read is in.
     fn pictures(&self, dir: &std::path::Path, deep: bool, cx: &mut Context<Self>) -> Option<Rc<Vec<Pic>>> {
@@ -268,6 +272,8 @@ impl Workspace {
     /// that depends on a listing still being read.
     pub(crate) fn page_view(&self, folder: &str, entries: &[Entry], cx: &mut Context<Self>) -> Option<PageView> {
         let fallback = if self.folder_page.grid { PageView::Grid } else { PageView::List };
+        // Ignore stale picture views without overwriting the stored choice.
+        if !self.offers_masonry(folder) { return Some(fallback) }
         if let Some(v) = self.folder_page.masonry.look(folder).view.as_deref().and_then(PageView::of) { return Some(v) }
         let Some((least, share)) = AUTO else { return Some(fallback) };
         let Some(dir) = self.picture_dir(folder) else { return Some(fallback) };

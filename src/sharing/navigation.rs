@@ -936,6 +936,18 @@ impl Workspace {
         self.refresh_shared_entry(cx);
         let shared_origin = self.home.shared_origin;
         let favorites_expanded = self.home.favorites_expanded;
+        // Trash always uses the personal store. Keep only the route, never a cached access grant.
+        #[cfg(target_os = "macos")]
+        let trash_return = if view == View::Trash {
+            self.current_room(cx).map(|room| {
+                let target = match self.settings_return {
+                    View::Folder => self.folder_current.clone(),
+                    View::Doc => self.current.clone(),
+                    _ => None,
+                }.unwrap_or_else(|| room.scope.note.clone());
+                (room, target, cloud_sync::account_revision())
+            })
+        } else { None };
         let route = self.sharing.personal_route.take();
         let sidebar = self.sidebar_open; let width = self.sidebar_width; let folded = self.sharing.folded; let personal_folded = self.folded;
         let sidebar_focused = self.sidebar_focused;
@@ -952,6 +964,8 @@ impl Workspace {
             ws.sidebar_open = sidebar; ws.sidebar_width = width; ws.sidebar_focused = sidebar_focused; ws.folded = personal_folded; ws.sharing.folded = folded;
             ws.expanded = expanded; ws.sharing.expanded = shared_expanded; ws.folder_drag = folder_drag; ws.sharing.sidebar = shared_drag; ws.list_scroll = scroll;
             ws.folder_drag.personal_rows = None;
+            #[cfg(target_os = "macos")]
+            { ws.trash_return = trash_return; }
             if let Some(route) = route {
                 ws.home = route.home;
                 { ws.folder_current = route.folder; ws.sharing.collection = route.collection; ws.search.update(cx,|field,cx|field.set_text(&route.query,cx)); }

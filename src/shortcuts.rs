@@ -438,6 +438,7 @@ fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "MoveBlockUp" => (2, "上移当前块", "Move block up"),
         "MoveBlockDown" => (2, "下移当前块", "Move block down"),
         "ToggleTodo" => (2, "切换任务完成状态", "Check / uncheck to-do"),
+        "AddComment" if crate::FEI_NOTES => (2, "添加批注", "Add comment"),
         "AddComment" => (2, "评论", "Comment"),
         "Bold" => (3, "加粗", "Bold"),
         "Italic" => (3, "斜体", "Italic"),
@@ -588,7 +589,11 @@ pub(crate) fn change(id: &str, key: Option<String>, cx: &mut App) -> anyhow::Res
         }
         let toggle = s.custom.get(TOGGLE_ID).map(String::as_str).unwrap_or(TOGGLE_DEFAULT);
         if id != TOGGLE_ID {
-            anyhow::ensure!(!overlaps(&parsed, &sequence(toggle)?), tr("与全局显示 / 隐藏 Quiet 的快捷键冲突，请先修改那一项", "Change the shortcut for showing and hiding Quiet first"));
+            anyhow::ensure!(!overlaps(&parsed, &sequence(toggle)?), if crate::FEI_NOTES {
+                tr("与全局快捷键「{}」冲突，请先修改那一项", "Change the global shortcut for “{}” first").replace("{}", toggle_label())
+            } else {
+                tr("与全局显示 / 隐藏 Quiet 的快捷键冲突，请先修改那一项", "Change the shortcut for showing and hiding Quiet first").to_owned()
+            });
         }
     }
     for other in conflicts(s, id, &key) { custom.insert(other, String::new()); }

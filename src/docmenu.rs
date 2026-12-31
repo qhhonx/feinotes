@@ -61,7 +61,10 @@ fn items(page: Page, child: bool) -> Vec<Item> {
         Page::Table => vec![top_rule, &[Move, Pin, Star, Rule, Window, Copy, Download, CopyPath, CopyRel, Rule, History, Rule, Delete]],
     };
     // the web has one window (gpui_web): no 在新窗口中打开; nor a path another program can open (copy_path)
-    list.concat().into_iter().filter(|i| !(cfg!(target_family = "wasm") && matches!(i, Window | CopyPath | CopyRel))).collect()
+    list.concat().into_iter()
+        .filter(|i| !(cfg!(target_family = "wasm") && matches!(i, Window | CopyPath | CopyRel)))
+        .filter(|i| !(crate::FEI_NOTES && cfg!(target_os = "macos") && *i == IndentAll))
+        .collect()
 }
 
 /// Records where the row `key` is painted (a submenu's row).
@@ -1625,5 +1628,17 @@ pub(crate) fn loss_label(l: crate::markdown::Loss) -> &'static str {
         SubPages => tr("子页面列表", "subpage lists"),
         Unknown => tr("无法识别的内容（如书签、电子表格）", "content Quiet doesn't recognize (bookmarks, sheets …)"),
         FrontMatter => tr("文件开头的 YAML 信息（front matter）", "the YAML front matter at the top of the file"),
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::{items, Item, Page};
+
+    #[test]
+    fn indent_all_is_not_a_fei_mac_document_action() {
+        let list = items(Page::Doc, false);
+        assert_eq!(list.contains(&Item::IndentAll), !(crate::FEI_NOTES && cfg!(target_os = "macos")));
+        assert!(list.contains(&Item::Find) && list.contains(&Item::Move));
     }
 }

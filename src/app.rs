@@ -236,8 +236,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", ConfirmOk, Some("Confirm")),
         KeyBinding::new("escape", ConfirmCancel, Some("Confirm")),
     ];
-    // The web opens no file alone and copies no path (its paths are the browser's own): ⌘O stays the browser's.
-    if cfg!(target_family = "wasm") {
+    // Bind only actions supported by the library. Hidden shortcuts must not consume keys.
+    if crate::FEI_NOTES && !cfg!(target_os = "ios") {
+        keys.retain(|b| b.action().name() != "workspace::OpenFolder");
+    }
+    if cfg!(target_family = "wasm") || (crate::FEI_NOTES && cfg!(target_os = "macos")) {
         keys.retain(|b| !matches!(b.action().name(), "workspace::CopyPath" | "workspace::CopyRelativePath"));
     } else if !crate::FEI_NOTES {
         keys.push(KeyBinding::new("cmd-o", OpenFile, None));
@@ -515,6 +518,8 @@ pub struct Workspace {
     pub(crate) mobile_settings_root: bool,
     #[cfg(not(target_os = "ios"))]
     pub(crate) settings_return: View,
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    pub(crate) trash_return: Option<(crate::cloud_sync::shared::Room, String, u64)>,
     #[cfg(target_os = "ios")]
     pub(crate) mobile_settings_parent: Option<crate::settings::Page>,
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -1147,6 +1152,8 @@ impl Workspace {
             mobile_settings_root: true,
             #[cfg(not(target_os = "ios"))]
             settings_return: View::Home,
+            #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+            trash_return: None,
             #[cfg(target_os = "ios")]
             mobile_settings_parent: None,
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -2503,6 +2510,8 @@ impl Workspace {
         if matches!(view, View::Settings | View::Trash) && !matches!(self.view, View::Settings | View::Trash) {
             self.settings_return = self.view;
         }
+        #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+        if !matches!(view, View::Settings | View::Trash) { self.trash_return = None; }
         self.view = view;
         self.sidebar_entry = None;
         self.row_menu = None;

@@ -773,6 +773,23 @@ pub fn start(window: &mut Window, cx: &mut App) {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 cx.update(crate::cloud_sync::shared::session_qa::reopen).unwrap();
                 cx.background_executor().timer(Duration::from_millis(1200)).await;
+                #[cfg(target_os = "macos")]
+                {
+                    let verify = cx.update(crate::cloud_sync::shared::session_qa::check_settings_trash).unwrap();
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                    cx.update(|cx| {
+                        assert_eq!(cx.windows().len(), 3);
+                        for (i, window) in cx.windows().into_iter().enumerate() {
+                            window.update(cx, |_, window, cx| capture(window, cx, &format!("{}/settings-trash-{i}.png", shots_dir()))).unwrap().unwrap();
+                            window.downcast::<crate::app::Workspace>().unwrap().update(cx, |ws, _, cx| {
+                                assert!(ws.view == crate::app::View::Trash && !ws.is_shared());
+                                ws.close_settings(cx);
+                            }).unwrap();
+                        }
+                    });
+                    cx.background_executor().timer(Duration::from_millis(1500)).await;
+                    cx.update(verify).unwrap();
+                }
                 cx.update(crate::cloud_sync::shared::session_qa::request_account_check);
                 cx.background_executor().timer(Duration::from_millis(100)).await;
                 cx.update(crate::cloud_sync::shared::session_qa::verify_account_check).unwrap();

@@ -935,10 +935,10 @@ impl Editor {
                 let align = b.align;
                 let can_in = self.core.can_indent(block);
                 let can_out = self.core.can_outdent(block);
-                let align_row = |id: &'static str, ic: &'static str, label: &'static str, keys: &'static str, a: Align| {
+                let align_row = |id: &'static str, ic: &'static str, label: &'static str, keys: Option<&'static str>, a: Align| {
                     row(id, ic, label, false, false)
                         .checked(align == a)
-                        .tip_right(label, Some(keys))
+                        .tip_right(label, keys)
                         .on_mouse_down(MouseButton::Left, act(BlockAct::Align(a)))
                 };
                 let indent_row = |id: &'static str, ic: &'static str, label: &'static str, keys: Option<&'static str>, enabled: bool, a: BlockAct| {
@@ -961,11 +961,11 @@ impl Editor {
                         .when(!crate::ui::document_touch_layout(), |d| d.absolute().left(px(MENU_W + 4.)).top(px(indent_y - PAD)))
                         .w(px(MENU_W))
                         .when(shape == menus::MenuShape::Text && !self.markdown, |d| {
-                            d.child(align_row("al-l", "align-left", crate::settings::text("左对齐"), crate::shortcuts::hint("editor::AlignLeft", "⌘ + Shift + L"), Align::Left))
-                                .child(align_row("al-c", "align-center", crate::settings::text("居中对齐"), crate::shortcuts::hint("editor::AlignCenter", "⌘ + Shift + E"), Align::Center))
-                                .child(align_row("al-r", "align-right", crate::settings::text("右对齐"), crate::shortcuts::hint("editor::AlignRight", "⌘ + Shift + R"), Align::Right))
+                            d.child(align_row("al-l", "align-left", crate::settings::text("左对齐"), Some(crate::shortcuts::hint("editor::AlignLeft", "⌘ + Shift + L")), Align::Left))
+                                .child(align_row("al-c", "align-center", crate::settings::text("居中对齐"), Some(crate::shortcuts::hint("editor::AlignCenter", "⌘ + Shift + E")), Align::Center))
+                                .child(align_row("al-r", "align-right", crate::settings::text("右对齐"), Some(crate::shortcuts::hint("editor::AlignRight", "⌘ + Shift + R")), Align::Right))
                                 .when(offer_justify, |d| {
-                                    d.child(align_row("al-j", "align-justify", crate::settings::text("两端对齐"), crate::shortcuts::hint("editor::AlignJustify", "⌘ + Shift + J"), Align::Justify))
+                                    d.child(align_row("al-j", "align-justify", crate::settings::text("两端对齐"), None, Align::Justify))
                                 })
                                 .child(separator_h())
                         })
@@ -1649,8 +1649,8 @@ impl Editor {
                 Some(drop(Menu::TurnInto, x_turn).child(list).into_any_element())
             }
             Some(Menu::Align) => {
-                let item = |id: &'static str, ic: &'static str, label: &'static str, keys: &'static str, a: Align| {
-                    row(id, ic, label, false, false).checked(align == a).tip_above(label, Some(keys)).on_mouse_down(
+                let item = |id: &'static str, ic: &'static str, label: &'static str, keys: Option<&'static str>, a: Align| {
+                    row(id, ic, label, false, false).checked(align == a).tip_above(label, keys).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |e, _, window, cx| {
                             cx.stop_propagation();
@@ -1662,11 +1662,11 @@ impl Editor {
                 let list = Popover::new("tb-align-menu")
                     .menu()
                     .w(px(crate::design::menu_w::SM))
-                    .child(item("ta-l", "align-left", crate::settings::text("左对齐"), crate::shortcuts::hint("editor::AlignLeft", "⌘ + Shift + L"), Align::Left))
-                    .child(item("ta-c", "align-center", crate::settings::text("居中对齐"), crate::shortcuts::hint("editor::AlignCenter", "⌘ + Shift + E"), Align::Center))
-                    .child(item("ta-r", "align-right", crate::settings::text("右对齐"), crate::shortcuts::hint("editor::AlignRight", "⌘ + Shift + R"), Align::Right))
+                    .child(item("ta-l", "align-left", crate::settings::text("左对齐"), Some(crate::shortcuts::hint("editor::AlignLeft", "⌘ + Shift + L")), Align::Left))
+                    .child(item("ta-c", "align-center", crate::settings::text("居中对齐"), Some(crate::shortcuts::hint("editor::AlignCenter", "⌘ + Shift + E")), Align::Center))
+                    .child(item("ta-r", "align-right", crate::settings::text("右对齐"), Some(crate::shortcuts::hint("editor::AlignRight", "⌘ + Shift + R")), Align::Right))
                     .when(menus::justify_offered(&self.core, s.block), |d| {
-                        d.child(item("ta-j", "align-justify", crate::settings::text("两端对齐"), crate::shortcuts::hint("editor::AlignJustify", "⌘ + Shift + J"), Align::Justify))
+                        d.child(item("ta-j", "align-justify", crate::settings::text("两端对齐"), None, Align::Justify))
                     });
                 Some(drop(Menu::Align, x_align).child(list).into_any_element())
             }

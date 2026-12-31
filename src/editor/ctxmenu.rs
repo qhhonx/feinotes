@@ -184,6 +184,11 @@ impl Editor {
         // own row, so these follow the same constants the panel is built from.
         let (insert_y, turn_y, align_y) = (MENU_PAD_Y + 3. * menu_row_height() + SEP_H, MENU_PAD_Y + 4. * menu_row_height() + 2. * SEP_H, MENU_PAD_Y + 5. * menu_row_height() + 2. * SEP_H);
 
+        let can_comment = !crate::FEI_NOTES || (self.can_comment(cx) && self.marked.is_none());
+        let comment = |p: Panel| {
+            let label = if crate::FEI_NOTES { crate::settings::tr("添加批注", "Add comment") } else { crate::settings::text("评论") };
+            p.push(fire_row(cx, "ctx-comment", "comment", label, k::AddComment))
+        };
         match kind {
             CtxKind::Selection => {
                 if let Some(m) = self.spell_menu() { p = spell_rows(p, m, cx).rule() }
@@ -204,7 +209,7 @@ impl Editor {
                     .rule()
                     .push(fire_row(cx, "ctx-link", "link", crate::settings::text("插入链接"), k::Link))
                     .push(fire_row(cx, "ctx-code", "code", crate::settings::text("行内代码"), k::InlineCode))
-                    .push(fire_row(cx, "ctx-comment", "comment", crate::settings::text("评论"), k::AddComment))
+                    .when(can_comment, comment)
                     .push(
                         danger_row("ctx-delete", "trash-2", crate::settings::text("删除"))
                             .on_mouse_move(hover(None, cx))
@@ -217,7 +222,7 @@ impl Editor {
                         .push(fire_row(cx, "ctx-copy", "copy", crate::settings::text("复制"), k::Copy))
                         .push(fire_row(cx, "ctx-md", "export", crate::settings::text("复制为 Markdown"), k::CopyMarkdown))
                         // a comment is not an edit: reading mode takes it
-                        .push(fire_row(cx, "ctx-comment", "comment", crate::settings::text("评论"), k::AddComment));
+                        .when(can_comment, comment);
                 }
                 p = p.push(fire_row(cx, "ctx-all", "batch", crate::settings::text("全选"), k::SelectAll));
             }
@@ -349,7 +354,8 @@ impl Editor {
                     .child(sub_fire(cx, CtxSub::Align, "ctx-al-left", "align-left", crate::settings::text("左对齐"), k::AlignLeft))
                     .child(sub_fire(cx, CtxSub::Align, "ctx-al-center", "align-center", crate::settings::text("居中对齐"), k::AlignCenter))
                     .child(sub_fire(cx, CtxSub::Align, "ctx-al-right", "align-right", crate::settings::text("右对齐"), k::AlignRight))
-                    .child(sub_fire(cx, CtxSub::Align, "ctx-al-justify", "align-justify", crate::settings::tr("两端对齐", "Justify"), k::AlignJustify)),
+                    .when(!crate::FEI_NOTES || super::menus::justify_offered(&self.core, self.core.sel.head.block), |m| m
+                        .child(sub_fire(cx, CtxSub::Align, "ctx-al-justify", "align-justify", crate::settings::tr("两端对齐", "Justify"), k::AlignJustify))),
             )),
             _ => None,
         };

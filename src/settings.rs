@@ -303,8 +303,7 @@ pub struct Preferences {
     /// Vim 编辑模式 › 自动切换输入法: outside Insert the system input method steps aside
     /// (macOS, Windows). On by default (the struct's `serde(default)`).
     pub vim_ime: bool,
-    /// 拼写和语法 › 输入时检查拼写 (src/spelling/): misspelled words get a red wavy line. On by
-    /// default, as in TextEdit, Notes and Pages.
+    /// Spelling is opt-in on Fei Notes for Mac. Explicit preferences always win.
     pub spell_check: bool,
     /// 拼写和语法 › 检查语法 (macOS): grammar issues get a green one. Off by default, as TextEdit's
     /// 同时检查语法 is.
@@ -350,7 +349,7 @@ impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
         let interface_size = if crate::FEI_NOTES && (crate::WEB_LIBRARY || cfg!(target_os = "macos")) { "large" } else { "" };
-        Preferences { interface_style: String::new(), board_desktop_controls: false, board_dock_center: None, board_dock_folded: false, theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, outline_right: false, comment_author: String::new(), sidebar_closed: false, local_sidebar_closed: false, ui_font: interface_size.into(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(),
+        Preferences { interface_style: String::new(), board_desktop_controls: false, board_dock_center: None, board_dock_folded: false, theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, outline_right: false, comment_author: String::new(), sidebar_closed: false, local_sidebar_closed: false, ui_font: interface_size.into(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true, spell_check: DEFAULT_SPELL_CHECK, grammar_check: false, spell_lang: String::new(),
             table_keyboard_layout: false, table_content_size: 1, table_dock_center: None, table_dock_folded: false,
         }
     }
@@ -602,7 +601,8 @@ static VIM_IME: AtomicBool = AtomicBool::new(true);
 pub fn vim() -> bool { VIM.load(Ordering::Relaxed) }
 /// Vim 编辑模式 › 自动切换输入法.
 pub fn vim_ime() -> bool { VIM_IME.load(Ordering::Relaxed) }
-static SPELL_CHECK: AtomicBool = AtomicBool::new(true);
+const DEFAULT_SPELL_CHECK: bool = !(crate::FEI_NOTES && cfg!(target_os = "macos"));
+static SPELL_CHECK: AtomicBool = AtomicBool::new(DEFAULT_SPELL_CHECK);
 static GRAMMAR_CHECK: AtomicBool = AtomicBool::new(false);
 static SPELL_LANG: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
 /// 输入时检查拼写 (read on every frame and from the checking thread, so not through `prefs()`).
@@ -814,7 +814,7 @@ const FEI_NAV: &[Option<Page>] = &[
     Some(Page::Clipper),
     #[cfg(any(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"), all(target_family = "wasm", feature = "web-sync")))]
     Some(Page::Cloud),
-    Some(Page::Privacy), None, Some(Page::About),
+    None, Some(Page::About),
 ];
 
 /// The sidebar list, one evenly spaced run (ten rows need no unlabelled
@@ -2134,6 +2134,8 @@ impl Workspace {
     }
 
     pub(crate) fn open_settings(&mut self, page: Page, cx: &mut Context<Self>) {
+        // Older web sessions can still restore the former image settings page.
+        let page = if crate::FEI_NOTES && page == Page::Privacy { Page::General } else { page };
         self.web_directory_open = false;
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]
         if page != Page::Cloud {
@@ -2193,7 +2195,7 @@ impl Workspace {
                         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
                         w.refresh_library_cloud(_window, cx);
                     }
-                    None => w.open_settings_trash(cx),
+                    None => w.open_settings_trash(_window, cx),
                 }))
         };
         div().w(px(self.sidebar_w(window))).h_full().flex_none().flex().flex_col().text_color(Theme::text()).font_family(theme::ui_family())
@@ -2275,6 +2277,18 @@ impl Workspace {
         };
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]
         let reopen_share = self.web_settings_share_return.take();
+        #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+        if let Some((room, target, revision)) = self.trash_return.take() {
+            let handle = WindowHandle::<Self>::new(self.window.window_id());
+            let source = cx.entity_id();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |ws, window, cx| {
+                    if cx.entity_id() == source && ws.view == back && revision == crate::cloud_sync::account_revision() {
+                        ws.navigate_shared_item(room, target, None, window, cx);
+                    }
+                });
+            });
+        }
         self.show_view(back, cx);
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
         self.restore_shared_sync(restore_shared_sync,cx);
@@ -2407,6 +2421,11 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn remote_images_row(&self, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        row(tr("自动下载网络图片", "Download web images"), desc(if crate::FEI_NOTES { tr("关闭后，网络图片显示为占位，可点击单独加载。", "When off, web images show a placeholder you can click to load.") } else { tr("关闭后不联网，网络图片显示为占位，点击单独加载。", "When off the app stays offline; web images show a placeholder you can click to load.") }),
+            switch("pref-remote", enabled).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.remote_images = !p.remote_images, cx)))).into_any_element()
+    }
+
     fn general_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = prefs();
         // 打开链接: which browser a clicked link (and 网页搜索) opens in. The
@@ -2437,9 +2456,10 @@ impl Workspace {
                         .relative()
                         .on_click(cx.listener(move |w, _, _, cx| { w.pref_menu = None; w.lang_menu = if w.lang_menu.is_some() { None } else { Some(current) }; cx.notify(); }))
                 }).into_any_element()),
-                (!cfg!(target_family = "wasm")).then(|| row(tr("启动时打开", "On launch"), desc(if crate::FEI_NOTES { tr("上次阅读的文档，或主页。", "The document read last, or the home page.") } else { tr("上次阅读的文档，或文档文件夹。", "The document read last, or the documents folder.") }),
-                    segmented("pref-start", &[tr("上次文档", "Last document"), if crate::FEI_NOTES { tr("主页", "Home page") } else { tr("文档文件夹", "Documents folder") }], usize::from(p.start_folder),
+                (!cfg!(target_family = "wasm")).then(|| row(tr("启动时打开", "On launch"), desc(if crate::FEI_NOTES { tr("恢复上次打开的标签页和分栏，或打开主页。", "Restore the previous tabs and split panes, or open the home page.") } else { tr("上次阅读的文档，或文档文件夹。", "The document read last, or the documents folder.") }),
+                    segmented("pref-start", &[if crate::FEI_NOTES { tr("上次会话", "Last session") } else { tr("上次文档", "Last document") }, if crate::FEI_NOTES { tr("主页", "Home page") } else { tr("文档文件夹", "Documents folder") }], usize::from(p.start_folder),
                         |w, i, cx| w.set_pref(|p| p.start_folder = i == 1, cx), cx)).into_any_element()),
+                crate::FEI_NOTES.then(|| self.remote_images_row(p.remote_images, cx)),
                 (!crate::FEI_NOTES && !cfg!(target_family = "wasm") && !cfg!(mobile)).then(|| row(tr("单独打开的文件收起侧栏", "No sidebar for files opened alone"), desc(tr("用「打开文件…」或系统的打开方式打开的 Markdown 文件，在新窗口里不显示侧栏。", "Markdown files opened with Open File… or the system’s Open With get a window without the sidebar.")),
                     switch("pref-local-sidebar", p.local_sidebar_closed).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.local_sidebar_closed = !p.local_sidebar_closed, cx)))).into_any_element()),
                 #[cfg(target_os = "ios")]
@@ -2464,8 +2484,7 @@ impl Workspace {
         let p = prefs();
         div().w_full().flex().flex_col().gap(px(crate::design::geo().section_gap))
             .child(group(None, [
-                Some(row(tr("自动下载网络图片", "Download web images"), desc(if crate::FEI_NOTES { tr("关闭后，网络图片显示为占位，可点击单独加载。", "When off, web images show a placeholder you can click to load.") } else { tr("关闭后不联网，网络图片显示为占位，点击单独加载。", "When off the app stays offline; web images show a placeholder you can click to load.") }),
-                    switch("pref-remote", p.remote_images).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.remote_images = !p.remote_images, cx)))).into_any_element()),
+                Some(self.remote_images_row(p.remote_images, cx)),
                 // the web is always the latest build
                 (!crate::FEI_NOTES && !cfg!(target_family = "wasm")).then(|| row(tr("自动检查更新", "Check for updates automatically"), desc(tr("只读取一份版本信息，不发送任何数据；新版本由你决定何时下载安装。", "Reads a version file and sends nothing about you; you decide when to download and install.")),
                     switch("pref-update", p.auto_update).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.auto_update = !p.auto_update, cx)))).into_any_element()),
@@ -2803,7 +2822,7 @@ impl Workspace {
 
     fn library_trash_row(&self, cx: &mut Context<Self>) -> AnyElement {
         row(tr("回收站", "Trash"), Some(crate::trash::retention_note().into()),
-            button("open-trash", tr("打开", "Open")).on_click(cx.listener(|w, _, _, cx| w.open_settings_trash(cx)))).into_any_element()
+            button("open-trash", tr("打开", "Open")).on_click(cx.listener(|w, _, window, cx| w.open_settings_trash(window, cx)))).into_any_element()
     }
 
     fn history_limit_row(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -3117,18 +3136,11 @@ impl Workspace {
         rows
     }
 
-    pub(crate) fn open_settings_trash(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_settings_trash(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if !crate::WEB_LIBRARY && self.personal_settings_store(cx).is_none() { return; }
         #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
         if self.is_shared() {
-            cx.defer(|cx| {
-                let options = crate::main_window_options(crate::devtools::scripted(), None, cx);
-                let _ = cx.open_window(options, |window, cx| cx.new(|cx| {
-                    let mut ws = Workspace::new(window, cx);
-                    ws.show_view(View::Trash, cx);
-                    ws
-                }));
-            });
+            self.navigate_personal(View::Trash, None, _window, cx);
             return;
         }
         if !self.is_shared() { self.show_view(View::Trash, cx); }
@@ -3625,7 +3637,7 @@ impl Workspace {
         if issue.trashed {
             if shared { return; }
             #[cfg(target_os = "macos")]
-            self.open_settings_trash(cx);
+            self.open_settings_trash(window, cx);
             #[cfg(target_os = "ios")]
             self.personal_action(window,cx,|w,_,cx|w.mobile_open_trash(cx));
         } else if !shared && self.is_shared() { self.navigate_personal(View::Home, Some(id.into()), window, cx); }
@@ -4904,6 +4916,29 @@ mod localization_tests {
 #[cfg(test)]
 mod preference_tests {
     use super::{InterfaceStyle, Preferences};
+
+    #[test]
+    fn spelling_defaults_only_apply_to_missing_values() {
+        let expected = !(crate::FEI_NOTES && cfg!(target_os = "macos"));
+        assert_eq!(Preferences::default().spell_check, expected);
+        let old: Preferences = serde_json::from_str(r#"{"remote_images":false}"#).unwrap();
+        assert_eq!(old.spell_check, expected);
+        assert!(!old.remote_images);
+        for enabled in [true, false] {
+            let saved: Preferences = serde_json::from_value(serde_json::json!({"spell_check":enabled, "remote_images":enabled})).unwrap();
+            assert_eq!((saved.spell_check, saved.remote_images), (enabled, enabled));
+        }
+    }
+
+    #[test]
+    fn fei_image_settings_live_in_general_only() {
+        use super::Page;
+        assert!(!super::FEI_NAV.contains(&Some(Page::Privacy)));
+        assert!(super::QUIET_NAV.contains(&Some(Page::Privacy)));
+        for page in [Page::General, Page::Editing] {
+            assert_eq!(super::FEI_NAV.iter().filter(|p| **p == Some(page)).count(), 1);
+        }
+    }
 
     #[test]
     fn theme_preferences_preserve_bundled_document_choices() {

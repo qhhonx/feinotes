@@ -378,6 +378,49 @@ pub(crate) fn reopen(cx: &mut gpui::App) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn check_settings_trash(cx: &mut gpui::App) -> Result<impl FnOnce(&mut gpui::App) -> Result<()> + use<>> {
+    use crate::{app::{View, Workspace}, settings::Page};
+    let personal = Store::root_dir();
+    let handles: Vec<_> = cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()).collect();
+    ensure!(handles.len() == 3 && crate::cloud_sync::test_root()?.is_some(), "Expected three synthetic windows");
+    let primary = handles.iter().find(|w| w.read(cx).is_ok_and(|ws| !ws.is_shared())).context("No personal window")?;
+    let id = primary.update(cx, |ws, _, _| -> Result<_> {
+        let id = ws.store.create_from(&crate::docxml::parse("<title>Private trash fixture</title><p>private</p>")?)?;
+        ws.store.delete(&id)?;
+        Ok(id)
+    })??;
+    let mut expected = Vec::new();
+    for handle in handles {
+        handle.update(cx, |ws, _, cx| -> Result<()> {
+            let editor = ws.editor.as_ref().context("Missing starting editor")?;
+            expected.push((handle, ws.store.root().to_owned(), ws.current.clone(), editor.read(cx).read_only));
+            Ok(())
+        })??;
+        handle.update(cx, |ws, window, cx| {
+            ws.open_settings(Page::Library, cx);
+            ws.open_settings_trash(window, cx);
+        })?;
+        handle.update(cx, |ws, window, cx| -> Result<()> {
+            ensure!(ws.view == View::Trash && ws.store.root() == personal, "Wrong Trash store or window");
+            ws.open_settings_trash(window, cx);
+            ensure!(ws.trash.iter().any(|t| t.id == id), "Personal trash item missing after second click");
+            Ok(())
+        })??;
+    }
+    Ok(move |cx: &mut gpui::App| {
+        ensure!(cx.windows().len() == 3, "Trash opened another window");
+        for (handle, root, note, read_only) in expected {
+            let ws = handle.read(cx)?;
+            ensure!(ws.view == View::Doc && ws.store.root() == root && ws.current == note,
+                "Trash did not return to original document: {:?}, {:?}, expected {:?}", ws.view, ws.current, note);
+            ensure!(ws.editor.as_ref().is_some_and(|e| e.read(cx).read_only == read_only), "Trash changed permissions");
+        }
+        eprintln!("SETTINGS_TRASH_OK windows=3 personal=matched repeated=ok owner=returned reader=returned permissions=preserved");
+        Ok(())
+    })
+}
+
 pub(crate) fn request_account_check(_cx: &mut gpui::App) { crate::cloud_sync::sync_resumed(3); }
 
 pub(crate) fn confirm_account_check(cx: &mut gpui::App) -> Result<()> {
