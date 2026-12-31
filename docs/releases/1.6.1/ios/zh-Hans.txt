@@ -1,0 +1,8 @@
+iPhone 和 iPad
+
+本次更新主要修复 Mac 版的共享文档导航和设置问题。iPhone 和 iPad 同步更新至 1.6.1。
+
+反馈
+欢迎继续反馈问题和建议。
+• 飞记「设置 → 关于 → Telegram 反馈群」。
+• TestFlight → 飞记 →「发送 Beta 版反馈」，可附截图。

@@ -1,0 +1,12 @@
+Mac updates
+
+• Opening your personal Trash from a shared document or folder now keeps you in the same window. When you go back, Fei Notes returns to the same item if you still have access.
+• Download web images is back in Settings → General. Last document is now called Last session to reflect that Fei Notes restores your tabs and split panes on launch.
+• Spell checking is off by default for new users. Your saved preference still applies.
+• The context menu offers Add comment when you have permission and Justify where the content supports it. Folders without a picture directory no longer offer Masonry view.
+• Removed the document-wide first-line indent command and corrected shortcut hints in menus and toolbars.
+
+Feedback
+Please keep sending issues and suggestions.
+• Fei Notes → Settings → About → Telegram Feedback Group.
+• TestFlight → Fei Notes → Send Beta Feedback. You can attach a screenshot.

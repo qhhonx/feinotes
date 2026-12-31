@@ -1,0 +1,8 @@
+iPhone and iPad
+
+This update brings iPhone and iPad to version 1.6.1. The fixes in this release focus on shared document navigation and settings on Mac.
+
+Feedback
+Please keep sending issues and suggestions.
+• Fei Notes → Settings → About → Telegram Feedback Group.
+• TestFlight → Fei Notes → Send Beta Feedback. You can attach a screenshot.
