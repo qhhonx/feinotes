@@ -179,12 +179,40 @@ pub fn layout(src: &str, display: bool, font_px: f32, color: Hsla, eqno: u32, wi
     math
 }
 
+// katex-rs 0.3 omits the radical's horizontal padding for a bare argument.
+// Group a single ordinary TeX atom only for rendering. Never rewrite the document.
+fn grouped_roots(src: &str) -> std::borrow::Cow<'_, str> {
+    let mut copy = String::new();
+    let mut from = 0;
+    for (i, _) in src.match_indices(r"\sqrt") {
+        if src[..i].bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1 { continue }
+        let after = &src[i + 5..];
+        if after.starts_with(|c: char| c.is_ascii_alphabetic()) { continue }
+        let mut tail = after.trim_start();
+        if let Some(index) = tail.strip_prefix('[') {
+            let Some((n, rest)) = index.split_once(']') else { continue };
+            if !n.chars().all(|c| c.is_ascii_alphanumeric()) { continue }
+            tail = rest.trim_start();
+        }
+        let Some(atom) = tail.chars().next().filter(|c| c.is_alphanumeric()) else { continue };
+        let at = src.len() - tail.len();
+        copy.push_str(&src[from..at]);
+        copy.push('{');
+        copy.push(atom);
+        copy.push('}');
+        from = at + atom.len_utf8();
+    }
+    if from == 0 { return src.into() }
+    copy.push_str(&src[from..]);
+    copy.into()
+}
+
 fn render_html(src: &str, display: bool) -> Option<String> {
     let mut settings = katex::types::Settings::default();
     settings.display_mode = display;
     settings.output = katex::types::OutputFormat::Html;
     settings.throw_on_error = true;
-    let expr = format!("\\displaystyle {}", src.trim());
+    let expr = format!("\\displaystyle {}", grouped_roots(src.trim()));
     CTX.with(|ctx| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| katex::core::render_to_string(ctx, &expr, &settings)))
             .ok()?
@@ -215,7 +243,7 @@ pub fn mathml(src: &str) -> Option<String> {
     settings.display_mode = is_block(src);
     settings.output = katex::types::OutputFormat::Mathml;
     settings.throw_on_error = true;
-    let expr = format!("\\displaystyle {}", src.trim());
+    let expr = format!("\\displaystyle {}", grouped_roots(src.trim()));
     CTX.with(|ctx| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| katex::core::render_to_string(ctx, &expr, &settings)))
             .ok()?
@@ -1145,6 +1173,15 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 20);
+    }
+
+    #[test]
+    fn round_root_width() {
+        assert_eq!(super::grouped_roots(r"\sqrt{x} + \\sqrt 2 + \sqrtname"), r"\sqrt{x} + \\sqrt 2 + \sqrtname");
+        assert_eq!(super::grouped_roots(r"\sqrt 23+\sqrt[3]x"), r"\sqrt {2}3+\sqrt[3]{x}");
+        for src in [r"\sqrt n", r"\sqrt 2", r"\sqrt[3]x"] {
+            assert!(render_html(src, false).unwrap().contains("padding-left:"), "{src}");
+        }
     }
 
     #[test]

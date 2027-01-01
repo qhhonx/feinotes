@@ -134,7 +134,7 @@ pub(super) fn flattens(b: &Block) -> bool {
 /// leave an off-screen row's cached height stale until it scrolls into view.
 /// Hashing the text itself costs ~3ms per keystroke on a 1M-character page
 /// (73k blocks), measured with harness/perf/b1m.txt.
-fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, String>, h: &mut FxHasher) {
+pub(super) fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, String>, h: &mut impl Hasher) {
     b.id.hash(h);
     std::mem::discriminant(&b.kind).hash(h);
     b.text.text.len().hash(h);
@@ -1554,6 +1554,7 @@ impl Editor {
     }
 
     fn render_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.tables.row_at(ix);
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
         if let Item::Block { path, .. } = &item {
             let mut list = self.core.doc.blocks.as_slice();
@@ -1720,7 +1721,10 @@ impl Editor {
         self.handle_targets.extend(targets);
         self.spell_kick(cx);
         let opacity = self.item_opacity(ix);
-        let padded = div().w_full().pl(px(self.layout.ml)).pr(px(self.layout.mr)).when(opacity < 1., |d| d.opacity(opacity)).child(content);
+        let top = self.tables.row_top.clone();
+        let padded = div().w_full().pl(px(self.layout.ml)).pr(px(self.layout.mr)).when(opacity < 1., |d| d.opacity(opacity))
+            .when(matches!(self.items.get(ix), Some(Item::Block { .. })), |d| d.child(canvas(move |b, _, _| top.set(Some(b.top())), |_, _, _, _| {}).absolute().top_0().left_0()))
+            .child(content);
         if ix == 0 && cfg!(target_os = "ios") {
             div().w_full().pt(px(editor_chrome_insets().0)).children(cover).child(padded).into_any_element()
         } else {
@@ -2221,6 +2225,8 @@ impl Editor {
         self.cache.borrow_mut().clear();
         self.block_bounds.borrow_mut().clear();
         self.rendered_top.set(None);
+        self.tables.page = (self.list.logical_scroll_top(), f32::from(self.list.viewport_bounds().size.height).max(f32::from(window.viewport_size().height)));
+        self.tables.row_top.set(None);
         self.tables.geo.borrow_mut().clear();
         self.tables.stuck.borrow_mut().clear();
         self.img.boxes.borrow_mut().clear();

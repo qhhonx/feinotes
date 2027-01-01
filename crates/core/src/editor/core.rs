@@ -4009,6 +4009,11 @@ impl Core {
         let p = self.delete_selection_inner();
         let mut blocks: Vec<Block> = blocks.iter().map(|b| b.fresh_ids()).collect();
         self.pasted_comments(&mut blocks);
+        // Keep a trailing rendered chart intact. Ordinary code pastes retain their caret.
+        if p.block != TITLE && !self.is_code(p.block) && blocks.last().is_some_and(|b|
+            matches!(&b.kind, BlockKind::Code { lang, show_code: false, .. } if lang.eq_ignore_ascii_case("mermaid"))) {
+            blocks.push(Block::text(""));
+        }
         let is_plain = |b: &Block| matches!(b.kind, BlockKind::Text) && b.children.is_empty();
         if p.block == TITLE {
             // Only the first block's text goes into the title; the rest
@@ -5566,6 +5571,37 @@ mod tests {
         c.paste_text("1\n2\n3");
         assert_eq!(xml(&c), "<title>T</title>\n<p>x1</p>\n<p>2</p>\n<p>3y</p>\n");
         assert_eq!(c.sel.head.offset, 1);
+    }
+
+    #[test]
+    fn round_chart_paste_keeps_following_text_outside_code() {
+        let mut c = doc("<title>T</title><p></p>");
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 0));
+        c.paste_markdown("~~~mermaid\nflowchart LR\n  A --> B\n~~~");
+        c.insert_text("下周上线");
+        assert_eq!(c.doc.blocks[0].text.text, "flowchart LR\n  A --> B");
+        assert!(matches!(c.doc.blocks[1].kind, BlockKind::Text));
+        assert_eq!(c.doc.blocks[1].text.text, "下周上线");
+        assert_eq!(xml(&doc(&xml(&c))), xml(&c));
+        assert!(c.undo());
+        assert!(c.undo());
+        assert_eq!(xml(&c), "<title>T</title>\n<p></p>\n");
+    }
+
+    #[test]
+    fn round_source_paste_undo_and_reopen() {
+        let input = r#"<div class="lark-doc"><ol><li><p style="font-size:24px">正文</p></li><li><h3>标题</h3></li></ol></div>"#;
+        let mut c = doc("<title>T</title><p></p>");
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 0));
+        let before = xml(&c);
+        c.paste_blocks(crate::paste::html_to_blocks(input));
+        let saved = xml(&c);
+        assert!(saved.contains("正文") && saved.contains("标题"));
+        assert_eq!(xml(&doc(&saved)), saved);
+        assert!(c.undo());
+        assert_eq!(xml(&c), before);
+        assert!(c.redo());
+        assert_eq!(xml(&c), saved);
     }
 
     #[test]

@@ -5,6 +5,7 @@
 pub use super::table_ops::{CellSel, CellSelKind, first_row_text};
 use super::core::Selection;
 use super::render::{Env, R};
+use super::table_rows::{LONG, Near, Rows};
 use super::view::Editor;
 use crate::model::*;
 use crate::editor_theme::{self as theme, Theme};
@@ -32,6 +33,10 @@ pub type Geo = Rc<RefCell<HashMap<(BlockId, bool, usize), Bounds<Pixels>>>>;
 
 #[derive(Default)]
 pub struct TableUi {
+    rows: Rc<RefCell<HashMap<BlockId, Rows>>>,
+    pub(super) page: (ListOffset, f32),
+    near: Option<Near>,
+    pub(super) row_top: Rc<Cell<Option<Pixels>>>,
     /// The hovered insert point: (table, between columns?, boundary).
     pub insert: Option<(BlockId, bool, usize)>,
     pub drag: Option<Drag>,
@@ -45,6 +50,14 @@ pub struct TableUi {
     pub scrolled: Option<Instant>,
     /// Each table's sideways scroll and its scrollbar.
     pub hscroll: RefCell<HashMap<BlockId, (ScrollHandle, Rc<super::scrollbar::Scrollbar>)>>,
+}
+
+impl TableUi {
+    pub(super) fn row_at(&mut self, ix: usize) {
+        let (top, h) = self.page;
+        let off = f32::from(top.offset_in_item);
+        self.near = Some(if ix == top.item_ix { Near::Span(off - h, off + 2. * h) } else if ix > top.item_ix { Near::Span(-h, 2. * h) } else { Near::End(2. * h) });
+    }
 }
 
 pub type Stuck = Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>;
@@ -543,6 +556,36 @@ impl R<'_> {
 
         let mut cols_tpl = vec![BAR];
         cols_tpl.extend(&widths);
+        // A long one draws the rows near the page, gaps for the rest (table_rows.rs). The rows the caret, a
+        // selection's ends, moving lines and what is scrolled to are in are always there to be found.
+        let long = (root && nrows >= LONG && !self.ghost && matches!(ed.reveal, None | Some((super::render::Reveal::Caret, _))) && ed.tables.page.1 > 0.).then(|| {
+            let head = |s: super::core::BlockSel| [s.anchor, s.head];
+            let mut held: Vec<usize> = [ed.core.sel.anchor.block, ed.core.sel.head.block].into_iter().chain(ed.core.block_sel.into_iter().flat_map(head))
+                .filter_map(|b| ed.core.cell_of(b)).filter(|c| c.0 == id).map(|c| c.1).collect();
+            held.sort_unstable(); held.dedup();
+            let mut keep: Vec<usize> = held.iter().flat_map(|&r| [r.saturating_sub(1), r, r + 1]).collect();
+            keep.extend(sel.iter().flat_map(|s| [s.anchor.0, s.head.0]).chain(range.into_iter().flat_map(|g| [g.top, g.bottom])));
+            if let Some(Drag::Move { table, cols: false, a, b, .. }) = ed.tables.drag && table == id { keep.extend(a..=b) }
+            let seed = {
+                use std::hash::{Hash, Hasher};
+                let mut h = rustc_hash::FxHasher::default();
+                widths.iter().for_each(|w| w.to_bits().hash(&mut h));
+                (t.header_rows, t.header_col, st.feishu, ed.img.generation, crate::themes::generation(), ed.displayed_theme(), ed.links.generation, crate::mermaid::generation()).hash(&mut h);
+                h.finish()
+            };
+            let mut all = ed.tables.rows.borrow_mut();
+            let rows = all.entry(id).or_default();
+            // While a column is dragged the rows out of sight keep the height they had: measured again once it is let go.
+            let live = matches!(ed.tables.drag, Some(Drag::Resize { table, .. }) if table == id);
+            let seed = if live { rows.seed().unwrap_or(seed) } else { seed };
+            let keys = rows.sync(t, seed, ed.core.generation, &held);
+            let known = rows.known(&keys);
+            let near = ed.tables.near.unwrap_or(Near::Span(0., 2. * ed.tables.page.1));
+            let plan = rows.plan(t, &known, near, &keep);
+            (Rc::new(plan), if live { vec![] } else { keys }, known)
+        });
+        let plan = long.as_ref().map(|l| l.0.clone());
+        let line = |r: usize| plan.as_ref().map_or(r, |p| p.line[r.min(nrows)]);
         let mut grid = crate::gpui_compat::grid_columns(div().relative().grid(), cols_tpl).w(px(BAR + total));
 
         // A header row whose cells all end in it stays in view while the
@@ -559,6 +602,7 @@ impl R<'_> {
         let comment_cells = if self.ghost { Default::default() } else { ed.marked_comment_cells(id) };
         for (r, c, cell) in t.cells() {
             let (rs, cs) = (cell.rowspan.max(1) as usize, cell.colspan.max(1) as usize);
+            if plan.as_ref().is_some_and(|p| !p.any(r, r + rs)) { continue }
             let w: f32 = widths[c..(c + cs).min(n)].iter().sum();
             let pad_x = pad_x.min(((w - 2.) / 2.).max(0.));
             let header = r < t.header_rows || (t.header_col && c == 0);
@@ -571,8 +615,8 @@ impl R<'_> {
             let el = div()
                     .relative()
                     // (`row_span` / `col_span` would reset the start line.)
-                    .row_start(r as i16 + 2)
-                    .row_end((r + rs) as i16 + 2)
+                    .row_start(line(r) as i16 + 2)
+                    .row_end(line(r + rs) as i16 + 2)
                     .col_start(c as i16 + 2)
                     .col_end((c + cs) as i16 + 2)
                     .w(px(w))
@@ -725,7 +769,13 @@ impl R<'_> {
                     let zone = div().id(("tcol-ins", key(1, k))).absolute().cursor_control();
                     // Dot zone 15 × 16 over T−24..T−8 (the segment top is T−10);
                     // hovered, it grows to the 22 × 24 pin at T−25.4.
-                    let zone = if hovered {
+                    let zone = if crate::FEI_MAC || crate::WEB_LIBRARY {
+                        // The insertion zone ends exactly where the resize grip starts.
+                        let w = if hovered { 22. } else { 16. };
+                        zone.left(px(bx - w / 2.)).top(px(-16.)).w(px(w)).h(px(16. + BAR))
+                            .when(hovered, |d| d.child(pin("editor-icons/column-add.svg", 22., 24., key(1, k))))
+                            .when(!hovered, |d| d.child(dot().left(px(6.5)).top(px(8.6))))
+                    } else if hovered {
                         zone.left(px(bx - 11.)).top(px(-15.4)).w(px(22.)).h(px(24.)).child(pin("editor-icons/column-add.svg", 22., 24., key(1, k)))
                     } else {
                         zone.left(px(dl - 6.)).top(px(-14.)).w(px(15.)).h(px(16.)).child(dot().left(px(6.)).top(px(6.6)))
@@ -742,8 +792,10 @@ impl R<'_> {
 
         // Row bar.
         for r in 0..nrows {
+            if plan.as_ref().is_some_and(|p| !p.drawn[r]) { continue }
             let on = bar_sel == Some(CellSelKind::Rows) && range.is_some_and(|g| (g.top..=g.bottom).contains(&r));
-            let mut seg = div().id(("trow", key(2, r))).relative().col_start(1).row_start(r as i16 + 2).child(geo(false, r));
+            let mut seg = div().id(("trow", key(2, r))).relative().col_start(1).row_start(line(r) as i16 + 2).child(geo(false, r))
+                .when_some(plan.as_ref().map(|p| p.least[r]).filter(|h| *h > 0.), |d, h| d.min_h(px(h)));
             if active {
                 seg = seg
                     .when(r == 0, |d| d.rounded_tl(px(4.)))
@@ -786,6 +838,27 @@ impl R<'_> {
                 }
             }
             grid = grid.child(seg);
+        }
+        // The rows not drawn: as tall as they are, their places worked out from the drawn ones'.
+        if let Some((plan, keys, known)) = long {
+            grid = grid.children(plan.gaps.iter().map(|&(l, h)| div().col_start(1).row_start(l as i16 + 2).h(px(h))));
+            let (geo, rows, top, ghost) = (ed.tables.geo.clone(), ed.tables.rows.clone(), ed.tables.row_top.clone(), self.ghost);
+            grid = grid.child(canvas(move |b, _, _| {
+                if ghost { return }
+                let (mut geo, mut rows) = (geo.borrow_mut(), rows.borrow_mut());
+                let Some(rows) = rows.get_mut(&id) else { return };
+                if let Some(top) = top.get() { rows.lead = f32::from(b.top() - top) + BAR; }
+                let mut y = b.top() + px(BAR);
+                for r in 0..plan.drawn.len() {
+                    if let Some(at) = geo.get(&(id, false, r)).filter(|_| plan.drawn[r]) {
+                        if let Some(k) = keys.get(r) { rows.keep(*k, f32::from(at.size.height)); }
+                        y = at.bottom();
+                    } else if let Some(h) = known[r] {
+                        geo.insert((id, false, r), Bounds::new(point(b.left(), y), size(px(BAR), px(h))));
+                        y += px(h);
+                    }
+                }
+            }, |_, _, _, _| {}).absolute().top_0().left_0().size_full());
         }
         grid = grid.children(head).children(col_segs);
 

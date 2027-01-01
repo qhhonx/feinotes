@@ -109,6 +109,9 @@ struct Ctx {
     marks: Marks,
     align: Option<Align>,
     native: bool,
+    lark: bool,
+    numbered_body: bool,
+    answer: bool,
 }
 
 fn tag(n: &Handle) -> Option<String> {
@@ -368,6 +371,23 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                 return;
             }
             let mut bctx = inline_ctx(n, &t, &st, ctx);
+            bctx.lark |= has_own_class(n, "lark-doc") || attr(n, "data-lark-html-role").as_deref() == Some("root")
+                || (has_own_class(n, "ace-line") && attr(n, "data-list").as_deref() == Some("number"));
+            bctx.answer |= attr(n, "data-message-author-role").as_deref() == Some("assistant")
+                || has_own_class(n, "ds-markdown") || has_own_class(n, "qwen-markdown");
+            // Take the source once. KaTeX also includes a second, visual copy of each glyph.
+            if bctx.answer && has_own_class(n, "katex")
+                && let Some(annotation) = find(n, "annotation")
+                && attr(&annotation, "encoding").as_deref() == Some("application/x-tex") {
+                let mut src = String::new();
+                raw_text(&annotation, &mut src);
+                if !src.trim().is_empty() {
+                    let mut marks = bctx.marks.clone();
+                    marks.inline = Some(crate::docxml::to_inline(InlineKind::Equation(src)));
+                    para.push(crate::editor::core::EQUATION, marks);
+                    return;
+                }
+            }
             if let Some(a) = align_of(n, &st) {
                 bctx.align = Some(a);
             }
@@ -486,7 +506,7 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                         if bctx.native { if px >= 19. { Some(1) } else if px >= 16. { Some(2) } else { None } }
                         else { (px >= 20.).then_some(1) }
                     });
-                    if let Some(level) = level {
+                    if !bctx.numbered_body && let Some(level) = level {
                         for b in &mut out[before..] {
                             if matches!(b.kind, BlockKind::Text) && b.children.is_empty()
                                 && (!bctx.native || !b.text.is_empty() && b.text.runs.iter().all(|r| r.marks.bold))
@@ -496,7 +516,7 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                         }
                     }
                     // An empty paragraph is a blank line.
-                    if out.len() == before && t == "p" {
+                    if out.len() == before && t == "p" && !bctx.answer {
                         let mut b = Block::text("");
                         b.align = bctx.align.unwrap_or_default();
                         out.push(b);
@@ -566,7 +586,11 @@ fn list(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, ordered: bool) {
         match tag(c).as_deref() {
             Some("li") => {
                 let seq = if items.is_empty() { start } else { None };
-                items.push(item(c, ctx, ordered, seq));
+                if ordered && has_own_class(c, "ace-line") && attr(c, "data-list").as_deref() == Some("number") {
+                    items.push(item(c, &Ctx { lark: true, ..ctx.clone() }, ordered, seq));
+                } else {
+                    items.push(item(c, ctx, ordered, seq));
+                }
             }
             // A list nested straight in a list belongs to the item before it.
             Some(t @ ("ul" | "ol")) => {
@@ -601,7 +625,19 @@ fn item(li: &Handle, ctx: &Ctx, ordered: bool, seq: Option<u32>) -> Block {
         None => BlockKind::Bullet { dash },
     };
     let mut kids = vec![];
-    container(li, ctx, &mut kids);
+    if ctx.lark && matches!(kind, BlockKind::Ordered { .. }) {
+        container(li, &Ctx { numbered_body: true, ..ctx.clone() }, &mut kids);
+    } else {
+        container(li, ctx, &mut kids);
+    }
+    // A numbered heading is one item, not an empty list item followed by a heading.
+    if ctx.lark && matches!(kind, BlockKind::Ordered { .. })
+        && let Some(BlockKind::Heading { level, .. }) = kids.first().map(|b| b.kind.clone()) {
+        let mut heading = kids.remove(0);
+        heading.kind = BlockKind::Heading { level, seq_auto: true };
+        heading.children.extend(kids);
+        return heading;
+    }
     let text = match kids.first() {
         Some(b) if matches!(b.kind, BlockKind::Text) && b.children.is_empty() => kids.remove(0).text,
         _ => RichText::default(),
@@ -837,7 +873,7 @@ fn table(n: &Handle, ctx: &Ctx) -> Option<Block> {
                 }
             }
             let mut blocks = vec![];
-            container(td, &Ctx { align: align_of(td, &style(td)).or(ctx.align), ..Ctx::default() }, &mut blocks);
+            container(td, &Ctx { align: align_of(td, &style(td)).or(ctx.align), lark: ctx.lark, answer: ctx.answer, ..Ctx::default() }, &mut blocks);
             // Cells hold no nested tables.
             blocks.retain(|b| !matches!(b.kind, BlockKind::Table(_)));
             if blocks.is_empty() {
@@ -2063,6 +2099,38 @@ mod tests {
         }
         assert!(crate::emoji::is_emoji("💡"));
         assert!(!crate::emoji::is_emoji("x"));
+    }
+
+    #[test]
+    fn round_lark_lists() {
+        use super::BlockKind::*;
+        let input = r#"<div class="lark-doc"><ol><li><p style="font-size:24px">正文</p></li><li><h3>标题</h3></li><li data-list="todo">任务</li></ol></div>"#;
+        let blocks = html_to_blocks(input);
+        assert_eq!(blocks.len(), 3);
+        assert!(matches!(blocks[0].kind, Ordered { .. }) && blocks[0].text.text == "正文");
+        assert!(matches!(blocks[1].kind, Heading { level: 3, seq_auto: true }) && blocks[1].text.text == "标题");
+        assert!(matches!(blocks[2].kind, Todo { .. }));
+        let other = html_to_blocks("<p style='font-size:24px'>title</p>");
+        assert!(matches!(other[0].kind, Heading { .. }));
+    }
+
+    #[test]
+    fn round_prose_is_not_terminal_code() {
+        for s in ["trying something\nreturning home.", "if you like\nfor this example\nuse our app."] {
+            let blocks = html_to_blocks(&format!("<p>{s}</p>"));
+            assert!(blocks.iter().all(|b| matches!(b.kind, super::BlockKind::Text)));
+        }
+    }
+
+    #[test]
+    fn round_answer_blocks() {
+        let raw = r#"<div data-message-author-role="assistant"><p>正文</p><p><br></p><span class="katex"><math><annotation encoding="application/x-tex">x+1</annotation></math><span>duplicate</span></span><pre><code class="language-rust">let x = 2;</code></pre></div>"#;
+        let blocks = html_to_blocks(raw);
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[1].text.text, crate::editor::core::EQUATION.to_string());
+        assert!(matches!(blocks[2].kind, super::BlockKind::Code { .. }));
+        assert!(!xml(raw).contains("duplicate"));
+        assert!(xml(&raw.replace("assistant", "user")).contains("duplicate"));
     }
 
     fn xml(html: &str) -> String {

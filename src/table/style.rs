@@ -108,12 +108,27 @@ const DEEPER: [(u32, u32); 10] = [(0xbacefd, 0x0c296e), (0xb7edb1, 0x124b0c), (0
 /// How many option colours there are.
 pub const SLOTS: usize = 20;
 
+// Fixed pairs for the ten deeper slots. Accent preferences and stored slot IDs stay unchanged.
+const DARK_DEEPER: [(u32, u32); 10] = [
+    (0x1a2e72, 0xbedbff),
+    (0x0d4527, 0xb9f8cf),
+    (0x58360d, 0xfff085),
+    (0x64250d, 0xffd6a7),
+    (0x641016, 0xffc9c9),
+    (0x660d36, 0xfccee8),
+    (0x401476, 0xddd6ff),
+    (0x0d413e, 0x96f7e4),
+    (0x0d3e58, 0xb8e6fe),
+    (0x393939, 0xe5e5e5),
+];
+
 /// An option colour, (fill, text): the design system's chips (blue, lime, yellow, orange, rose, pink,
 /// purple, cyan, sky, neutral) in the order of 飞书's slots that files store.
 pub fn tag_colors(slot: u8) -> (Hsla, Hsla) {
     match slot as usize % SLOTS {
         s @ 0..9 => chip::colors(s),
         9 => chip::neutral(),
+        s if crate::theme::dark() => { let (bg, fg) = DARK_DEEPER[s - 10]; (rgb(bg).into(), rgb(fg).into()) }
         s => { let (bg, fg) = DEEPER[s - 10]; (crate::theme::c(bg), crate::theme::c(fg)) }
     }
 }
@@ -232,3 +247,24 @@ pub fn segment(id: impl Into<ElementId>, on: bool, label: impl Into<SharedString
 /// (`design::Swatch`).
 pub fn swatch(id: impl Into<ElementId>, fill: Hsla, size: f32, picked: bool) -> crate::design::Swatch { crate::design::Swatch::new(id, fill).sized(size).selected(picked) }
 
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::{Hsla, tag_colors};
+    #[test]
+    fn round_deep_tags_read_in_the_dark() {
+        fn lightness(c: Hsla) -> f32 {
+            let c = c.to_rgb();
+            let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+        }
+        crate::theme::with_dark(true, || {
+            for slot in 10..20 {
+                let (bg, fg) = tag_colors(slot);
+                let (a, b) = (lightness(bg), lightness(fg));
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(ratio >= 4.5, "slot {slot}: {ratio}");
+            }
+        });
+    }
+}

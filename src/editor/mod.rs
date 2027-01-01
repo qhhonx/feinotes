@@ -45,6 +45,7 @@ mod subpages;
 pub(crate) mod touch_native;
 pub mod vim;
 pub mod table;
+mod table_rows;
 mod table_actions;
 mod table_mobile;
 mod format_mobile;

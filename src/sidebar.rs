@@ -1778,7 +1778,11 @@ impl Workspace {
         } else {
             (m.pos, m.corner)
         };
-        let mut out = vec![deferred(anchored().anchor(corner).position(origin).snap_to_window_with_margin(px(8.)).child(menu.fit(crate::design::room(origin, corner))))
+        // An anchored row menu can slide up to fit the window. Limiting it to
+        // the space below a click near the bottom can leave just two rows.
+        let room = if crate::FEI_MAC || crate::WEB_LIBRARY { (vh - 16.).max(crate::design::menu::row_height()) }
+            else { crate::design::room(origin, corner) };
+        let mut out = vec![deferred(anchored().anchor(corner).position(origin).snap_to_window_with_margin(px(8.)).child(menu.fit(room)))
             .with_priority(2).into_any_element()];
         out.extend(self.row_download_submenu(document_export && m.sub, window, cx, move |w, format, window, cx| {
             let id = doc.clone();
