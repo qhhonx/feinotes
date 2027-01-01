@@ -434,7 +434,7 @@ impl Writer<'_> {
                 }
                 None => String::new(),
             },
-            BlockKind::Table(t) => table(t, self.opts.file, &mut |k| self.object_link(k)),
+            BlockKind::Table(t) => table(t, self),
             BlockKind::Grid | BlockKind::Column { .. } => self.blocks(&b.children),
             // An add-on block: Markdown has nothing for it.
             BlockKind::Countdown(_) => String::new(),
@@ -1650,17 +1650,28 @@ fn match_pieces(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
     out
 }
 
-fn table(t: &Table, file: bool, files: &mut impl FnMut(&InlineKind) -> Option<String>) -> String {
+fn table(t: &Table, writer: &mut Writer<'_>) -> String {
+    let file = writer.opts.file;
     let cols = t.rows.iter().map(|r| r.len()).max().unwrap_or(0).max(1);
     let mut cell = |c: &TableCell| {
-        // Its paragraphs are lines of one (`<br>` between), as read back: written as one, escaped alike.
-        let mut text = RichText::default();
-        for b in c.blocks.iter().filter(|b| !inline(&b.text, files).is_empty()) {
-            if !text.is_empty() { text.push("\n", Marks::default()) }
-            text.append(&b.text);
-        }
-        // A reader drops the spaces around a cell's words: a file holds them (`&#32;`).
-        let s = inline(&text, files).replace('|', "\\|");
+        // Block attachments have no text. Use the same writer as outside the
+        // table so the export includes their files and counts missing assets.
+        let s = if c.blocks.iter().any(|b| matches!(b.kind, BlockKind::Image { .. } | BlockKind::File(_))) {
+            c.blocks.iter().map(|b| match b.kind {
+                BlockKind::Image { .. } | BlockKind::File(_) => {
+                    let line = writer.block(b, 1);
+                    if line.starts_with("<img ") { line.replace('`', "&#96;") } else { line }
+                },
+                _ => inline(&b.text, &mut |k| writer.object_link(k)),
+            }).collect::<Vec<_>>().join("<br>")
+        } else {
+            let mut text = RichText::default();
+            for b in c.blocks.iter().filter(|b| !inline(&b.text, &mut |k| writer.object_link(k)).is_empty()) {
+                if !text.is_empty() { text.push("\n", Marks::default()) }
+                text.append(&b.text);
+            }
+            inline(&text, &mut |k| writer.object_link(k))
+        }.replace('|', "\\|");
         if file { hold_end(hold_lead(s, true)) } else { s }
     };
     let mut row = |r: &Vec<TableCell>| {
@@ -1671,7 +1682,8 @@ fn table(t: &Table, file: bool, files: &mut impl FnMut(&InlineKind) -> Option<St
     // A column's alignment is its cells' most common one (ties go to the
     // header's), so a row added since keeps the column as it was.
     let sep = |c: usize| {
-        let of = |r: &Vec<TableCell>| r.get(c).and_then(|x| x.blocks.first()).map(|b| b.align);
+        // An image has its own alignment, independent of the column's text.
+        let of = |r: &Vec<TableCell>| r.get(c).and_then(|x| x.blocks.iter().find(|b| !matches!(b.kind, BlockKind::Image { .. }))).map(|b| b.align);
         let n = |a| t.rows.iter().filter(|r| of(r) == Some(a)).count();
         let head = t.rows.first().and_then(of).unwrap_or_default();
         let a = [Align::Left, Align::Center, Align::Right].into_iter().fold(head, |best, a| if n(a) > n(best) { a } else { best });
@@ -2176,6 +2188,45 @@ mod tests {
         assert_eq!(seen.len(), Loss::Unknown as usize, "{seen:?}");
         let doc = crate::docxml::parse(&fixture).unwrap();
         assert!(losses(&doc).contains(&Loss::IconCover));
+    }
+
+    #[test]
+    fn table_image_alignment_does_not_rewrite_column_alignment() {
+        let src = "| ![](map.png) |\n| ---: |\n| right |";
+        let write = |s| write_file(&parse_file(s, "copy", None), "", None);
+        let once = write(src);
+        assert!(once.contains("| ---: |"));
+        assert_eq!(write(&once), once);
+    }
+
+    #[test]
+    fn table_block_attachments_are_copied_on_export() {
+        let root = crate::vfs::temp_dir().join(format!("quiet-table-assets-{}", uuid::Uuid::new_v4()));
+        crate::vfs::create_dir_all(root.join(".assets")).unwrap();
+        crate::vfs::write(root.join(".assets/map.png"), b"map").unwrap();
+        crate::vfs::write(root.join(".assets/spec.pdf"), b"spec").unwrap();
+        let mut table = Table { col_widths: vec![], header_rows: 0, header_col: false, caption: None, rows: vec![vec![TableCell::empty()]], axes: Default::default() };
+        table.rows[0][0].blocks = vec![
+            Block::new(BlockKind::Image { src_kind: "path".into(), src: ".assets/map.png".into(), width: None, height: None, caption: None, crop: None }, RichText::default()),
+            Block::new(BlockKind::File(FileBlock { src_kind: "path".into(), src: ".assets/spec.pdf".into(), name: "Spec".into(), view: FileView::Card, preview: Default::default() }), RichText::default()),
+        ];
+        let doc = Document { blocks: vec![Block::new(BlockKind::Table(table), RichText::default())], ..Default::default() };
+        let out = export(&doc, &Options { assets: Some("out.assets"), library_dir: Some(&root), ..Default::default() });
+        assert_eq!((out.files.len(), out.missing), (2, 0));
+        assert!(out.text.contains("](out.assets/map.png)<br>[Spec](out.assets/spec.pdf)"), "{}", out.text);
+        let loaded = parse_file(&out.text, "new", Some(&root));
+        let BlockKind::Table(t) = &loaded.blocks[0].kind else { panic!() };
+        let blocks = &t.rows[0][0].blocks;
+        assert!(matches!(&blocks[0].kind, BlockKind::Image { src, .. } if Path::new(src) == root.join("out.assets/map.png")));
+        assert!(blocks[1].text.spans().any(|(_, m)| m.link.as_deref() == Some("out.assets/spec.pdf")));
+        let resolve = |src: &str| Some(root.join(src));
+        let archive = archive::pack(&doc, "copy", Options { archive_asset: Some(&resolve), ..Default::default() },
+            |p| Ok(crate::vfs::read(p)?)).unwrap();
+        let zipped = crate::siyuan::zip::files(&archive.bytes).unwrap();
+        for (path, bytes) in [("map.png", &b"map"[..]), ("spec.pdf", &b"spec"[..])] {
+            assert!(zipped.iter().any(|(p, content)| p.ends_with(path) && content.as_slice() == bytes));
+        }
+        crate::vfs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3281,11 +3332,13 @@ mod tests {
     fn exports_tables() {
         let cell = |s: &str| TableCell { blocks: vec![Block::text(s)], ..TableCell::empty() };
         let t = Table { col_widths: vec![], header_rows: 1, header_col: false, caption: None, rows: vec![vec![cell("a"), cell("b|c")], vec![cell("1")]], ..Default::default() };
-        assert_eq!(table(&t, false, &mut |_| None), "| a | b\\|c |\n| --- | --- |\n| 1 |  |");
+        let opts = Options::default();
+        let mut writer = Writer { opts: &opts, files: vec![], generated: vec![], missing: 0, nest: None };
+        assert_eq!(table(&t, &mut writer), "| a | b\\|c |\n| --- | --- |\n| 1 |  |");
         // 表注写在表格上一行,与表格隔一个空行;公式仍是 $…$ 源码。
         let mut captioned = t.clone();
         captioned.caption = Some("材料 $x^2$".into());
-        assert_eq!(table(&captioned, false, &mut |_| None), "材料 $x^2$\n\n| a | b\\|c |\n| --- | --- |\n| 1 |  |");
+        assert_eq!(table(&captioned, &mut writer), "材料 $x^2$\n\n| a | b\\|c |\n| --- | --- |\n| 1 |  |");
         // Column alignment reads back from the delimiter row.
         let src = "| a | b | c |\n| :--- | :---: | ---: |\n| 1 | 2 | 3 |";
         let doc = parse_file(src, "t", None);

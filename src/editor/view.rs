@@ -3235,7 +3235,7 @@ impl Editor {
         } else if let Some(b) = html.filter(|b| !b.is_empty() && !restates(b) && !(!images.is_empty() && b.iter().all(|b| matches!(b.kind, BlockKind::Image { .. })))) {
             let remote = super::image::pasted_remote(&b);
             self.core.paste_blocks(b);
-            self.adopt_pasted(remote, cx);
+            if self.core.notice != Some(Core::MERGED_PASTE_NOTICE) { self.adopt_pasted(remote, cx); }
         } else if rich_target && !images.is_empty() {
             let mut blocks = Vec::new();
             for img in &images {
@@ -3278,6 +3278,10 @@ impl Editor {
             }
         }
         if let Some(msg) = self.core.notice.take() {
+            if msg == Core::MERGED_PASTE_NOTICE {
+                self.toast(crate::settings::tr(Core::MERGED_PASTE_NOTICE, "Unmerge the destination cells before pasting."), cx);
+                return;
+            }
             self.toast(msg, cx);
         }
         self.slash = None;

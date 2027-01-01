@@ -251,7 +251,7 @@ fn resume(cx: &mut App) {
 fn apply(e: Ev, cx: &mut App) {
     if let Ev::Flush(ack) = e {
         for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
-            let _ = h.update(cx, |w, _, cx| if !w.store.file_task_busy() && !w.tree_writes_pending() { w.flush(cx); });
+            let _ = h.update(cx, |w, _, cx| if !w.store.file_task_busy() && !w.tree_writes_pending() { w.flush_in_use(cx); });
         }
         let _ = ack.send(());
         return

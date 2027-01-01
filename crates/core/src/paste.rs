@@ -1285,18 +1285,12 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             }
             continue;
         }
-        if let Some((t, n)) = pipe_table(&lines[i..]) {
+        if let Some((t, n)) = pipe_table(&lines[i..], off.file) {
             out.push(t);
             i += n;
             continue;
         }
-        if off.file && let Some((alt, src, width)) = image_line(body).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w) }).or_else(|| html_image_line(body)) {
-            let caption = ((off.alt || off.image_caption) && !alt.is_empty()).then_some(alt);
-            let mut b = Block::new(
-                BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption, crop: None },
-                RichText::default(),
-            );
-            b.align = crate::model::Align::Center;
+        if off.file && let Some(b) = standalone_image(body, off.alt || off.image_caption) {
             out.push(b);
             i += 1;
             continue;
@@ -1421,7 +1415,47 @@ fn table_cells(line: &str) -> Vec<String> {
 }
 
 /// GFM pipe table at the start of `lines`: (table, lines used).
-fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
+fn standalone_image(body: &str, caption_alt: bool) -> Option<Block> {
+    let (alt, src, width) = image_line(body).map(|(a, s)| {
+        let (a, w) = alt_width(a);
+        (md_inline(a).text, s.to_string(), w)
+    }).or_else(|| html_image_line(body))?;
+    let caption = (caption_alt && !alt.is_empty()).then_some(alt);
+    let mut b = Block::new(BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption, crop: None }, RichText::default());
+    b.align = Align::Center;
+    Some(b)
+}
+
+// Only split a cell into blocks for standalone images. Escaped breaks and code are literal.
+fn cell_blocks(raw: &str) -> Vec<Block> {
+    // Its lines: split at the `<br>`s md_inline reads as line breaks (not escaped, not in code).
+    let mut lines = vec![];
+    let (mut start, mut i) = (0, 0);
+    while let Some(c) = raw[i..].chars().next() {
+        let rest = &raw[i..];
+        if c == '\\' && rest[1..].chars().next().is_some_and(|n| n.is_ascii_punctuation()) { i += 2; continue; }
+        if c == '`' {
+            let n = rest.bytes().take_while(|&b| b == b'`').count();
+            i += find_run(&rest[n..], &rest[..n], b'`').map_or(n, |end| 2 * n + end);
+            continue;
+        }
+        if let Some(t) = ["<br>", "<br/>", "<br />"].into_iter().find(|t| rest.get(..t.len()).is_some_and(|r| r.eq_ignore_ascii_case(t))) {
+            lines.push(&raw[start..i]);
+            i += t.len();
+            start = i;
+            continue;
+        }
+        i += c.len_utf8();
+    }
+    lines.push(&raw[start..]);
+    if !lines.iter().any(|line| standalone_image(line, true).is_some()) {
+        return vec![Block::new(BlockKind::Text, md_inline(raw))];
+    }
+    lines.into_iter().map(|line| standalone_image(line, true)
+        .unwrap_or_else(|| Block::new(BlockKind::Text, md_inline(line)))).collect()
+}
+
+fn pipe_table(lines: &[&str], file: bool) -> Option<(Block, usize)> {
     let head = lines.first()?;
     let sep = lines.get(1)?;
     if !head.contains(['|', '\u{ff5c}']) {
@@ -1462,9 +1496,14 @@ fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
         .map(|r| {
             (0..ncols)
                 .map(|c| {
-                    let mut b = Block::new(BlockKind::Text, md_inline(r.get(c).map_or("", String::as_str)));
-                    b.align = aligns[c];
-                    TableCell { blocks: vec![b], ..TableCell::empty() }
+                    let raw = r.get(c).map_or("", String::as_str);
+                    // Only file imports resolve attachment sources. Plain clipboard
+                    // Markdown must not start loading an image from a pasted path.
+                    let mut blocks = if file { cell_blocks(raw) } else { vec![Block::new(BlockKind::Text, md_inline(raw))] };
+                    for b in &mut blocks {
+                        if !matches!(b.kind, BlockKind::Image { .. }) { b.align = aligns[c]; }
+                    }
+                    TableCell { blocks, ..TableCell::empty() }
                 })
                 .collect()
         })

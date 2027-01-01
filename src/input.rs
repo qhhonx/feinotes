@@ -284,6 +284,13 @@ impl TextField {
     /// picked (#563).
     pub fn query(&self) -> std::borrow::Cow<'_, str> { without_marked(&self.text, self.marked8()) }
 
+    /// A first, still unconfirmed IME syllable typed over a value must not erase it.
+    pub(crate) fn cell_value(&self) -> Option<String> {
+        let text = self.query();
+        if text.is_empty() && self.marked8().is_some_and(|r| !r.is_empty()) { return None; }
+        Some(text.into_owned())
+    }
+
     pub fn is_focused(&self, window: &Window) -> bool {
         self.focus.is_focused(window)
     }

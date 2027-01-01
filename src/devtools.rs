@@ -673,6 +673,46 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         ws.open(&blank, window, cx);
                         ws.open(&guard, window, cx);
                         eprintln!("QA_GUARD {blank} {guard}");
+                    } else if cmd == "qa-note-database-create" {
+                        let base = crate::table::document::reading_list().unwrap();
+                        let id = ws.store.create_table_in("IME test", &base, None).unwrap();
+                        ws.entries.set(ws.store.list());
+                        ws.open(&id, window, cx);
+                    } else if cmd == "qa-note-database-ime" {
+                        use gpui::EntityInputHandler;
+                        let ed = ws.editor.clone().unwrap();
+                        let view = ed.read(cx).qa_database_view();
+                        let cell = view.update(cx, |v, cx| {
+                            let t = v.state.read(cx).doc.base.table(v.table).unwrap();
+                            let cell = (t.records[0].id, t.primary().unwrap().id);
+                            v.sel = Some(crate::table::Sel { anchor: cell, head: cell });
+                            // Two composition events before the field gets its first frame.
+                            v.replace_and_mark_text_in_range(None, "z", Some(1..1), window, cx);
+                            v.replace_and_mark_text_in_range(None, "zhong", Some(5..5), window, cx);
+                            assert_eq!(v.marked_text_range(window, cx), Some(0..5));
+                            cell
+                        });
+                        assert!(ws.flush_in_use(cx));
+                        assert!(ed.read(cx).editing_table_value(cx));
+                        view.update(cx, |v, cx| {
+                            assert_eq!(v.editing, Some(cell));
+                            assert_eq!(v.input.read(cx).text, "zhong");
+                            v.replace_text_in_range(None, "中", window, cx);
+                            v.replace_and_mark_text_in_range(None, "wen", Some(3..3), window, cx);
+                        });
+                        assert!(ws.flush_in_use(cx));
+                        view.update(cx, |v, cx| {
+                            assert_eq!(v.input.read(cx).query(), "中");
+                            v.replace_text_in_range(None, "文", window, cx);
+                            v.replace_and_mark_text_in_range(None, "pin", Some(3..3), window, cx);
+                        });
+                        assert!(ws.flush(cx));
+                        assert!(!ed.read(cx).editing_table_value(cx));
+                        let doc = ws.store.load(ws.current.as_ref().unwrap()).unwrap();
+                        let base = crate::table::document::decode(&doc).unwrap();
+                        let row = base.tables.iter().find_map(|t| t.record(cell.0)).unwrap();
+                        assert_eq!(row.get(cell.1), &crate::table::Value::Text("中文".into()));
+                        eprintln!("QA_DATABASE_IME_OK");
                     } else if cmd == "qa-note-database-mode" {
                         let e = ws.editor.as_ref().expect("open table").read(cx);
                         let reading = rest == "reading";

@@ -19,7 +19,7 @@ pub(crate) struct RecordUi {
     /// The input the text-like values (and the title) are typed in, made when the panel first opens.
     input: Option<Entity<TextField>>,
     /// The value being typed.
-    editing: Option<CellId>,
+    pub(super) editing: Option<CellId>,
     /// ⋯'s menu, where it hangs.
     menu: Option<Point<Pixels>>,
     /// The view's hidden fields are listed too.
@@ -87,8 +87,8 @@ fn commit(v: &mut TableView, save: bool, window: &mut Window, cx: &mut Context<T
 pub(super) fn finish_text(v: &mut TableView, save: bool, cx: &mut Context<TableView>) {
     let Some((rec, fid)) = v.record.editing.take() else { return };
     let Some(input) = v.record.input.clone() else { return };
-    if save {
-        let (text, tid) = (input.read(cx).text.clone(), v.table);
+    if save && let Some(text) = input.read(cx).cell_value() {
+        let tid = v.table;
         v.edit(cx, |d| {
             let Some((new, old)) = d.base.table(tid).and_then(|t| Some((t.field(fid)?, t.record(rec)?))).map(|(f, r)| (field::parse(f, &text).normal(), r.get(fid).clone().normal())) else { return };
             if new != old { d.set_cells(tid, vec![(rec, fid, new)]); }

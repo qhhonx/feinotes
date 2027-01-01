@@ -217,8 +217,7 @@ impl TableView {
 
     pub(crate) fn commit_edit(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(cell) = self.editing.take() else { return };
-        if save {
-            let text = self.input.read(cx).text.clone();
+        if save && let Some(text) = self.input.read(cx).cell_value() {
             let tid = self.table;
             self.edit(cx, |d| {
                 let Some(f) = d.base.table(tid).and_then(|t| t.field(cell.1)) else { return };

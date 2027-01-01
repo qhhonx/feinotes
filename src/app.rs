@@ -1009,7 +1009,9 @@ impl Workspace {
                     this.cancel_card_drag(cx);
                     this.end_folder_drag(true, window, cx);
                     this.cancel_shortcut_recording(cx);
-                    if !this.tree_writes_pending() { this.flush(cx); }
+                    if !this.tree_writes_pending() {
+                        if cfg!(target_os = "ios") { this.flush(cx); } else { this.flush_in_use(cx); }
+                    }
                 }
             }),
             cx.subscribe_in(&search, window, |this, _, ev: &TextFieldEvent, window, cx| {
@@ -2835,7 +2837,7 @@ impl Workspace {
                 cx.background_executor().timer(Duration::from_millis(50)).await;
             }
             Self::tree_writes_landed(&this, cx).await;
-            let _ = this.update(cx, |w, cx| w.flush(cx));
+            let _ = this.update(cx, |w, cx| w.flush_in_use(cx));
         }));
         cx.notify();
     }
@@ -2886,7 +2888,7 @@ impl Workspace {
         if self.preview.is_some() || self.store.file_task_busy() || self.tree_writes_pending() || matches!(self.confirm, Some(Confirm::SaveFailed)) { return false }
         let Some(id) = self.current.clone() else { return true };
         if self.store.file_path(&id).is_none() { return true }
-        if self.editor.as_ref().is_some_and(|e| e.read(cx).marked.is_some()) { return false }
+        if self.editor.as_ref().is_some_and(|e| e.read(cx).marked.is_some() || e.read(cx).editing_table_value(cx)) { return false }
         if !self.unsaved { self.follow_moved_links(cx); }
         if self.store.kind(&id) == crate::store::DocKind::Table { return true }
         if self.unsaved {
@@ -2969,12 +2971,20 @@ impl Workspace {
     /// that failed: the changes stay pending (a later save retries them) and
     /// the top bar shows the error.
     pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
+        self.flush_document(true, cx)
+    }
+
+    pub(crate) fn flush_in_use(&mut self, cx: &mut Context<Self>) -> bool {
+        self.flush_document(false, cx)
+    }
+
+    fn flush_document(&mut self, finish_tables: bool, cx: &mut Context<Self>) -> bool {
         #[cfg(any(target_os = "ios",all(target_os = "macos", feature = "cloudkit-sync")))]
         crate::ipad_notifications::publish(self,cx);
         self.save_task = None;
         // 数据表 write their own files; a cell still being edited goes in first (leaving the page drops its view)
         if let Some(ed) = self.editor.clone() {
-            match ed.update(cx, |e, cx| e.commit_tables(cx)) {
+            match ed.update(cx, |e, cx| e.save_tables(finish_tables, cx)) {
                 Ok(changed) => self.unsaved |= changed,
                 Err(error) => { self.status = SaveStatus::Failed(error.to_string()); self.unsaved = true; cx.notify(); return false; }
             }
@@ -3806,7 +3816,7 @@ pub(crate) fn cloud_open_positions(root: &std::path::Path, cx: &mut App) -> Opti
         let selection = window.update(cx, |ws, _, cx| {
             if ws.store.root() != root { return Some(None); }
             let editor = ws.editor.as_ref().map(|ed| ed.read(cx));
-            if ws.unsaved || editor.is_some_and(Editor::composing) { return None; }
+            if ws.unsaved || editor.is_some_and(|e| e.composing() || e.editing_table_value(cx)) { return None; }
             Some(ws.current.clone().zip(editor.map(|ed| ed.core.sel)))
         }).ok()??;
         if let Some((id, selection)) = selection {

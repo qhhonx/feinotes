@@ -74,6 +74,8 @@ pub(super) fn text_blocks(blocks: &[Block], out: &mut Vec<BlockId>) {
 }
 
 impl Core {
+    pub const MERGED_PASTE_NOTICE: &'static str = "请先拆分目标区域的合并单元格再粘贴";
+
     pub fn table(&self, id: BlockId) -> Option<&Table> {
         match &self.block(id)?.kind {
             BlockKind::Table(t) => Some(t),
@@ -200,6 +202,13 @@ impl Core {
         let (h, w) = (src.rows.len(), src.ncols());
         if h == 0 || w == 0 {
             return false;
+        }
+        // Check every destination before changing the table. A matching merge
+        // has no source cell at its covered positions.
+        let Some(target) = self.table(table) else { return false };
+        if src.cells().any(|(r, c, _)| target.rows.get(r0 + r).and_then(|row| row.get(c0 + c)).is_some_and(TableCell::is_covered)) {
+            self.notice = Some(Self::MERGED_PASTE_NOTICE);
+            return true;
         }
         let mut src = src.clone();
         for cell in src.rows.iter_mut().flatten() { self.pasted_comments(&mut cell.blocks); }
@@ -428,6 +437,30 @@ mod tests {
         let id = b.id;
         let core = Core::new(Document { title: RichText::plain("t"), blocks: vec![b, Block::text("after")], ..Default::default() });
         (core, id)
+    }
+
+    #[test]
+    fn matrix_paste_rejects_a_covered_destination_before_writing_or_growing() {
+        let (mut c, id) = core_with(2, 3);
+        let initial = c.doc.clone();
+        c.select_cells(CellSel { table: id, anchor: (1, 1), head: (1, 2), kind: CellSelKind::Range });
+        c.table_merge();
+        c.select_cells(CellSel { table: id, anchor: (1, 2), head: (0, 0), kind: CellSelKind::Range });
+        let before = c.cell_sel;
+        let merged = c.doc.clone();
+        let source = core_with(3, 4).0;
+        c.paste_blocks(source.doc.blocks[..1].to_vec());
+        assert_eq!(c.notice.take(), Some(Core::MERGED_PASTE_NOTICE));
+        assert_eq!(c.cell_sel, before);
+        assert_eq!(c.doc, merged);
+        assert!(c.undo());
+        assert_eq!(c.doc, initial);
+        assert!(c.redo());
+        c.select_cells(CellSel { table: id, anchor: (0, 0), head: (1, 2), kind: CellSelKind::Range });
+        let copy = c.selected_cells_content();
+        c.paste_blocks(copy);
+        assert!(c.notice.is_none());
+        assert_eq!(crate::docxml::serialize(&c.doc), crate::docxml::serialize(&merged));
     }
 
     fn text(c: &Core, id: BlockId, r: usize, col: usize) -> String {

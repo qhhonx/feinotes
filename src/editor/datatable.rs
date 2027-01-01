@@ -98,6 +98,11 @@ impl Editor {
         Some(serde_json::json!({"tableControls":controls,"selectedValue":value}))
     }
 
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync", feature = "devtools"))]
+    pub(crate) fn qa_database_view(&self) -> Entity<TableView> {
+        self.datatables.database.as_ref().expect("render the database first").0.clone()
+    }
+
     pub(crate) fn database_writable(&self) -> bool {
         self.personal_database && !self.database_locked && !self.database_reading && !self.preview
     }
@@ -354,9 +359,19 @@ impl Editor {
 
     pub fn table_open(&self) -> bool { self.datatables.open.is_some() }
 
-    /// Keep what the page's tables have in progress (a cell being edited): the page is being saved or left.
+    pub(crate) fn editing_table_value(&self, cx: &App) -> bool {
+        self.datatables.views.values().chain(self.datatables.database.iter())
+            .any(|(view, _)| view.read(cx).editing_value())
+    }
+
     pub fn commit_tables(&mut self, cx: &mut Context<Self>) -> anyhow::Result<bool> {
-        for (view, _) in self.datatables.views.values() { view.update(cx, |v, cx| v.commit_pending(cx)); }
+        self.save_tables(true, cx)
+    }
+
+    /// Capture committed revisions on every save. Only finish the input when leaving the page.
+    pub(crate) fn save_tables(&mut self, finish: bool, cx: &mut Context<Self>) -> anyhow::Result<bool> {
+        let save = if finish { TableView::commit_pending } else { TableView::save_in_use };
+        for (view, _) in self.datatables.views.values() { view.update(cx, save); }
         let mut inline_changed = false;
         for id in self.datatables.owned.keys().copied().collect::<Vec<_>>() {
             if let Some((view, _)) = self.datatables.views.get(&id) {
@@ -365,14 +380,14 @@ impl Editor {
             }
         }
         let Some((view, _)) = &self.datatables.database else { return Ok(inline_changed) };
-        view.update(cx, |v, cx| v.commit_pending(cx));
+        view.update(cx, save);
         let state = view.read(cx).state.read(cx);
         let rev = state.doc.rev;
-        if self.datatables.database_rev == rev { return Ok(false); }
+        if self.datatables.database_rev == rev { return Ok(inline_changed); }
         let base = state.doc.base.clone();
         let changed = self.capture_database(&base, cx)?;
         self.datatables.database_rev = rev;
-        Ok(changed)
+        Ok(changed || inline_changed)
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]

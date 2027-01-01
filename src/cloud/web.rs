@@ -955,7 +955,7 @@ pub fn resolve(record: &Path, keep: Keep, cx: &mut App) -> anyhow::Result<()> {
 /// Every window saves what it holds (the pick applies to what is written).
 fn flush_windows(cx: &mut App) {
     for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
-        let _ = h.update(cx, |w, _, cx| if !w.store.file_task_busy() && !w.tree_writes_pending() { w.flush(cx); });
+        let _ = h.update(cx, |w, _, cx| if !w.store.file_task_busy() && !w.tree_writes_pending() { w.flush_in_use(cx); });
     }
 }
 

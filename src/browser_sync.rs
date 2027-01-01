@@ -966,7 +966,7 @@ pub fn start(raw: &str, writable: bool, preferences: Option<String>, invitation_
 
 fn flush() -> Result<(), JsValue> {
     with_workspace(|workspace, _, cx| {
-        if workspace.editor.as_ref().is_some_and(|ed| ed.read(cx).composing()) { Err(error("composition-pending")) }
+        if workspace.editor.as_ref().is_some_and(|ed| ed.read(cx).composing() || ed.read(cx).editing_table_value(cx)) { Err(error("composition-pending")) }
         else if workspace.flush(cx) { Ok(()) }
         else { Err(error(workspace.save_error())) }
     })?
@@ -994,7 +994,7 @@ pub fn startup_catalogue() -> Result<String, JsValue> {
 #[wasm_bindgen]
 pub fn has_pending_document_save() -> bool {
     with_workspace(|workspace, _, cx| workspace.unsaved
-        || workspace.editor.as_ref().is_some_and(|editor| editor.read(cx).composing())).unwrap_or(false)
+        || workspace.editor.as_ref().is_some_and(|editor| editor.read(cx).composing() || editor.read(cx).editing_table_value(cx))).unwrap_or(false)
 }
 
 #[wasm_bindgen]

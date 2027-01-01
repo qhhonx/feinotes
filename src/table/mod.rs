@@ -588,13 +588,20 @@ impl TableView {
     pub(crate) fn undo(&mut self, cx: &mut Context<Self>) { let before = notes::pointed(self, cx); self.edit(cx, |d| d.undo()); notes::after_history(self, before, cx); }
     pub(crate) fn redo(&mut self, cx: &mut Context<Self>) { let before = notes::pointed(self, cx); self.edit(cx, |d| d.redo()); notes::after_history(self, before, cx); }
 
+    pub(crate) fn editing_value(&self) -> bool {
+        self.editing.is_some() || self.record.editing.is_some()
+    }
+
+    pub(crate) fn save_in_use(&mut self, cx: &mut Context<Self>) {
+        notes::save(self, cx);
+    }
+
     /// Keep a cell being edited and a name being typed, without a window at hand: the page is about
-    /// to be left or saved, and the view may be dropped with no focus change to commit them.
+    /// to be left, and the view may be dropped with no focus change to commit them.
     pub fn commit_pending(&mut self, cx: &mut Context<Self>) {
         record::finish_text(self, true, cx);
         notes::save(self, cx);
-        if let Some(cell) = self.editing.take() {
-            let text = self.input.read(cx).text.clone();
+        if let Some(cell) = self.editing.take() && let Some(text) = self.input.read(cx).cell_value() {
             let tid = self.table;
             self.edit(cx, |d| {
                 let Some(f) = d.base.table(tid).and_then(|t| t.field(cell.1)) else { return };
@@ -777,6 +784,8 @@ impl TableView {
 
 impl Render for TableView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A final save may have closed the cell without a window to restore focus.
+        if self.editing.is_none() && self.input.read(cx).is_focused(window) { window.focus(&self.focus, cx); }
         self.anchors.borrow_mut().clear();
         crate::design::menu::set_viewport(window);
         let compact = crate::ui::touch_editor_controls() && self.full && window.viewport_size().width < px(650.);
