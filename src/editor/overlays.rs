@@ -35,6 +35,25 @@ fn toolbar_widths(md: bool, comment: bool) -> Vec<f32> {
     if comment { v.push(if crate::FEI_NOTES { w::BUTTON } else { w::TOGGLE }); }
     v
 }
+fn selection_bar_left(focus: Pixels, width: Pixels, pane: Bounds<Pixels>) -> Pixels {
+    let start = pane.left() + px(8.);
+    (focus - width / 2.).clamp(start, (pane.right() - px(8.) - width).max(start))
+}
+
+#[cfg(test)]
+mod pane_tests {
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn selection_toolbar_uses_the_right_pane_before_subtracting_its_origin() {
+        let x = |focus, width| super::selection_bar_left(px(focus), px(500.), Bounds::new(point(px(700.), px(40.)), size(px(width), px(600.))));
+        assert_eq!(x(1100., 700.), px(850.));
+        assert_eq!(x(710., 700.), px(708.));
+        assert_eq!(x(1400., 700.), px(892.));
+        assert_eq!(x(820., 300.), px(708.));
+    }
+}
+
 /// Callout hover bar: a toolbar with the palette button; it floats 9px
 /// above the callout, centred on it.
 const CALLOUT_BAR_W: f32 = TOOLBAR_PAD + crate::design::toolbar::w::BUTTON + TOOLBAR_PAD;
@@ -1444,13 +1463,14 @@ impl Editor {
         // above the first line box (below the last one when there is no room).
         let viewport = self.list.viewport_bounds();
         let view_top = viewport.top();
-        let pane_left = self.rel(point(viewport.left() + px(8.), px(0.))).x;
-        let pane_right = self.rel(point(viewport.right() - px(8.), px(0.))).x;
+        // The focus and the pane are in window coordinates. Convert only the final position.
+        let mut pane = viewport;
+        if !crate::FEI_MAC && !crate::WEB_LIBRARY { pane.origin = self.rel(pane.origin); }
         // Keep the bar inside the pane on both sides: a selection near the right
         // edge used to push it, and its dropdowns, past the window (#95).
         let can_comment = (!crate::FEI_NOTES || self.can_comment(cx)) && !sel.is_collapsed() && !cfg!(target_os = "ios");
         let (at_x, tw) = toolbar_layout(&toolbar_widths(self.markdown, can_comment));
-        let x = (hp.x - px(tw / 2.)).max(pane_left).min((pane_right - px(tw)).max(pane_left));
+        let x = selection_bar_left(hp.x, px(tw), pane);
         let above = sp.y - px(45.) >= view_top;
         let pos = if above { point(x, sp.y - px(45.)) } else { point(x, ep.y + elh + px(5.)) };
 

@@ -2161,6 +2161,7 @@ impl Editor {
     }
 
     fn render_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page_top = self.list.logical_scroll_top();
         self.sync_crop(window, cx);
         self.tick_image_ui(window, cx);
         self.tick_props_ui(window, cx);
@@ -2577,7 +2578,15 @@ impl Editor {
             .font_family(theme::ui_family())
             .text_color(Theme::text())
             .on_mouse_move(cx.listener(Self::on_hover_move))
-            .on_scroll(cx.listener(|ed, _: &ScrollEvent, _, _| ed.wheel_stops_glide()))
+            .on_scroll(cx.listener(move |ed, _: &ScrollEvent, _, _| {
+                ed.wheel_stops_glide();
+                // Nested scrolling must not hide the handle on a stationary page.
+                if (crate::FEI_MAC || crate::WEB_LIBRARY) && ed.hover.is_some() && ed.menu.is_none()
+                    && !ed.dragging && ed.block_drag.is_none() && ed.tables.drag.is_none()
+                    && ed.list.logical_scroll_top() != page_top {
+                    ed.hover = None;
+                }
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|ed, ev: &MouseUpEvent, window, cx| {

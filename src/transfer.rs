@@ -31,6 +31,10 @@ pub(crate) enum ImportKind { Markdown, Folder, SiYuan, DocxXml, Csv }
 #[derive(Clone, Copy)]
 pub(crate) enum ImportPick { Kind(ImportKind), Apps, Feishu }
 
+fn shared_import(pick: ImportPick) -> bool {
+    matches!(pick, ImportPick::Kind(ImportKind::Markdown | ImportKind::Folder))
+}
+
 /// The 导入 rows, in order: id, glyph, label, a second line, what it does.
 pub(crate) fn import_list() -> Vec<(&'static str, &'static str, &'static str, Option<&'static str>, ImportPick)> {
     use crate::settings::tr;
@@ -45,7 +49,16 @@ pub(crate) fn import_list() -> Vec<(&'static str, &'static str, &'static str, Op
         // a Feishu document, brought down and kept in sync (docs/design/feishu-sync.md §7)
         ("import-feishu", "ft-link", tr("从飞书链接新建…", "New from Feishu Link…"), None, ImportPick::Feishu),
     ];
-    if crate::FEI_NOTES && !cfg!(target_family = "wasm") {
+    if crate::FEI_MAC {
+        rows.retain(|row| !matches!(row.4, ImportPick::Kind(ImportKind::DocxXml)));
+        for row in &mut rows {
+            match row.4 {
+                ImportPick::Kind(ImportKind::Folder) => row.3 = None,
+                ImportPick::Kind(ImportKind::Csv) => row.2 = tr("从 CSV 新建数据表…", "New Data Table from CSV…"),
+                _ => {}
+            }
+        }
+    } else if crate::FEI_NOTES && !cfg!(target_family = "wasm") {
         rows.insert(2, ("import-siyuan", "doc-blocks", tr("导入思源笔记…", "Import from SiYuan…"), None, ImportPick::Kind(ImportKind::SiYuan)));
     }
     rows.into_iter().filter(|row| match row.4 {
@@ -369,6 +382,10 @@ fn open_paths(cx: &mut App) -> impl std::future::Future<Output = Option<Vec<Path
 /// A CSV or TSV file, imported as a 数据库 (only while they are offered).
 /// A 思源笔记 export (`.sy.zip`): a drop brings it in through `import_siyuan`, as a workspace or notebook folder.
 pub(crate) fn is_siyuan_zip(p: &Path) -> bool { p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_lowercase().ends_with(".sy.zip")) }
+
+pub(crate) fn siyuan_drop_hint() -> &'static str {
+    crate::settings::tr("思源导出包请用「从其他应用导入」中的「思源笔记」导入", "For SiYuan archives, choose Import from Another App → SiYuan")
+}
 
 pub(crate) fn is_csv_path(p: &Path) -> bool { p.extension().is_some_and(|x| x.eq_ignore_ascii_case("csv") || x.eq_ignore_ascii_case("tsv")) }
 
@@ -767,10 +784,11 @@ impl Workspace {
     /// `import_paths` of files and folders, then `then` with what came in at `parent`.
     /// A lone folder is 导入文件夹's (its own messages); with files beside it, all in one import (`import_all`).
     pub(crate) fn import_paths_then(&mut self, paths: &[PathBuf], parent: Option<String>, open: bool, then: Option<AfterImports>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.writable_import_target(parent.as_deref(), cx) { return; }
         if !crate::FEI_NOTES && let [path] = paths && fdl_core::siyuan::recognizes(path) {
             return self.import_siyuan(path, parent, window, cx);
         }
-        let paths: Vec<_> = paths.iter().filter(|path| !is_siyuan_zip(path)).cloned().collect();
+        let paths: Vec<_> = paths.iter().filter(|path| !is_siyuan_zip(path) || (crate::FEI_MAC && path.fs_is_dir())).cloned().collect();
         let paths = paths.as_slice();
         if paths.is_empty() { return; }
         if let [dir] = paths && dir.fs_is_dir() {
@@ -830,6 +848,10 @@ impl Workspace {
 
     /// 导入 (a folder's "+", the app menu): what it imports goes
     /// into the folder shown, or the top of 我的文档.
+    fn writable_import_target(&self, parent: Option<&str>, cx: &App) -> bool {
+        !crate::FEI_MAC || !self.is_shared() || self.can_create_in_shared_folder(parent, cx)
+    }
+
     pub(crate) fn can_import_into(&self, parent: Option<&str>) -> bool {
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]
         { crate::browser_sync::personal_writable() && parent.is_none_or(|id| !crate::web_shared_route(id) && self.store.can_manage(id)) }
@@ -854,6 +876,9 @@ impl Workspace {
         }
         #[cfg(not(all(target_family = "wasm", feature = "web-sync")))]
         {
+            if !self.writable_import_target(parent.as_deref(), cx) { return; }
+            #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+            let scope = crate::cloud_sync::shared::scope(&self.store, cx).cloned();
             let picked = crate::devtools::take_pick();
             let (folders, file_extensions): (bool, &[&str]) = match kind {
                 ImportKind::Markdown => (false, &["md", "markdown", "mdown"]),
@@ -876,7 +901,11 @@ impl Workspace {
                     None => picked,
                 };
                 let Some(paths) = paths.filter(|p| !p.is_empty()) else { return };
-                let _ = this.update_in(cx, |w, window, cx| match kind {
+                let _ = this.update_in(cx, |w, window, cx| {
+                    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+                    if crate::cloud_sync::shared::scope(&w.store, cx) != scope.as_ref() { return; }
+                    if !w.writable_import_target(parent.as_deref(), cx) { return; }
+                    match kind {
                     ImportKind::Folder if ask && !w.store.is_session() && paths[0].join(".obsidian").fs_is_dir() => {
                         let name = paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         w.open_import_apps(parent.clone(), window, cx);
@@ -885,6 +914,7 @@ impl Workspace {
                     ImportKind::Folder => w.import_folder(&paths[0], parent.clone(), true, window, cx),
                     ImportKind::SiYuan => w.import_siyuan(&paths[0], parent.clone(), window, cx),
                     _ => w.import_paths(&paths, parent.clone(), true, window, cx),
+                    }
                 });
             })
             .detach();
@@ -946,6 +976,7 @@ impl Workspace {
 
     /// The vault asked about: used where it is (打开, recommended: Obsidian goes on using it), or copied in (导入).
     fn choose_vault(&mut self, in_place: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::FEI_MAC && in_place { return; }
         let Some(apps) = self.import_apps.take() else { return };
         match (apps.choose, in_place) {
             (Some(Choice::Pick), true) => self.open_folder_dialog(window, cx),
@@ -960,13 +991,15 @@ impl Workspace {
     /// What 原位打开 and 导入一份副本 do, as two rows under the vault they are about.
     fn vault_rows(&self, place: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use crate::design::MenuItem;
+        let copy = MenuItem::new("vault-copy").icon("copy").label(crate::settings::tr("导入一份副本", "Import a copy"))
+            .description(crate::localized_format!("复制到「{}」", "Copies into “{}”", place))
+            .ml(px(24.)).on_click(cx.listener(|w, _, window, cx| w.choose_vault(false, window, cx))).into_any_element();
+        if crate::FEI_MAC { return vec![copy]; }
         vec![
             MenuItem::new("vault-in-place").icon("folder").label(crate::settings::tr("原位打开（推荐）", "Open where it is (recommended)"))
                 .description(crate::settings::tr("和 Obsidian 共用同一份文件", "Shared with Obsidian"))
                 .ml(px(24.)).on_click(cx.listener(|w, _, window, cx| w.choose_vault(true, window, cx))).into_any_element(),
-            MenuItem::new("vault-copy").icon("copy").label(crate::settings::tr("导入一份副本", "Import a copy"))
-                .description(crate::localized_format!("复制到「{}」", "Copies into “{}”", place))
-                .ml(px(24.)).on_click(cx.listener(|w, _, window, cx| w.choose_vault(false, window, cx))).into_any_element(),
+            copy,
         ]
     }
 
@@ -1035,7 +1068,9 @@ impl Workspace {
     /// The 导入 rows, bringing things into `parent` (None: the top-level folder in front): the 导入 submenu
     /// of every 新建 menu.
     pub(crate) fn import_items(&self, parent: Option<String>, cx: &mut Context<Self>) -> Vec<crate::design::MenuItem> {
-        import_list().into_iter().map(|(id, glyph, label, desc, pick)| {
+        if !self.writable_import_target(parent.as_deref(), cx) { return Vec::new(); }
+        import_list().into_iter().filter(|row| !crate::FEI_MAC || !self.is_shared() || shared_import(row.4))
+            .map(|(id, glyph, label, desc, pick)| {
             let parent = parent.clone();
             let row = crate::design::MenuItem::new(id).icon(glyph).label(label);
             match desc { Some(d) => row.description(d), None => row }.on_click(cx.listener(move |w, _, window, cx| w.run_import(pick, parent.clone(), window, cx)))
@@ -1097,6 +1132,7 @@ impl Workspace {
         self.create_menu = None;
         self.import_menu = None;
         if !self.can_import_into(parent.as_deref()) { return; }
+        if crate::FEI_MAC && self.is_shared() && !shared_import(pick) { return; }
         match pick { ImportPick::Kind(kind) => self.open_import_kind(kind, parent, window, cx), ImportPick::Apps => self.open_import_apps(parent, window, cx), ImportPick::Feishu if !crate::FEI_NOTES => self.open_feishu_link(parent, window, cx), ImportPick::Feishu => {} }
     }
 
@@ -1121,6 +1157,7 @@ impl Workspace {
     /// iCloud folder, called Documents, comes in under the app's name.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn import_folder_as(&mut self, dir: &Path, name: Option<String>, parent: Option<String>, open: bool, then: Option<AfterImport>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.writable_import_target(parent.as_deref(), cx) { return; }
         if self.store.file_task_busy() || self.file_history.busy { return; }
         if self.tree_writes_pending() {
             let (later, named, into) = (dir.to_path_buf(), name.clone(), parent.clone());
@@ -1413,6 +1450,15 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{BlockKind, markdown_document, percent_decode};
+
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    #[test]
+    fn mac_import_choices_match_the_destination() {
+        let rows = super::import_list();
+        assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), ["import-md", "import-folder", "import-apps", "import-csv"]);
+        assert!(rows.iter().all(|r| r.3.is_none()));
+        assert_eq!(rows.iter().filter(|r| super::shared_import(r.4)).map(|r| r.0).collect::<Vec<_>>(), ["import-md", "import-folder"]);
+    }
 
     #[test]
     fn a_page_stays_editable_when_its_only_image_is_missing() {

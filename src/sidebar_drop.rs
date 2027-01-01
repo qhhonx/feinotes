@@ -43,7 +43,13 @@ impl Workspace {
         if self.is_shared() {
             self.personal_action(window, cx, move |w, window, cx| { w.sidebar_drop = Some(target); w.sidebar_files_dropped(paths, window, cx); }); return;
         }
-        let (dirs, files): (Vec<_>, Vec<_>) = paths.into_iter().filter(|p| importable(p)).partition(|p| p.is_dir());
+        let (archives, paths): (Vec<_>, Vec<_>) = paths.into_iter().filter(|p| importable(p))
+            .partition(|p| crate::FEI_MAC && crate::transfer::is_siyuan_zip(p) && !p.is_dir());
+        if !archives.is_empty() {
+            self.show_toast_kind(crate::ui::ToastKind::Info, crate::transfer::siyuan_drop_hint(), cx);
+            if paths.is_empty() { return; }
+        }
+        let (dirs, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.is_dir());
         if dirs.is_empty() && files.is_empty() {
             self.show_toast_kind(crate::ui::ToastKind::Error, tr("支持导入 Markdown、DocxXML 文件和文件夹", "Markdown and DocxXML files and folders can be imported"), cx);
             cx.notify();

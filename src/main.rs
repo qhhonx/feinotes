@@ -231,6 +231,7 @@ pub(crate) const WEB_SHARED_PREFIX: &str = "web-shared:";
 pub(crate) fn web_shared_route(id: &str) -> bool { WEB_LIBRARY && id.starts_with(WEB_SHARED_PREFIX) }
 pub(crate) const DATATABLE: bool = cfg!(feature = "datatable") && !FEI_NOTES;
 
+pub(crate) const FEI_MAC: bool = cfg!(all(target_os = "macos", feature = "cloudkit-sync"));
 pub(crate) const FEI_NOTES: bool = WEB_LIBRARY || cfg!(any(target_os = "ios", all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync")));
 
 pub(crate) fn app_name() -> &'static str {

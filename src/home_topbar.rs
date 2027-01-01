@@ -46,7 +46,7 @@ impl Workspace {
             .on_click(cx.listener(|w, _, _, cx| w.begin_topbar_batch(cx)));
         let display = crate::ui::header_icon("home-view", if mobile { "ellipsis" } else { "sort-down" })
             .when(mobile, |d| d.size(px(crate::ui::compact_navigation_action_size()))).relative().selected(view_open).child(self.home.track("home-view"))
-            .when(!mobile && !compact, |d| d.w_auto().px(px(8.)).gap(px(6.)).text_size(px(13. + crate::theme::navigation_offset())).child(crate::settings::label(self.home.order().label())))
+            .when(!mobile && !compact, |d| d.w_auto().px(px(8.)).gap(px(6.)).text_size(px(13. + crate::theme::navigation_offset())).child(crate::settings::label(self.active_library_order(cx).label())))
             .when(!view_open, |d| d.tip(if mobile { tr("更多", "More") } else { tr("排序", "Sort by") }, None))
             .when(mobile, |d| d.on_click(cx.listener(move |w, _, _, cx| {
                 w.home.sort_menu = !view_open;
@@ -175,8 +175,8 @@ impl Workspace {
     }
 
     fn library_sort_rows(&self, mut menu: Popover, cx: &mut Context<Self>) -> Popover {
-        let selected_order = self.home.order();
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
+        let selected_order = self.active_library_order(cx);
+        #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
         let selected_order = if self.home.shared() { self.shared_order(&self.shared_collection_entries(cx)) } else { selected_order };
         for (index, order) in [HomeSort::Manual, HomeSort::Visited, HomeSort::Modified, HomeSort::Created, HomeSort::Title, HomeSort::Kind].into_iter().enumerate() {
             if self.home.tab == HomeTab::Starred && order == HomeSort::Manual { continue; }
@@ -207,7 +207,7 @@ impl Workspace {
                 .label(crate::settings::tr("文件夹优先", "Folders first"))
                 .checked(self.home.current_folders_first() && !manual)
                 .disabled(manual)
-                .on_click(cx.listener(|w, _, _, cx| { if w.home.order() == HomeSort::Manual { return; } w.home.toggle_current_folders_first(); w.save_home(); w.home.sort_menu = false; cx.notify(); })),
+                .on_click(cx.listener(|w, _, _, cx| { if w.active_library_order(cx) == HomeSort::Manual { return; } w.home.toggle_current_folders_first(); w.save_home(); w.home.sort_menu = false; cx.notify(); })),
         );
         menu
     }

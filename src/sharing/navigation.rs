@@ -853,7 +853,7 @@ impl Workspace {
             {
                 if ws.view == View::Home { ws.sharing.opening = Some(opening); }
                 if !folder_scope {
-                    if let Some(route) = &route { ws.home.inherit_mobile_list_order(&route.home); }
+                    if let Some(route) = &route { ws.home.inherit_list_order(&route.home); }
                     ws.home.tab = browser_tab; ws.folder_current = browser_folder; ws.sharing.collection = browser_collection;
                     ws.search.update(cx,|field,cx|field.set_text(&browser_query,cx));
                 }
@@ -862,6 +862,9 @@ impl Workspace {
             let _ = (browser_tab,browser_query,browser_folder,browser_collection,folder_scope);
             ws.home.shared_origin = shared_origin;
             ws.home.favorites_expanded = favorites_expanded;
+            // Both sidebar groups stay visible after replacing the window root.
+            #[cfg(target_os = "macos")]
+            if let Some(route) = &route { ws.home.inherit_list_order(&route.home); }
             ws.sharing.personal_route = route; ws.sharing.folded = folded;
             #[cfg(target_os = "macos")]
             if let Some(created) = created { ws.finish_sidebar_creation(&waiting, created, window, cx); }

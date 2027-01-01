@@ -502,8 +502,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                     cx.stop_propagation();
                     if v.state.read(cx).read_only { return; }
                     window.focus(&v.focus, cx);
-                    v.col_sel = vec![fid];
-                    v.sel = None;
+                    v.select_header(fid, false);
                     // hung from the glyph, as a button's menu is, not the pointer
                     v.hang_popup(&format!("tb-hdr-type-{fid}"), crate::design::Align::Start, |v, pos| menus::edit_field(v, fid, pos, window, cx));
                 })))
@@ -521,8 +520,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                 .on_mouse_down(MouseButton::Left, cx.listener(move |v, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     v.commit_edit(true, window, cx);
-                    if !v.col_sel.contains(&fid) { v.col_sel = vec![fid]; }
-                    v.sel = None;
+                    v.select_header(fid, true);
                     // hung from the ▾ (its right edge), not the pointer
                     v.hang_popup(&format!("tb-hdr-menu-{fid}"), crate::design::Align::End, |v, pos| v.open_popup(pos, Popup::FieldMenu(fid), cx));
                 })))
@@ -531,7 +529,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                 window.focus(&v.focus, cx);
                 // a double click edits the name in place (the type's icon opens the field's settings)
                 // (the name's box keeps the focus: the press must not reach the view's own track_focus)
-                if ev.click_count >= 2 { v.drag = None; v.col_sel = vec![fid]; v.begin_rename(Rename::Field(fid), window, cx); window.prevent_default(); return; }
+                if ev.click_count >= 2 { v.drag = None; if crate::FEI_MAC { v.select_header(fid, false); } else { v.col_sel = vec![fid]; } v.begin_rename(Rename::Field(fid), window, cx); window.prevent_default(); return; }
                 // ⇧: every column from the last picked one to this; ⌘ (Ctrl off the Mac): this one in or out
                 if ev.modifiers.shift || crate::shortcuts::secondary(&ev.modifiers) {
                     v.sel = None;
@@ -560,8 +558,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |v, ev: &MouseDownEvent, window, cx| {
                 v.commit_edit(true, window, cx);
-                if !v.col_sel.contains(&fid) { v.col_sel = vec![fid]; }
-                v.sel = None;
+                v.select_header(fid, true);
                 v.open_popup(ev.position, Popup::FieldMenu(fid), cx);
             }))
             .when(renaming, |d| d.child(div().absolute().inset_0().border(px(RING_W)).border_color(ring())
@@ -586,6 +583,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                 let ids: Vec<RecId> = { let st = v.state.read(cx); st.doc.base.table(v.table).map(|t| v.result.records.iter().map(|i| t.records[*i].id).collect()).unwrap_or_default() };
                 if v.rows_sel.len() == ids.len() { v.rows_sel.clear(); } else { v.rows_sel = ids.into_iter().collect(); }
                 v.sel = None;
+                if crate::FEI_MAC { v.col_sel.clear(); }
                 cx.notify();
             }))));
     // a column's place while it is dragged: empty, the rest sliding round it
@@ -1154,6 +1152,13 @@ const EXPAND_X: f32 = CHECK_X + NUM_W;
 const EXPAND_W: f32 = 16.;
 
 impl TableView {
+    // Cell, row and column actions must not disagree about the target.
+    fn select_header(&mut self, fid: FieldId, keep_group: bool) {
+        self.sel = None;
+        if crate::FEI_MAC { self.rows_sel.clear(); }
+        if !keep_group || !self.col_sel.contains(&fid) { self.col_sel = vec![fid]; }
+    }
+
     /// A row in or out of the ticked ones; ⇧, everything from the last ticked row to this one.
     pub(crate) fn tick_row(&mut self, rid: RecId, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_edit(true, window, cx);

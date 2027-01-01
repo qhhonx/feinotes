@@ -1278,7 +1278,7 @@ impl FileDrop {
         }
     }
 
-    fn importable(&self) -> usize { self.md + self.xml + self.csv + self.sy + self.dirs }
+    fn importable(&self) -> usize { self.md + self.xml + self.csv + self.dirs + if crate::FEI_MAC { 0 } else { self.sy } }
 
     /// The pointer went somewhere else that takes the drop (the sidebar).
     pub(crate) fn leave(&mut self) { if self.landed.is_none() { self.leaving = true; } }
@@ -1289,7 +1289,8 @@ impl FileDrop {
         if self.md > 0 { parts.push(crate::localized_count!(self.md, "{} 个 Markdown 文件", "{} Markdown file", "{} Markdown files", self.md)); }
         if self.xml > 0 { parts.push(crate::localized_count!(self.xml, "{} 个 DocxXML 文件", "{} DocxXML file", "{} DocxXML files", self.xml)); }
         if self.csv > 0 { parts.push(crate::localized_count!(self.csv, "{} 个 CSV 文件", "{} CSV file", "{} CSV files", self.csv)); }
-        if self.sy > 0 { parts.push(crate::localized_count!(self.sy, "{} 个思源笔记导出包", "{} SiYuan export", "{} SiYuan exports", self.sy)); }
+        if crate::FEI_MAC && self.sy > 0 { parts.push(crate::transfer::siyuan_drop_hint().to_string()); }
+        else if self.sy > 0 { parts.push(crate::localized_count!(self.sy, "{} 个思源笔记导出包", "{} SiYuan export", "{} SiYuan exports", self.sy)); }
         if self.dirs > 0 { parts.push(crate::localized_count!(self.dirs, "{} 个文件夹", "{} folder", "{} folders", self.dirs)); }
         if self.other > 0 && !parts.is_empty() { parts.push(crate::localized_format!("{} 个不支持的文件会被跳过", "{} unsupported skipped", self.other)); }
         parts.join(" · ")
@@ -1297,7 +1298,7 @@ impl FileDrop {
 
     /// The front paper's tag: what kind of file leads.
     fn tag(&self) -> Option<&'static str> {
-        if self.md > 0 { Some("MD") } else if self.xml > 0 { Some("XML") } else if self.csv > 0 { Some("CSV") } else if self.sy > 0 { Some("SY") } else { None }
+        if self.md > 0 { Some("MD") } else if self.xml > 0 { Some("XML") } else if self.csv > 0 { Some("CSV") } else if !crate::FEI_MAC && self.sy > 0 { Some("SY") } else { None }
     }
 }
 
@@ -1371,6 +1372,7 @@ impl Workspace {
         // Files and folders in one import: one at a time, a second would be dropped while the first runs.
         let paths: Vec<_> = d.paths.iter().filter(|p| p.fs_is_dir() || crate::local_files::is_markdown_path(p) || p.extension().is_some_and(|x| x.eq_ignore_ascii_case("xml"))
             || crate::transfer::is_csv_path(p) || crate::transfer::is_siyuan_zip(p)).cloned().collect();
+        if crate::FEI_MAC && d.sy > 0 { self.show_toast_kind(crate::ui::ToastKind::Info, crate::transfer::siyuan_drop_hint(), cx); }
         if !paths.is_empty() { self.import_paths(&paths, target, false, window, cx); }
         cx.notify();
     }
@@ -1454,7 +1456,9 @@ impl Workspace {
         // ---- Elements.
         let accent = Theme::primary();
         let quiet = if reject { 1. } else { 0. };
-        let (title, sub) = if reject {
+        let (title, sub) = if reject && crate::FEI_MAC && d.sy > 0 {
+            (crate::settings::tr("思源笔记", "SiYuan").to_string(), crate::transfer::siyuan_drop_hint().to_string())
+        } else if reject {
             (crate::settings::tr("这些文件不能导入", "These files can't be imported").to_string(), crate::settings::tr("支持 Markdown、DocxXML 文件和文件夹", "Markdown, DocxXML files and folders are supported").to_string())
         } else if d.landed.is_some() {
             (crate::localized_format!("已复制到「{}」", "Copied into “{}”", place), crate::settings::tr("原文件没有改动", "The originals are untouched").to_string())

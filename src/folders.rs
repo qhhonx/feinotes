@@ -437,10 +437,15 @@ impl Workspace {
             #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
             CreateTarget::SharedFolder { room, parent, section } => {
                 if !can_create_folder { return None; }
+                // Only offer imports into the active room, never into a different sidebar projection.
+                let imports = if crate::cloud_sync::shared::scope(&self.store, cx) == Some(&room.scope) {
+                    self.import_items(Some(parent.clone()), cx)
+                } else { Vec::new() };
                 menu.child(row("create-document", "doc", tr("文档", "Document")).on_click(cx.listener(move |w, _, window, cx|
                     w.create_in_shared_sidebar(room.clone(), parent.clone(), SharedFolderCreation::Document, section, window, cx))))
                     .child(row("create-folder", "folder", tr("文件夹", "Folder")).on_click(cx.listener(move |w, _, window, cx|
                         w.new_folder(folder_target.clone(), None, window, cx))))
+                    .when(!imports.is_empty(), |d| d.child(crate::design::MenuSeparator::new()).children(imports))
             }
             target => {
                 let parent = match target {
@@ -450,7 +455,7 @@ impl Workspace {
                     #[allow(unreachable_patterns)]
                     _ => unreachable!("product-specific targets are handled above"),
                 };
-                let imports = if !self.is_shared() && !parent.as_deref().is_some_and(crate::web_shared_route)
+                let imports = if (!self.is_shared() || (crate::FEI_MAC && !personal)) && !parent.as_deref().is_some_and(crate::web_shared_route)
                     && self.can_import_into(parent.as_deref()) { self.import_items(parent.clone(), cx) } else { Vec::new() };
                 let table_parent = parent.clone();
                 let (doc_parent, md_parent, board_parent) = (parent.clone(), parent.clone(), parent);
@@ -846,8 +851,8 @@ impl Workspace {
         #[cfg(all(target_family = "wasm", feature = "web-sync"))]
         let writable = (writable && crate::browser_sync::writable()) || crate::browser_sync::can_create_in_shared_folder(&id);
         let header = header.when(writable, |header| header
-            .when(!crate::WEB_LIBRARY, |d| d.child(self.place_button("folder-more", Some(id.clone()), cx)))
-            .when(!mobile && !web_shared, |d| d.child(self.import_button("folder-import", Some(id.clone()), cx)))
+            .when(!crate::WEB_LIBRARY && !crate::FEI_MAC, |d| d.child(self.place_button("folder-more", Some(id.clone()), cx)))
+            .when(!mobile && !web_shared && !crate::FEI_MAC, |d| d.child(self.import_button("folder-import", Some(id.clone()), cx)))
             .child(crate::ui::header_icon("folder-new", "plus")
                 .child(self.home.track("create-folder"))
                 .selected(self.create_menu.as_ref().is_some_and(|(_, pos)| self.home.anchor("create-folder").is_some_and(|b| crate::design::hang(b, crate::design::Align::Start, None).0 == *pos)))

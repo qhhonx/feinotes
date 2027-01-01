@@ -3760,7 +3760,8 @@ impl Editor {
             self.set_caret(pos, true);
             self.cell_drag_to(ev.position, cx);
         } else if ev.click_count == 2 && !text.is_empty() {
-            let r = core::word_at(&text, pos.offset);
+            let r = if crate::FEI_MAC || crate::WEB_LIBRARY { double_click_word(&text, pos.offset) }
+                else { core::word_at(&text, pos.offset) };
             self.set_caret(Pos::new(pos.block, r.start), false);
             self.core.sel.head = Pos::new(pos.block, r.end);
         } else if ev.click_count >= 3 {
@@ -4547,3 +4548,26 @@ fn new_table_file() -> Option<String> {
 }
 #[cfg(target_family = "wasm")]
 fn new_table_file() -> Option<String> { None }
+
+/// A hit on the trailing half of the final character can land just past the text.
+fn double_click_word(text: &str, offset: usize) -> Range<usize> {
+    let word = core::word_at(text, offset);
+    if word.is_empty() && offset == text.len() && let Some((previous, _)) = text.char_indices().next_back() {
+        return core::word_at(text, previous);
+    }
+    word
+}
+
+#[cfg(test)]
+mod double_click_tests {
+    use super::double_click_word;
+
+    #[test]
+    fn double_click_at_end_keeps_unicode_word_boundaries() {
+        for (s, last) in [("a word", "word"), ("中文", "文"), ("a 👩‍💻", "👩‍💻"), ("e\u{301}", "e\u{301}"), ("", "")] {
+            assert_eq!(&s[double_click_word(s, s.len())], last);
+        }
+        assert_eq!(double_click_word("one two", 2), 0..3);
+        assert_eq!(double_click_word("one two", 3), 3..4);
+    }
+}

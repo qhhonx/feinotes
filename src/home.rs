@@ -509,8 +509,8 @@ impl Default for Home {
 }
 
 impl Home {
-    #[cfg(target_os = "ios")]
-    pub(crate) fn inherit_mobile_list_order(&mut self, source: &Self) {
+    #[cfg(any(target_os = "ios", all(target_os = "macos", feature = "cloudkit-sync")))]
+    pub(crate) fn inherit_list_order(&mut self, source: &Self) {
         self.sort = source.sort;
         self.favorites_sort = source.favorites_sort;
         self.favorites_sort_dir = source.favorites_sort_dir;
@@ -928,6 +928,15 @@ impl Workspace {
         self.sorted_entries_by(entries, order)
     }
 
+    fn active_library_order(&self, cx: &App) -> HomeSort {
+        #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+        if self.home.shared() {
+            return self.home.shared_sort.unwrap_or_else(|| self.shared_order(&self.filtered_shared_entries(cx)));
+        }
+        let _ = cx;
+        self.home.order()
+    }
+
     fn displayed_order(&self, entries: &[Entry]) -> HomeSort {
         if self.view == crate::app::View::Folder && self.is_shared() { return HomeSort::Manual; }
         #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
@@ -962,7 +971,7 @@ impl Workspace {
     /// 手动排序 freezes the order shown right now, so later edits cannot
     /// reshuffle it.
     fn home_sort_by(&mut self, field: HomeSort, cx: &mut Context<Self>) {
-        let current = self.home.order();
+        let current = self.active_library_order(cx);
         if field == HomeSort::Manual {
             if current != HomeSort::Manual && !self.home.shared() && !self.prepare_home_manual_order(cx) { return; }
         } else if current == field { self.home.set_direction(self.home.direction().flip()); }
@@ -984,7 +993,7 @@ impl Workspace {
     }
 
     fn sorted_entries_by(&self, mut v: Vec<Entry>, field: HomeSort) -> Vec<Entry> {
-        let dir = if field == self.home.order() { self.home.direction() } else { field.default_dir() };
+        let dir = if (crate::FEI_MAC && self.home.shared()) || field == self.home.order() { self.home.direction() } else { field.default_dir() };
         sort_entries(&mut v, Order { field, dir, folders_first: self.home.current_folders_first() });
         v
     }
@@ -1211,8 +1220,8 @@ impl Workspace {
         } else {
             self.library_topbar(title, can_batch, window, cx)
         }
-            .when(!personal_destination && !crate::WEB_LIBRARY, |d| d.child(self.place_button("home-more", None, cx)))
-            .when(!mobile && !personal_destination && can_create, |d| d.child(self.import_button("home-import", None, cx)))
+            .when(!personal_destination && !crate::WEB_LIBRARY && !crate::FEI_MAC, |d| d.child(self.place_button("home-more", None, cx)))
+            .when(!mobile && !personal_destination && can_create && !crate::FEI_MAC, |d| d.child(self.import_button("home-import", None, cx)))
             .when(can_create && !personal_destination || shared_create, |d| d.child(crate::ui::header_icon("home-new", "plus")
                 .when(mobile, |d| d.size(px(crate::ui::compact_navigation_action_size())))
                 .child(self.home.track("create-home"))
@@ -1685,6 +1694,29 @@ mod sort_tests {
     }
 
     fn ids(v: &[Entry]) -> Vec<&str> { v.iter().map(|e| e.id.as_str()).collect() }
+
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    #[test]
+    fn shared_window_inherits_independent_sidebar_orders() {
+        let mut source = Home::default();
+        source.sort = HomeSort::Title; source.sort_dir = SortDir::Asc;
+        source.shared_sort = Some(HomeSort::Modified); source.shared_sort_dir = SortDir::Desc;
+        source.favorites_sort = HomeSort::Visited; source.favorites_sort_dir = SortDir::Asc;
+        source.shared_folders_first = true;
+        let mut room = Home::default();
+        room.inherit_list_order(&source);
+        room.tab = HomeTab::Shared;
+        assert_eq!(room.shared_sort, Some(HomeSort::Modified));
+        assert_eq!(room.direction(), SortDir::Desc);
+        assert!(room.current_folders_first());
+        room.tab = HomeTab::Starred;
+        assert_eq!(room.order(), HomeSort::Visited);
+        assert_eq!(room.direction(), SortDir::Asc);
+        assert!(!room.current_folders_first());
+        let mut rows = vec![page("b", "Banana", 30, 0, 1, true), page("a", "Apple", 10, 0, 2, false)];
+        sort_entries(&mut rows, room.order_rule());
+        assert_eq!(ids(&rows), ["a", "b"]);
+    }
 
     #[test]
     fn changing_favorites_direction_keeps_personal_sidebar_order() {
