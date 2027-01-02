@@ -413,24 +413,24 @@ impl Writer<'_> {
                 a.picture(&rel, dir, *width)
             }
             BlockKind::Image { src, caption, width: Some(w), .. } if self.opts.in_place && self.opts.original.is_some_and(pipe_widths) => {
-                format!("![{}|{}]({})", escape(caption.as_deref().unwrap_or_default()), w.round(), link_target(&self.keep(src, true)))
+                format!("![{}|{}]({})", escape(caption.as_deref().unwrap_or_default()), w.round(), link_target(&self.image_url(src)))
             }
             BlockKind::Image { src, caption, width: Some(w), .. } if self.opts.in_place => {
                 let attr = |s: &str| s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
                 // (`alt`'s spaces at its ends are the attribute's, not words: a reader trims them)
                 let alt = caption.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(|c| format!(" alt=\"{}\"", attr(c))).unwrap_or_default();
-                format!("<img src=\"{}\"{alt} width=\"{}\">", attr(&self.keep(src, true)), w.round())
+                format!("<img src=\"{}\"{alt} width=\"{}\">", attr(&self.image_url(src)), w.round())
             }
             BlockKind::Image { src, caption, .. } if self.opts.in_place => {
-                format!("![{}]({})", escape(caption.as_deref().unwrap_or_default()), link_target(&self.keep(src, true)))
+                format!("![{}]({})", image_alt(caption.as_deref().unwrap_or_default()), link_target(&self.image_url(src)))
             }
             BlockKind::Image { src, caption, .. } => match self.opts.assets {
                 Some(dir) => {
                     let alt = caption.clone().unwrap_or_default();
                     let url = self.image(src, dir);
-                    if self.opts.archive_asset.is_none() { format!("![{}]({})", escape(&alt), url.replace(' ', "%20")) }
+                    if self.opts.archive_asset.is_none() { format!("![{}]({})", image_alt(&alt), url.replace(' ', "%20")) }
                     else if url.is_empty() { escape(&alt) }
-                    else { format!("![{}]({})", escape(&alt), link_target(&url)) }
+                    else { format!("![{}]({})", image_alt(&alt), link_target(&url)) }
                 }
                 None => String::new(),
             },
@@ -494,6 +494,16 @@ impl Writer<'_> {
         let dir = self.opts.assets.filter(|_| file.src_kind == "path")?;
         let link = self.image(&file.src, dir);
         (!link.is_empty()).then(|| link.replace(' ', "%20").replace(')', "%29").replace('(', "%28"))
+    }
+
+    fn image_url(&mut self, src: &str) -> String {
+        let path = self.keep(src, true);
+        if self.opts.dir.is_none() && self.opts.base.is_none() { return path }
+        if !path.contains(['%', '#', '?']) || path.contains("://") || path.starts_with("data:") { return path }
+        // Unresolved relative links may still carry their original URL escapes.
+        if !Path::new(src).fs_is_absolute() && !src.starts_with("file://")
+            && !self.opts.library_dir.is_some_and(|root| root.join(src).fs_is_file()) { return path }
+        path.replace('%', "%25").replace('#', "%23").replace('?', "%3F")
     }
 
     /// A source as the file being written should say it: relative to the
@@ -769,10 +779,19 @@ fn callout_title(b: &Block) -> bool {
     b.kind == BlockKind::Text && b.children.is_empty() && !b.text.text.trim().is_empty() && !b.text.text.contains('\n') && b.text.spans().all(|(_, m)| m.bold)
 }
 
+// Keep a literal caption suffix like |2026 from becoming a size on reopen.
+fn image_alt(label: &str) -> String {
+    let mut alt = escape(label);
+    if let Some(pipe) = alt.rfind('|') && crate::paste::alt_width(&alt).0.len() < alt.len() {
+        alt.insert(pipe, '\\');
+    }
+    alt
+}
+
 /// `text` sizes a picture Obsidian's way somewhere (`![alt|300](…)`).
 fn pipe_widths(text: &str) -> bool {
     static PIPE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"!\[[^\]\n]*\|\d+(?:x\d+)?\]\(").unwrap());
-    PIPE.is_match(text)
+    PIPE.find_iter(text).any(|m| m.as_str().rfind('|').is_some_and(|i| !crate::paste::escaped(m.as_str().as_bytes(), i)))
 }
 
 /// A relative source `src` read from `dir`: percent-decoded, its query off when only that names
@@ -962,36 +981,60 @@ const PICTURES: [&str; 6] = ["jpeg", "jpg", "png", "gif", "webp", "bmp"];
 /// (`![[page#heading]]`, a missing file, an svg) stays the text it was.
 pub fn wiki_images(blocks: &mut [Block], page_dir: &Path, root: Option<&Path>) {
     let vault = page_dir.ancestors().find(|d| d.join(".obsidian").fs_is_dir()).or(root);
+    resolve_wiki_images(blocks, page_dir, vault, false);
+}
+
+/// An imported copy can only use the selected tree. Do not inherit a parent vault.
+pub fn imported_wiki_images(blocks: &mut [Block], page_dir: &Path, root: Option<&Path>) {
+    resolve_wiki_images(blocks, page_dir, Some(root.unwrap_or(page_dir)), true);
+}
+
+fn resolve_wiki_images(blocks: &mut [Block], page_dir: &Path, vault: Option<&Path>, importing: bool) {
+    let boundary = vault.unwrap_or(page_dir).fs_canonicalize().ok();
+    let inside = |f: &Path| boundary.as_ref().is_some_and(|base| f.fs_canonicalize().is_ok_and(|p| p.starts_with(base)));
+    let valid = |f: &Path| inside(f) && f.fs_is_file();
     let attachments = vault.and_then(|v| {
+        if importing && !inside(&v.join(".obsidian/app.json")) { return None; }
         let f = obsidian_setting(v, "attachmentFolderPath")?;
         let f = f.as_str()?.trim_end_matches('/');
         Some(match f.strip_prefix("./") { Some(r) => page_dir.join(r), None if f == "." => page_dir.to_path_buf(), None => v.join(f.trim_start_matches('/')) })
     });
     let mut by_name: Option<std::sync::Arc<Names>> = None;
     wiki_walk(blocks, &mut |name| {
+        if let Some(rel) = name.strip_prefix('/') {
+            let path = vault?.join(rel);
+            return valid(&path).then_some(path);
+        }
         let p = Path::new(name);
-        let found = [Some(page_dir), attachments.as_deref(), vault].into_iter().flatten().map(|d| d.join(p)).find(|p| p.fs_is_file());
-        found.or_else(|| {
-            let v = vault?;
-            let key = p.file_name()?.to_string_lossy().to_lowercase();
-            let names = by_name.get_or_insert_with(|| vault_names(v));
-            // A name the folders a person sees have nothing for is looked for
-            // in the hidden ones (#227); one they do have stays decided by
-            // them, so a copy in `.cache` cannot make it ambiguous.
-            match names.get(&key) {
-                Some(all) => shortest(all),
-                None => shortest(hidden_names(v).get(&key)?),
+        if p.fs_is_absolute() { return None; }
+        if p.components().any(|c| matches!(c, std::path::Component::CurDir | std::path::Component::ParentDir)) {
+            return Some(page_dir.join(p)).filter(|f| valid(f));
+        }
+        if let Some(path) = [Some(page_dir), attachments.as_deref(), vault].into_iter().flatten()
+            .map(|dir| dir.join(p)).find(|f| valid(f)) { return Some(path); }
+        let v = vault?;
+        let key = p.file_name()?.to_string_lossy().to_lowercase();
+        let tail = PathBuf::from(name.to_lowercase());
+        let names = by_name.get_or_insert_with(|| vault_names(v));
+        let matches = |f: &&PathBuf| f.strip_prefix(v).is_ok_and(|rel|
+            Path::new(&rel.to_string_lossy().to_lowercase()).ends_with(&tail)) && valid(f);
+        let select = |paths: &[PathBuf]| {
+            let mut files = paths.iter().filter(matches);
+            let first = files.next()?;
+            if importing { return files.next().is_none().then(|| first.clone()); }
+            // Preserve the file backend's shortest-path preference.
+            let depth = |p: &Path| p.components().count();
+            let mut best = first;
+            let mut tied = false;
+            for f in files {
+                if depth(f) < depth(best) { best = f; tied = false; }
+                else if depth(f) == depth(best) { tied = true; }
             }
-        })
+            (!tied).then(|| best.clone())
+        };
+        if let Some(all) = names.get(&key) && all.iter().any(|f| matches(&f)) { return select(all); }
+        select(hidden_names(v).get(&key)?)
     });
-}
-
-/// Of files with one name, the one with the fewest folders above it; none on a tie.
-fn shortest(all: &[PathBuf]) -> Option<PathBuf> {
-    let depth = |p: &PathBuf| p.components().count();
-    let min = all.iter().map(depth).min()?;
-    let mut at = all.iter().filter(|p| depth(p) == min);
-    match (at.next(), at.next()) { (Some(one), None) => Some(one.clone()), _ => None }
 }
 
 fn wiki_walk(blocks: &mut [Block], find: &mut dyn FnMut(&str) -> Option<PathBuf>) {
@@ -2087,6 +2130,147 @@ fn lost_in(bs: &[Block], cell: bool, out: &mut std::collections::BTreeSet<Loss>)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resized_images_keep_literal_percent_paths_and_signed_urls() {
+        let dir = Path::new(if cfg!(windows) { "C:/notes" } else { "/notes" });
+        for original in ["![](a%2520b.png)\n", "![a|300](a%2520b.png)\n",
+            "<img src=\"a%2520b.png\" width=\"75%\">\n",
+            "![](https://cdn/a%20b.png?key=foo%23bar)\n"] {
+            let opts = Options { original: Some(original), dir: Some(dir), library_dir: Some(dir), ..Default::default() };
+            let mut doc = parse_file(original, "t", Some(dir));
+            let BlockKind::Image { src, width, .. } = &mut doc.blocks[0].kind else { panic!("{original}") };
+            let expected = src.clone();
+            if !original.contains("https:") { assert_eq!(Path::new(&expected), dir.join("a%20b.png")); }
+            *width = Some(300.);
+            let saved = write_file_with(&doc, "", &opts).text;
+            let back = parse_file(&saved, "t", Some(dir));
+            assert!(matches!(&back.blocks[0].kind, BlockKind::Image { src, width: Some(r), .. } if src == &expected && *r == 300.), "{saved}");
+        }
+    }
+
+    #[test]
+    fn a_literal_numeric_image_caption_is_still_a_caption_on_reopen() {
+        let mut doc = parse_file("![old](lake.png)\n", "", None);
+        let BlockKind::Image { caption, .. } = &mut doc.blocks[0].kind else { panic!() };
+        *caption = Some("年度 |2026".into());
+        let out = write_file(&doc, "", None);
+        assert_eq!(out, "![年度 \\|2026](lake.png)\n");
+        assert_eq!(parse_file(&out, "", None).blocks[0].kind, doc.blocks[0].kind);
+        let src = "| 图 | 备注 |\n| --- | --- |\n| ![旧](lake.png) | 正文 |\n";
+        let out = preserved(src, |doc| {
+            let BlockKind::Table(t) = &mut doc.blocks[0].kind else { panic!() };
+            let BlockKind::Image { caption, .. } = &mut t.rows[1][0].blocks[0].kind else { panic!() };
+            *caption = Some("年度 |2026".into());
+        });
+        let back = parse_file(&out, "", None);
+        let BlockKind::Table(t) = &back.blocks[0].kind else { panic!() };
+        assert!(matches!(&t.rows[1][0].blocks[0].kind, BlockKind::Image { caption: Some(s), width: None, .. } if s == "年度 |2026"), "{out}");
+        assert_eq!(t.rows[1][1].blocks[0].text.text, "正文");
+    }
+
+    #[test]
+    fn escaped_image_widths_are_caption_text() {
+        let check = |b: &Block, want: &str, size| {
+            let BlockKind::Image { caption, width, .. } = &b.kind else { panic!("not an image: {:?}", b.kind) };
+            assert_eq!(caption.as_deref(), Some(want));
+            assert_eq!(*width, size);
+        };
+        for (raw, want, width) in [
+            (r"路线\|300", "路线|300", None),
+            (r"尺寸\|300x200", "尺寸|300x200", None),
+            (r"版本\|0", "版本|0", None),
+            (r"分组\\\|42", r"分组\|42", None),
+            (r"路径\\|300", "路径\\", Some(300.)),
+            (r"图\|42|300", "图|42", Some(300.)),
+            ("图|300x200", "图", Some(300.)),
+        ] {
+            let md = format!("![{raw}](lake.png)\n");
+            let doc = parse_file(&md, "", None);
+            check(&doc.blocks[0], want, width);
+            let saved = write_file(&doc, "", None);
+            check(&parse_file(&saved, "", None).blocks[0], want, width);
+            // The product does not import reference definitions as image blocks.
+            let reference = format!("![{raw}][p]\n\n[p]: lake.png\n");
+            assert!(matches!(parse_file(&reference, "", None).blocks[0].kind, BlockKind::Text));
+        }
+        assert!(!pipe_widths(r"![版本\|2026](pic.png)"));
+        assert!(pipe_widths(r"![路径\\|300](pic.png)"));
+    }
+
+    #[test]
+    fn a_wiki_picture_can_be_named_from_the_vaults_root() {
+        let root = crate::vfs::temp_dir().join(format!("fdl-wiki-{}",uuid::Uuid::new_v4()));
+        let notes = root.join("notes");
+        for d in ["Maps", "notes/Maps"] {
+            crate::vfs::create_dir_all(root.join(d)).unwrap();
+            crate::vfs::write(root.join(d).join("lake.png"), b"png").unwrap();
+        }
+        let source = "![[/Maps/lake.png]]\n\n![[/None/lake.png]]\n";
+        let mut doc = parse_file(source, "page", Some(&notes));
+        wiki_images(&mut doc.blocks, &notes, Some(&root));
+        assert!(matches!(&doc.blocks[0].kind, BlockKind::Image { src, .. } if Path::new(src) == root.join("Maps/lake.png")), "{:?}", doc.blocks[0]);
+        assert_eq!(doc.blocks[1].text.text, "![[/None/lake.png]]");
+        let opts = Options { wiki: Some((&notes, Some(&root))), original: Some(source), dir: Some(&notes), ..Default::default() };
+        assert_eq!(write_file_with(&doc, "", &opts).text, source);
+    }
+
+    #[test]
+    fn wiki_image_lookup_respects_the_named_folder() {
+        let root = crate::vfs::temp_dir().join(format!("fdl-wiki-{}",uuid::Uuid::new_v4()));
+        let notes = root.join("notes");
+        crate::vfs::create_dir_all(root.join(".obsidian")).unwrap();
+        for d in ["notes", "other", "book/Maps", "book/Else", "more/Else", ".hidden/Photos"] {
+            crate::vfs::create_dir_all(root.join(d)).unwrap();
+            crate::vfs::write(root.join(d).join("lake.png"), b"png").unwrap();
+        }
+        let src = "![[maps/lake.png|200]]\n\n![[missing/lake.png]]\n\n![[./other/lake.png]]\n\n![[Else/lake.png]]\n\n![[Photos/lake.png]]\n\n![[lake.png]]\n\n![[../other/lake.png]]\n\n![[aps/lake.png]]\n";
+        let mut doc = parse_file(src, "page", Some(&notes));
+        wiki_images(&mut doc.blocks, &notes, None);
+        let picture = |i: usize, file: &str| assert!(matches!(&doc.blocks[i].kind, BlockKind::Image { src, .. } if Path::new(src) == root.join(file)), "{:?}", doc.blocks[i]);
+        picture(0, "book/Maps/lake.png");
+        assert!(matches!(doc.blocks[0].kind, BlockKind::Image { width: Some(200.), .. }));
+        assert_eq!(doc.blocks[1].text.text, "![[missing/lake.png]]");
+        assert_eq!(doc.blocks[2].text.text, "![[./other/lake.png]]");
+        assert_eq!(doc.blocks[3].text.text, "![[Else/lake.png]]");
+        picture(4, ".hidden/Photos/lake.png");
+        picture(5, "notes/lake.png");
+        assert!(matches!(&doc.blocks[6].kind, BlockKind::Image { src, .. } if Path::new(src) == notes.join("../other/lake.png")));
+        assert_eq!(doc.blocks[7].text.text, "![[aps/lake.png]]");
+        let opts = Options { wiki: Some((&notes, None)), original: Some(src), dir: Some(&notes), ..Default::default() };
+        assert_eq!(write_file_with(&doc, "", &opts).text, src);
+        doc.blocks.push(Block::new(BlockKind::Text, RichText::plain("正文更新")));
+        let after = write_file_with(&doc, "", &opts).text;
+        assert_eq!(after, format!("{src}\n正文更新\n"));
+        let mut again = parse_file(&after,"page",Some(&notes));
+        wiki_images(&mut again.blocks,&notes,None);
+        assert!(matches!(&again.blocks[0].kind,BlockKind::Image { src, .. } if Path::new(src) == root.join("book/Maps/lake.png")));
+        assert_eq!(again.blocks[1].text.text,"![[missing/lake.png]]");
+    }
+
+    #[test]
+    fn imported_wiki_paths_stay_inside_the_selection_and_resolve_only_unique_names() {
+        let base = crate::vfs::temp_dir().join(format!("fdl-import-{}", uuid::Uuid::new_v4()));
+        let root = base.join("vault");
+        let notes = root.join("notes");
+        for d in ["notes", "sub/album", "deeper/sub/album"] {
+            crate::vfs::create_dir_all(root.join(d)).unwrap();
+        }
+        for f in ["sub/album/a.png", "deeper/sub/album/a.png", "sub/album/b.png"] {
+            crate::vfs::write(root.join(f), b"png").unwrap();
+        }
+        crate::vfs::write(base.join("other.png"), b"png").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(base.join("other.png"), notes.join("alias.png")).unwrap();
+        let src = "![[album/a.png]]\n\n![[album/b.png]]\n\n![[../../other.png]]\n\n![[alias.png]]\n\n![[/sub/album/a.png]]\n";
+        let mut doc = parse_file(src, "", Some(&notes));
+        imported_wiki_images(&mut doc.blocks, &notes, Some(&root));
+        for i in [0, 2, 3] { assert!(doc.blocks[i].text.text.starts_with("![[")); }
+        for (i, file) in [(1, "b.png"), (4, "a.png")] {
+            assert!(matches!(&doc.blocks[i].kind, BlockKind::Image { src, .. } if Path::new(src) == root.join("sub/album").join(file)));
+        }
+        let _ = crate::vfs::remove_dir_all(&base);
+    }
+
     /// What a page holds, as typed: an empty paragraph, a row of them, one of
     /// only spaces, spaces at the start, in the middle and at the end, a line
     /// break (and a blank line) inside a paragraph.

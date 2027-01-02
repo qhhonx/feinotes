@@ -256,7 +256,7 @@ pub struct Editor {
     pub probes: RefCell<Vec<(super::overlays::Probe, Option<Bounds<Pixels>>)>>,
     pub marked: Option<(BlockId, Range<usize>)>,
     /// Keep the committed document and selection for a background save.
-    #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
+    #[cfg(any(target_os = "macos", target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
     composition_start: Option<Core>,
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     pub cloud_history: bool,
@@ -711,7 +711,7 @@ impl Editor {
             content_origin: Rc::new(Cell::new(Point::default())),
             probes: RefCell::new(vec![]),
             marked: None,
-            #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
+            #[cfg(any(target_os = "macos", target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
             composition_start: None,
             #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
             cloud_history: false,
@@ -915,7 +915,6 @@ impl Editor {
 
     #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "cloudkit-sync"))]
     fn handoff_core(&self) -> &Core {
-        #[cfg(target_os = "ios")]
         if let Some(core) = &self.composition_start { return core; }
         &self.core
     }
@@ -1257,12 +1256,12 @@ impl Editor {
     pub fn composing(&self) -> bool { self.marked.is_some() }
 
     pub(super) fn take_marked_text(&mut self) -> Option<(BlockId, Range<usize>)> {
-        #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
+        #[cfg(any(target_os = "macos", target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
         { self.composition_start = None; }
         self.marked.take()
     }
 
-    #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
+    #[cfg(any(target_os = "macos", target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
     fn restore_before_composition(&mut self) -> bool {
         let Some(mut core) = self.composition_start.take() else { return false };
         self.marked = None;
@@ -1271,7 +1270,7 @@ impl Editor {
         true
     }
 
-    #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
+    #[cfg(any(target_os = "macos", target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
     pub(crate) fn cancel_background_composition(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.restore_before_composition() { return false; }
         self.refresh_find(false, cx);
@@ -4458,7 +4457,7 @@ impl EntityInputHandler for Editor {
             self.cancel_background_composition(cx);
             return;
         }
-        #[cfg(any(target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
+        #[cfg(any(target_os = "macos", target_os = "ios", all(target_family = "wasm", feature = "web-sync")))]
         if self.marked.is_none() && !text.is_empty() {
             self.composition_start = Some(self.core.clone());
         }

@@ -764,22 +764,27 @@ impl Core {
         self.range_in(pos.block, &us).is_some_and(|r| pos.offset >= r.start && pos.offset <= r.end)
     }
 
-    pub fn selected_text(&self) -> String {
+    pub fn selected_text(&self) -> String { self.selection_string(false) }
+
+    fn selection_string(&self, copying: bool) -> String {
         let us = self.units();
         let (s, e) = self.ordered_in(&us);
         let si = self.unit_index(&us, s.block).unwrap_or(0);
         let ei = self.unit_index(&us, e.block).unwrap_or(0);
         let index = block_index(&self.doc);
         let mut out = String::new();
+        let mut preceding_body = false;
         for u in us[si..=ei.max(si)].iter().filter(|u| u.text) {
             let Some(t) = (if u.id == TITLE { Some(&self.doc.title) } else { index.get(&u.id).map(|b| &b.text) }) else { continue };
             let a = if u.id == s.block { s.offset } else { 0 };
             let b = if u.id == e.block { e.offset } else { t.len() };
-            if !out.is_empty() {
+            if !out.is_empty() || preceding_body {
                 out.push('\n');
             }
+            preceding_body = copying && u.id != TITLE;
             // Equations as their LaTeX source (#69): copied text keeps them.
-            out.push_str(&t.slice(a.min(b)..b).plain_text());
+            let slice = t.slice(a.min(b)..b);
+            out.push_str(&slice.selection_text(copying));
         }
         out
     }
@@ -797,13 +802,13 @@ impl Core {
 
     pub fn copied(&self) -> Option<(String, Vec<Block>)> {
         let cells = self.cell_sel.is_some();
-        let blocks = if cells { self.selected_cells_content() } else { self.selected_blocks_content() };
+        let blocks = if cells { self.selected_cells_content() } else { self.selection_blocks(true) };
         let text = if self.in_block_mode() || cells || self.caret_on_atomic() {
             Document { blocks: blocks.clone(), ..Default::default() }.plain_text()
         } else if self.sel.is_collapsed() {
             return None;
         } else {
-            self.selected_text()
+            self.selection_string(true)
         };
         Some((text, blocks))
     }
@@ -4190,7 +4195,9 @@ impl Core {
     }
 
     /// Selected content as blocks (for internal copy).
-    pub fn selected_blocks_content(&self) -> Vec<Block> {
+    pub fn selected_blocks_content(&self) -> Vec<Block> { self.selection_blocks(false) }
+
+    fn selection_blocks(&self, copying: bool) -> Vec<Block> {
         let index = block_index(&self.doc);
         if self.block_sel.is_some() {
             return self.block_sel_ids().iter().filter_map(|id| index.get(id).map(|b| (*b).clone())).collect();
@@ -4213,7 +4220,20 @@ impl Core {
             let i = *pos.get(&id)?;
             (si..=ei).contains(&i).then_some((if i == si { s.offset } else { 0 })..(if i == ei { e.offset } else { len }))
         };
-        for id in self.selected_blocks() {
+        // A table has no unit of its own. When the selection passes over it, copy the
+        // table once in place of the consecutive units in its cells.
+        let scope = us[si].scope;
+        let mut ids = self.selected_blocks();
+        if copying && scope == us[ei].scope {
+            for id in &mut ids {
+                if pos.get(id).is_some_and(|&i| us[i].scope != scope)
+                    && let Some(table) = self.enclosing_table_in(*id, scope) {
+                    *id = table;
+                }
+            }
+            ids.dedup();
+        }
+        for id in ids {
             let Some(b) = index.get(&id) else { continue };
             let mut b = (*b).clone();
             if let Some(r) = range(id, b.text.len()) {
@@ -4448,6 +4468,79 @@ mod tests {
 
     fn id(c: &Core, n: usize) -> BlockId {
         c.units()[n].id
+    }
+
+    #[test]
+    fn inline_code_plain_copy_distinguishes_literal_characters_from_objects() {
+        let mut c = doc("<p><code>α\t中\u{fffc}\\&amp;&lt;\u{a0}β<button action=\"DuplicatePage\">复制</button></code></p>");
+        let b = id(&c, 1);
+        assert!(c.text_of(b).unwrap().runs.iter().any(|r| r.marks.inline.is_some()));
+        let literal = "\t中\u{fffc}\\&<\u{a0}";
+        let start = "α".len();
+        c.sel = Selection { anchor: Pos::new(b, start + literal.len()), head: Pos::new(b, start) };
+        let (plain, rich) = c.copied().unwrap();
+        assert_eq!(plain, literal);
+        assert_eq!(rich[0].text.text, literal);
+        assert!(rich[0].text.all_marks(0..literal.len(), |m| m.code && m.inline.is_none()));
+        c.sel = Selection { anchor: Pos::new(b, 0), head: Pos::new(b, c.len_of(b)) };
+        assert_eq!(c.copied().unwrap().0, format!("α{literal}β"));
+    }
+
+    #[test]
+    fn inline_code_plain_copy_keeps_selected_paragraph_breaks_and_spaces() {
+        let mut c = doc(r#"<title>T</title><p>before</p><p></p><p><code>  &lt;x&gt; &amp; `y`  </code>after</p>"#);
+        let (first, last) = (id(&c, 1), id(&c, 3));
+        let code = "  <x> & `y`  ";
+        let start = Pos::new(first, "before".len());
+        let end = Pos::new(last, code.len());
+        let before = c.doc.clone();
+        for (anchor, head) in [(start, end), (end, start)] {
+            c.sel = Selection { anchor, head };
+            let (plain, rich) = c.copied().unwrap();
+            assert_eq!(plain, format!("\n\n{code}"));
+            let mut target = doc("<pre><code>:</code></pre>");
+            let block = id(&target, 1);
+            target.sel = Selection::caret(Pos::new(block, 1));
+            target.paste_text(&plain);
+            assert_eq!(target.text_of(block).unwrap().text, format!(":\n\n{code}"));
+            assert!(target.undo());
+            assert_eq!(target.text_of(block).unwrap().text, ":");
+            let t = &rich.last().unwrap().text;
+            assert_eq!(t.text, code);
+            assert!(t.all_marks(0..code.len(), |m| m.code));
+        }
+        c.sel = Selection { anchor: start, head: Pos::new(id(&c, 2), 0) };
+        assert_eq!(c.copied().unwrap().0, "\n");
+        assert_eq!(c.doc, before);
+    }
+
+    #[test]
+    fn copy_across_tables_keeps_each_once_and_leaves_cell_text_selections_alone() {
+        let table = "<table><tr><td><p>one</p><p>two</p></td><td><p>three</p></td></tr></table>";
+        let mut c = doc(&format!("<title>T</title><p>a</p>{table}{table}<p>b</p>"));
+        c.sel = Selection { anchor: Pos::new(id(&c, 1), 0), head: Pos::new(id(&c, 8), 1) };
+        assert_eq!(c.copied().unwrap().1, c.doc.blocks);
+        c.sel = Selection { anchor: Pos::new(id(&c, 2), 1), head: Pos::new(id(&c, 3), 2) };
+        let (_, blocks) = c.copied().unwrap();
+        assert_eq!(blocks.iter().map(|b| b.text.text.as_str()).collect::<Vec<_>>(), ["ne", "tw"]);
+    }
+
+    #[test]
+    fn copy_across_a_table_keeps_it_between_the_selected_words() {
+        let table = "<table><tr><th><p>A</p></th><th><p>B</p></th></tr><tr><td><p><b>C</b></p></td><td><p>D</p></td></tr></table>";
+        let mut c = doc(&format!("<title>T</title><p>before</p>{table}<p>after</p>"));
+        let (a, b) = (Pos::new(id(&c, 1), 2), Pos::new(id(&c, 6), 3));
+        for (anchor, head) in [(a, b), (b, a)] {
+            c.sel = Selection { anchor, head };
+            let (text, blocks) = c.copied().unwrap();
+            assert_eq!(text, "fore\nA\nB\nC\nD\naft");
+            // Through the internal clipboard, into a second page.
+            let clipboard = crate::docxml::serialize(&Document { blocks, ..Default::default() });
+            let mut dest = doc("<title>T</title><p></p>");
+            dest.sel = Selection::caret(Pos::new(id(&dest, 1), 0));
+            dest.paste_blocks(crate::docxml::parse(&clipboard).unwrap().blocks);
+            assert_eq!(xml(&dest), xml(&doc(&format!("<title>T</title><p>fore</p>{table}<p>aft</p>"))));
+        }
     }
 
     #[test]

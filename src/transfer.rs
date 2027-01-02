@@ -3,6 +3,9 @@
 //! or DocxXML files picked straight away. The Word / PDF settings and
 //! 打印选项 only choose what happens to comments, so they are left out.
 
+#[cfg(target_os = "macos")]
+mod pdf;
+
 use fdl_core::vfs::KindExt as _;
 use fdl_core::vfs::PathExt as _;
 use crate::app::Workspace;
@@ -231,7 +234,7 @@ fn read_markdown(path: &Path, root: Option<&Path>, assets: &Path) -> anyhow::Res
     let text = siyuan.as_deref().unwrap_or(text);
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().trim().to_string();
     let mut doc = crate::markdown::parse_file(text, &stem, path.parent());
-    if let Some(dir) = path.parent() { crate::markdown::wiki_images(&mut doc.blocks, dir, root); assets_above(&mut doc.blocks, dir, root); }
+    if let Some(dir) = path.parent() { crate::markdown::imported_wiki_images(&mut doc.blocks, dir, root); assets_above(&mut doc.blocks, dir, root); }
     crate::editor::image::localize_images_in(assets, &mut doc.blocks);
     if doc.blocks.is_empty() { doc.blocks.push(Block::text("")); }
     Ok((doc, crate::markdown::front_matter(text).0.to_string()))
@@ -478,7 +481,7 @@ pub fn markdown_document(path: &Path, assets: &Path) -> std::io::Result<Document
     let mut doc = crate::markdown::import_page(&text, stem, off);
     if let Some(dir) = path.parent() {
         resolve_images(&mut doc.blocks, dir);
-        crate::markdown::wiki_images(&mut doc.blocks, dir, None);
+        crate::markdown::imported_wiki_images(&mut doc.blocks, dir, None);
     }
     crate::editor::image::localize_images_in(assets, &mut doc.blocks);
     if doc.blocks.is_empty() { doc.blocks.push(Block::text("")); }
@@ -640,6 +643,8 @@ impl Workspace {
         let view = printing::parent_of(window);
         cx.spawn_in(window, async move |this, cx| {
             let Some(mut path) = path.await else { return };
+            #[cfg(target_os = "macos")]
+            let panel_confirmed = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
             // The save panel lets the name lose its `.pdf`; add it back, but never
             // replace a file the panel didn't ask about.
             if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
@@ -652,11 +657,24 @@ impl Workspace {
                     return;
                 }
             }
+            #[cfg(target_os = "macos")]
+            let Ok(export) = pdf::Export::new(path, panel_confirmed) else {
+                let _ = this.update(cx, |w, cx| w.show_toast_kind(ToastKind::Error, crate::settings::text("导出失败，请重试"), cx));
+                return;
+            };
             let _ = this.update(cx, |w, cx| w.show_toast_kind(ToastKind::Info, crate::settings::text("正在导出文档"), cx));
             let html = crate::html::to_html(&doc, &crate::html::Options { library_root: &library_root, sub_pages: &subs, style: crate::themes::active() });
-            let _ = fdl_core::vfs::remove_file(&path);
-            let res = printing::run(html, name, Job::Pdf(path.clone()), view, cx).await;
-            let ok = matches!(res, Ok(true)) && path.fs_is_file();
+            #[cfg(target_os = "macos")]
+            let ok = {
+                let rendered = matches!(printing::run(html, name, Job::Pdf(export.stage.clone()), view, cx).await, Ok(true));
+                cx.background_executor().spawn(async move { export.finish(rendered).is_ok() }).await
+            };
+            #[cfg(not(target_os = "macos"))]
+            let ok = {
+                let _ = fdl_core::vfs::remove_file(&path);
+                let res = printing::run(html, name, Job::Pdf(path.clone()), view, cx).await;
+                matches!(res, Ok(true)) && path.fs_is_file()
+            };
             let _ = this.update(cx, |w, cx| {
                 if ok {
                     w.dismiss_progress(crate::settings::text("正在导出文档"), cx);

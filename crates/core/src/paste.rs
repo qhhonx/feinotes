@@ -1355,6 +1355,7 @@ fn image_line(s: &str) -> Option<(&str, &str)> {
 pub fn alt_width(alt: &str) -> (&str, Option<f32>) {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let Some((a, size)) = alt.rsplit_once('|') else { return (alt, None) };
+    if escaped(alt.as_bytes(), a.len()) { return (alt, None) }
     let (w, h) = size.split_once('x').map_or((size, None), |(w, h)| (w, Some(h)));
     if !digits(w) || h.is_some_and(|h| !digits(h)) { return (alt, None) }
     (a.trim_end(), w.parse::<f32>().ok().filter(|w| *w > 0.))
@@ -1980,7 +1981,7 @@ fn code_span_end(b: &[u8], at: usize) -> usize {
 }
 
 /// Whether the byte at `at` follows an odd number of backslashes.
-fn escaped(b: &[u8], at: usize) -> bool {
+pub(crate) fn escaped(b: &[u8], at: usize) -> bool {
     b[..at].iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1
 }
 

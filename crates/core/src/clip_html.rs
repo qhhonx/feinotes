@@ -180,15 +180,18 @@ fn image_url(src: &str, dir: &Path) -> Option<String> {
 /// with text gives none: WeChat would take the picture alone and drop the text.
 pub fn picture_only(blocks: &[Block], dir: &Path) -> Option<(Vec<u8>, &'static str)> {
     let mut first = None;
+    let mut single = true;
     for b in blocks {
         match &b.kind {
-            BlockKind::Image { src, .. } if b.children.is_empty() => { first.get_or_insert(src.as_str()); }
+            BlockKind::Image { src, .. } if b.children.is_empty() => { single &= first.is_none(); first.get_or_insert(src.as_str()); }
             BlockKind::Text if b.text.text.trim().is_empty() && b.children.is_empty() => {}
             _ => return None,
         }
     }
     let path = crate::store::export_path_in(dir, first?)?;
-    let bytes = crate::store::read_bounded(&path, INLINE_IMAGE).ok()?;
+    // Only the native pasteboard gets the larger allowance, never HTML or mixed copies.
+    let limit = if cfg!(target_os = "macos") && single { 64 * 1024 * 1024 } else { INLINE_IMAGE };
+    let bytes = crate::store::read_bounded(&path, limit).ok()?;
     let mime = crate::data_images::image_mime(&bytes)?;
     Some((bytes, mime))
 }
@@ -333,6 +336,23 @@ mod tests {
         assert!(picture_only(&[img(".assets/missing.png")], &dir).is_none());
         assert!(picture_only(&[], &dir).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_single_image_limit_does_not_raise_the_html_limit() {
+        let dir = std::env::temp_dir().join(format!("audit-photo-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join(".assets")).unwrap();
+        let img = |src: &str| Block::new(BlockKind::Image { src_kind: "src".into(), src: src.into(), width: None, height: None, caption: None, crop: None }, Default::default());
+        for mb in [10,12,64,65] {
+            let mut png=b"\x89PNG\r\n\x1a\n".to_vec();
+            png.resize(mb*1024*1024,0);
+            std::fs::write(dir.join(".assets/a.png"), png).unwrap();
+            let ok=super::picture_only(&[img(".assets/a.png")], &dir).is_some();
+            assert_eq!(ok, mb <= if cfg!(target_os = "macos") { 64 } else { 10 });
+            assert_eq!(super::picture_only(&[img(".assets/a.png"),img(".assets/a.png")], &dir).is_some(), mb <= 10);
+            assert!(super::picture_only(&[img(".assets/a.png"),Block::text("text")],&dir).is_none());
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

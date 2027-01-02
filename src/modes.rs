@@ -232,6 +232,11 @@ impl Workspace {
             return;
         }
         if self.reading_document(&id) != reading {
+            // Do not flush the input method's provisional text into the reading snapshot.
+            #[cfg(target_os = "macos")]
+            if reading && let Some(ed) = &self.editor {
+                ed.update(cx, |e, cx| e.cancel_background_composition(cx));
+            }
             // The snapshot reading mode keeps must be what is on disk.
             if !self.save_before(cx, move |w, window, cx| w.set_mode_with_focus(reading, focus_input, show_confirmation, window, cx)) {
                 return;

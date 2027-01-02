@@ -82,7 +82,7 @@ impl Editor {
             self.reset_touch_selection();
             self.mobile_block_picking = false;
         }
-        #[cfg(all(target_family = "wasm", feature = "web-sync"))]
+        #[cfg(any(target_os = "macos", all(target_family = "wasm", feature = "web-sync")))]
         if on { self.cancel_background_composition(cx); }
         self.read_only = on;
         #[cfg(target_os = "ios")]

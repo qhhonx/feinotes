@@ -238,7 +238,9 @@ pub struct RichText {
 impl RichText {
     /// The text with equations replaced by their LaTeX source and other inline
     /// objects dropped.
-    pub fn plain_text(&self) -> String {
+    pub fn plain_text(&self) -> String { self.selection_text(false) }
+
+    pub(crate) fn selection_text(&self, copying: bool) -> String {
         if !self.text.contains('\u{fffc}') {
             return self.text.clone();
         }
@@ -250,6 +252,7 @@ impl RichText {
                         out.push_str(src);
                     }
                 }
+                None if copying && m.code && m.inline.is_none() => out.push_str(&self.text[r]),
                 None => out.push_str(&self.text[r].replace('\u{fffc}', "")),
             }
         }
