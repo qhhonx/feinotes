@@ -234,8 +234,33 @@ fn read_markdown(path: &Path, root: Option<&Path>, assets: &Path) -> anyhow::Res
     let text = siyuan.as_deref().unwrap_or(text);
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().trim().to_string();
     let mut doc = crate::markdown::parse_file(text, &stem, path.parent());
+    // Only vault embeds start as text and become images during resolution.
+    // Ordinary Markdown images and URLs must retain their existing handling.
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    let embeds = {
+        let mut ids = std::collections::HashSet::new();
+        if root.is_some() && text.contains("![[") {
+            doc.for_each_block(|b| {
+                if matches!(b.kind, BlockKind::Text) && b.text.text.trim_start().starts_with("![[") {
+                    ids.insert(b.id);
+                }
+            });
+        }
+        ids
+    };
     if let Some(dir) = path.parent() { crate::markdown::imported_wiki_images(&mut doc.blocks, dir, root); assets_above(&mut doc.blocks, dir, root); }
     crate::editor::image::localize_images_in(assets, &mut doc.blocks);
+    // Use the destination library, not the active window or the source vault.
+    // SQLite replicas can resolve assets/... but never the importing Mac's path.
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    if !embeds.is_empty() && let Some(library) = assets.parent() {
+        doc.for_each_block_mut(|b| {
+            if embeds.contains(&b.id) && let BlockKind::Image { src, .. } = &mut b.kind
+                && Path::new(src).starts_with(assets) {
+                *src = crate::store::asset_source_in(library, Path::new(src));
+            }
+        });
+    }
     if doc.blocks.is_empty() { doc.blocks.push(Block::text("")); }
     Ok((doc, crate::markdown::front_matter(text).0.to_string()))
 }
@@ -1717,6 +1742,44 @@ mod tests {
         assert_eq!(b.last.as_ref(), Some(&b.made[0].0));
         let got = landed(&mut store, &tmp.join("library"));
         assert_eq!(got, NESTED.iter().map(|p| p.strip_prefix("Notes/").unwrap()).collect::<Vec<_>>());
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[cfg(all(target_os = "macos", feature = "cloudkit-sync"))]
+    #[test]
+    fn vault_embed_uses_the_sqlite_attachment_after_detaching_source() {
+        let (tmp, from, _) = places("vault-image");
+        let root = tmp.join("sqlite");
+        std::fs::create_dir_all(&root).unwrap();
+        crate::store::Store::initialize_local_sqlite(&root).unwrap();
+        let mut store = crate::store::Store::open_sqlite_at(root.clone()).unwrap();
+        let note = from.join("notes/Vault.md");
+        aged(&note, "# Vault\n\n![[Maps/map.png|210]]\n\n![[map.png]]\n\n![[none/map.png]]\n\n![](regular.png)\n\n![](https://example.invalid/map.png)\n", THEN);
+        let good = from.join("places/Maps/map.png");
+        std::fs::create_dir_all(good.parent().unwrap()).unwrap();
+        image::RgbImage::new(5, 4).save(&good).unwrap();
+        image::RgbImage::new(2, 3).save(from.join("places/map.png")).unwrap();
+        image::RgbImage::new(3, 2).save(from.join("notes/regular.png")).unwrap();
+        let expected = std::fs::read(&good).unwrap();
+        let id = super::import_markdown(&mut store, &note, Some(&from), None).unwrap();
+        drop(store);
+        std::fs::rename(&from, tmp.join("detached")).unwrap();
+        let store = crate::store::Store::open_sqlite_at(root.clone()).unwrap();
+        let doc = store.load(&id).unwrap();
+        let mut images = vec![];
+        for b in &doc.blocks {
+            if let BlockKind::Image { src, width, .. } = &b.kind { images.push((src.as_str(), *width)); }
+        }
+        assert_eq!(images.len(), 3, "{images:?}");
+        assert!(images[0].0.starts_with("assets/"));
+        assert_eq!(images[0].1, Some(210.));
+        assert_eq!(std::fs::read(root.join(images[0].0)).unwrap(), expected);
+        assert!(std::path::Path::new(images[1].0).starts_with(root.join("assets")));
+        assert_eq!(images[2].0, "https://example.invalid/map.png");
+        for literal in ["![[map.png]]", "![[none/map.png]]"] {
+            assert!(doc.blocks.iter().any(|b| b.text.text == literal));
+        }
+        drop(store);
         std::fs::remove_dir_all(tmp).unwrap();
     }
 
