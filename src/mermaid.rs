@@ -11,6 +11,9 @@
 //! text column is too narrow for it. Nothing goes over the network; every
 //! platform draws. Results are kept in memory by source, look and width.
 
+#[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
+mod ios;
+
 use gpui::*;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
@@ -345,6 +348,8 @@ impl pele_rs::TextMeasurer for Measurer {
         };
         #[cfg(target_family = "wasm")]
         if let Some(w) = browser::width(text, &font) { return w; }
+        #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
+        if let Some(w) = ios::width(text, &font) { return w; }
         self.renderer.measure_text_width(text, &font).map(f64::from).unwrap_or(0.)
     }
 }
@@ -386,6 +391,8 @@ pub fn draw(source: &str, style: &Style, frame: Frame, renderer: &SvgRenderer) -
     let no_size = || crate::settings::tr("图表没有尺寸", "The diagram has no size").to_string();
     if !(r.width.is_finite() && r.height.is_finite() && r.width > 0. && r.height > 0.) { return Err(no_size()); }
     let svg = sized(&r.svg, (r.width, r.height), pixel_scale((r.width, r.height), frame.width as f64), &style.font).ok_or_else(no_size)?;
+    #[cfg(all(target_os = "ios", feature = "cloudkit-sync"))]
+    let svg = ios::outline(&svg).unwrap_or(svg);
     Ok(Diagram {
         image: Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes())),
         size: (r.width as f32, r.height as f32),
